@@ -1,0 +1,52 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/workout.dart';
+import '../models/workout_set.dart';
+import 'api_client.dart';
+
+final workoutRepositoryProvider = Provider((ref) =>
+    WorkoutRepository(ref.read(dioProvider)));
+
+class WorkoutRepository {
+  final Dio _dio;
+  WorkoutRepository(this._dio);
+
+  Future<Workout> startWorkout({String? notes, bool isLive = false}) async {
+    final response = await _dio.post('/workouts', data: {
+      if (notes != null) 'notes': notes, 'isLive': isLive,
+    });
+    return Workout.fromJson(response.data);
+  }
+
+  Future<Workout> finishWorkout(int id, {String? notes}) async {
+    final response = await _dio.put('/workouts/$id/finish',
+        data: {if (notes != null) 'notes': notes});
+    return Workout.fromJson(response.data);
+  }
+
+  Future<WorkoutSet> addSet(int workoutId, WorkoutSetRequest request) async {
+    final response = await _dio.post('/workouts/$workoutId/sets', data: request.toJson());
+    return WorkoutSet.fromJson(response.data);
+  }
+
+  Future<void> deleteSet(int workoutId, int setId) async {
+    await _dio.delete('/workouts/$workoutId/sets/$setId');
+  }
+
+  Future<PagedResponse<WorkoutSummary>> getHistory({int page = 0, int size = 20}) async {
+    final response = await _dio.get('/workouts', queryParameters: {'page': page, 'size': size});
+    return PagedResponse.fromJson(response.data, WorkoutSummary.fromJson);
+  }
+
+  Future<Workout> getWorkout(int id) async {
+    final response = await _dio.get('/workouts/$id');
+    return Workout.fromJson(response.data);
+  }
+
+  Future<Workout?> getTodayWorkout() async {
+    try {
+      final response = await _dio.get('/workouts/today');
+      return Workout.fromJson(response.data);
+    } catch (_) { return null; }
+  }
+}

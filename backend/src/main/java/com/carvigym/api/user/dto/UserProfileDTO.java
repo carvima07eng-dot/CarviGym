@@ -1,0 +1,26 @@
+package com.carvigym.api.user.dto;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+
+@Data
+@AllArgsConstructor
+@NoArgsConstructor
+@Builder
+public class UserProfileDTO {
+    private Long id;
+    private String username;
+    private String displayName;
+    private String bio;
+    private String profileImageUrl;
+    private Boolean isOnline;
+    private LocalDateTime lastSeen;
+    private LocalDateTime createdAt;
+    private long totalWorkouts;
+    private int followersCount;
+    private int followingCount;
+}

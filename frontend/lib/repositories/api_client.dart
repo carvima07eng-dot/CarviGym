@@ -1,0 +1,81 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../config/api_config.dart';
+
+final dioProvider = Provider<Dio>((ref) {
+  final dio = Dio(BaseOptions(
+    baseUrl: ApiConfig.baseUrl,
+    connectTimeout: ApiConfig.connectTimeout,
+    receiveTimeout: ApiConfig.receiveTimeout,
+    headers: {'Content-Type': 'application/json'},
+  ));
+
+  dio.interceptors.add(AuthInterceptor(ref));
+  return dio;
+});
+
+final secureStorageProvider = Provider((_) => const FlutterSecureStorage());
+
+class AuthInterceptor extends Interceptor {
+  final Ref ref;
+  AuthInterceptor(this.ref);
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
+    final storage = ref.read(secureStorageProvider);
+    final token = await storage.read(key: 'access_token');
+    if (token != null) {
+      options.headers['Authorization'] = 'Bearer $token';
+    }
+    handler.next(options);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (err.response?.statusCode == 401) {
+      final storage = ref.read(secureStorageProvider);
+      final refreshToken = await storage.read(key: 'refresh_token');
+      if (refreshToken != null) {
+        try {
+          final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl));
+          final response = await dio.post('/auth/refresh',
+              data: {'refreshToken': refreshToken});
+          final newToken = response.data['accessToken'];
+          await storage.write(key: 'access_token', value: newToken);
+          await storage.write(
+              key: 'refresh_token', value: response.data['refreshToken']);
+
+          err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
+          final retryResponse = await ref.read(dioProvider).fetch(err.requestOptions);
+          return handler.resolve(retryResponse);
+        } catch (_) {
+          await storage.deleteAll();
+        }
+      }
+    }
+    handler.next(err);
+  }
+}
+
+class PagedResponse<T> {
+  final List<T> content;
+  final int page;
+  final int size;
+  final int totalElements;
+  final int totalPages;
+  final bool last;
+
+  PagedResponse({required this.content, required this.page, required this.size,
+    required this.totalElements, required this.totalPages, required this.last});
+
+  factory PagedResponse.fromJson(
+      Map<String, dynamic> json, T Function(Map<String, dynamic>) fromJson) =>
+      PagedResponse(
+        content: (json['content'] as List).map((e) => fromJson(e)).toList(),
+        page: json['page'] ?? 0, size: json['size'] ?? 20,
+        totalElements: json['totalElements'] ?? 0,
+        totalPages: json['totalPages'] ?? 0,
+        last: json['last'] ?? true,
+      );
+}

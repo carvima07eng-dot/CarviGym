@@ -1,0 +1,85 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../providers/auth_provider.dart';
+import '../screens/auth/login_screen.dart';
+import '../screens/auth/register_screen.dart';
+import '../screens/home/home_screen.dart';
+import '../screens/workout/active_workout_screen.dart';
+import '../screens/workout/workout_history_screen.dart';
+import '../screens/exercise/exercise_list_screen.dart';
+import '../screens/ranking/ranking_screen.dart';
+import '../screens/stats/stats_screen.dart';
+import '../screens/gamification/badges_screen.dart';
+import '../screens/gamification/challenges_screen.dart';
+import '../screens/social/feed_screen.dart';
+import '../screens/social/create_post_screen.dart';
+import '../screens/profile/profile_screen.dart';
+import '../screens/profile/edit_profile_screen.dart';
+import '../screens/profile/user_profile_screen.dart';
+import '../screens/chat/conversations_screen.dart';
+import '../screens/chat/chat_screen.dart';
+import '../screens/friends/friends_screen.dart';
+import '../screens/routine/routines_screen.dart';
+import '../screens/routine/routine_detail_screen.dart';
+import '../screens/routine/create_routine_screen.dart';
+
+final routerProvider = Provider<GoRouter>((ref) {
+  final authState = ref.watch(authStateProvider);
+
+  return GoRouter(
+    initialLocation: '/login',
+    redirect: (context, state) {
+      final isLoggedIn = authState.value != null;
+      final isAuthRoute =
+          state.matchedLocation == '/login' || state.matchedLocation == '/register';
+
+      if (!isLoggedIn && !isAuthRoute) return '/login';
+      if (isLoggedIn && isAuthRoute) return '/';
+      return null;
+    },
+    routes: [
+      GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+      ShellRoute(
+        builder: (_, __, child) => HomeScreen(child: child),
+        routes: [
+          GoRoute(path: '/', builder: (_, __) => const FeedScreen()),
+          GoRoute(path: '/workout', builder: (_, __) => const ActiveWorkoutScreen()),
+          GoRoute(path: '/history', builder: (_, __) => const WorkoutHistoryScreen()),
+          GoRoute(path: '/exercises', builder: (_, __) => const ExerciseListScreen()),
+          GoRoute(path: '/ranking', builder: (_, __) => const RankingScreen()),
+          GoRoute(path: '/stats', builder: (_, __) => const StatsScreen()),
+          GoRoute(path: '/badges', builder: (_, __) => const BadgesScreen()),
+          GoRoute(path: '/challenges', builder: (_, __) => const ChallengesScreen()),
+          GoRoute(path: '/feed', builder: (_, __) => const FeedScreen()),
+          GoRoute(path: '/post/create', builder: (_, __) => const CreatePostScreen()),
+          GoRoute(path: '/profile', builder: (_, __) => const ProfileScreen()),
+          GoRoute(path: '/profile/edit', builder: (_, __) => const EditProfileScreen()),
+          GoRoute(
+            path: '/user/:id',
+            builder: (_, state) => UserProfileScreen(
+              userId: int.parse(state.pathParameters['id']!),
+            ),
+          ),
+          GoRoute(path: '/conversations', builder: (_, __) => const ConversationsScreen()),
+          GoRoute(
+            path: '/chat/:userId',
+            builder: (_, state) => ChatScreen(
+              otherUserId: int.parse(state.pathParameters['userId']!),
+            ),
+          ),
+          GoRoute(path: '/friends', builder: (_, __) => const FriendsScreen()),
+          GoRoute(path: '/routines', builder: (_, __) => const RoutinesScreen()),
+          GoRoute(
+            path: '/routines/:id',
+            builder: (_, state) => RoutineDetailScreen(
+              routineId: int.parse(state.pathParameters['id']!),
+            ),
+          ),
+          GoRoute(path: '/routines/create', builder: (_, __) => const CreateRoutineScreen()),
+        ],
+      ),
+    ],
+  );
+});

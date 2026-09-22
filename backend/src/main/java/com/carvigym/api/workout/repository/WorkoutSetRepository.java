@@ -1,0 +1,56 @@
+package com.carvigym.api.workout.repository;
+
+import com.carvigym.api.exercise.entity.MuscleGroup;
+import com.carvigym.api.workout.entity.WorkoutSet;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
+
+    List<WorkoutSet> findByWorkoutIdOrderBySetNumber(Long workoutId);
+
+    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup")
+    Double findBest1RMByUserAndMuscleGroup(@Param("userId") Long userId,
+                                            @Param("muscleGroup") MuscleGroup muscleGroup);
+
+    @Query("SELECT COALESCE(SUM(ws.weight * ws.reps), 0) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup " +
+            "AND ws.completedAt >= :start AND ws.completedAt < :end")
+    Double findMonthlyVolumeByUserAndMuscleGroup(@Param("userId") Long userId,
+                                                   @Param("muscleGroup") MuscleGroup muscleGroup,
+                                                   @Param("start") LocalDateTime start,
+                                                   @Param("end") LocalDateTime end);
+
+    @Query("SELECT COUNT(DISTINCT CAST(ws.completedAt AS date)) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup " +
+            "AND ws.completedAt >= :start AND ws.completedAt < :end")
+    int countDistinctDaysByUserAndMuscleGroup(@Param("userId") Long userId,
+                                               @Param("muscleGroup") MuscleGroup muscleGroup,
+                                               @Param("start") LocalDateTime start,
+                                               @Param("end") LocalDateTime end);
+
+    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.exercise.muscleGroup = :muscleGroup")
+    Double findGlobalBest1RMByMuscleGroup(@Param("muscleGroup") MuscleGroup muscleGroup);
+
+    @Query("SELECT MAX(sub.vol) FROM (SELECT SUM(ws.weight * ws.reps) as vol FROM WorkoutSet ws " +
+            "WHERE ws.exercise.muscleGroup = :muscleGroup " +
+            "AND ws.completedAt >= :start AND ws.completedAt < :end " +
+            "GROUP BY ws.workout.user.id) sub")
+    Double findGlobalMaxMonthlyVolumeByMuscleGroup(@Param("muscleGroup") MuscleGroup muscleGroup,
+                                                     @Param("start") LocalDateTime start,
+                                                     @Param("end") LocalDateTime end);
+
+    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId")
+    Double findBest1RMByUserAndExercise(@Param("userId") Long userId, @Param("exerciseId") Long exerciseId);
+
+    @Query("SELECT ws FROM WorkoutSet ws WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId " +
+            "ORDER BY ws.completedAt ASC")
+    List<WorkoutSet> findByUserAndExerciseOrderByDate(@Param("userId") Long userId,
+                                                       @Param("exerciseId") Long exerciseId);
+}

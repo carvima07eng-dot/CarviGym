@@ -1,0 +1,41 @@
+version: '3.8'
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: carvigym
+      POSTGRES_USER: carvigym
+      POSTGRES_PASSWORD: carvigym_dev_2024
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  pgadmin:
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@carvigym.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+
+  backend:
+    build: ./backend
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/carvigym
+      SPRING_DATASOURCE_USERNAME: carvigym
+      SPRING_DATASOURCE_PASSWORD: carvigym_dev_2024
+      JWT_SECRET: carviGymSuperSecretKeyForJWT2024MustBeLongEnough
+      UPLOAD_DIR: /uploads
+    volumes:
+      - uploads:/uploads
+    depends_on:
+      - postgres
+
+volumes:
+  pgdata:
+  uploads:
