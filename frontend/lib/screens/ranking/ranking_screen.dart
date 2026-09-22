@@ -92,13 +92,20 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
 
   Widget _rankIcon(String rank) {
     Color color = AppTheme.textSecondary;
-    if (rank.startsWith('GOLD')) color = Colors.amber;
-    else if (rank.startsWith('SILVER')) color = Colors.grey.shade300;
-    else if (rank.startsWith('BRONZE')) color = Colors.brown;
-    else if (rank.startsWith('PLATINUM')) color = Colors.cyan;
-    else if (rank == 'DIAMOND') color = Colors.blueAccent;
-    else if (rank == 'ELITE') color = Colors.purpleAccent;
-    return CircleAvatar(backgroundColor: color.withOpacity(0.2),
+    if (rank.startsWith('GOLD')) {
+      color = Colors.amber;
+    } else if (rank.startsWith('SILVER')) {
+      color = Colors.grey.shade300;
+    } else if (rank.startsWith('BRONZE')) {
+      color = Colors.brown;
+    } else if (rank.startsWith('PLATINUM')) {
+      color = Colors.cyan;
+    } else if (rank == 'DIAMOND') {
+      color = Colors.blueAccent;
+    } else if (rank == 'ELITE') {
+      color = Colors.purpleAccent;
+    }
+    return CircleAvatar(backgroundColor: color.withValues(alpha: 0.2),
       child: Icon(Icons.military_tech, color: color));
   }
 

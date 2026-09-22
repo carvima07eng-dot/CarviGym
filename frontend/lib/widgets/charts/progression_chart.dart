@@ -17,7 +17,7 @@ class ProgressionChart extends StatelessWidget {
         isCurved: true, color: AppTheme.primary,
         barWidth: 3, dotData: const FlDotData(show: false),
         belowBarData: BarAreaData(show: true,
-          color: AppTheme.primary.withOpacity(0.1)),
+          color: AppTheme.primary.withValues(alpha: 0.1)),
       )],
       titlesData: FlTitlesData(
         bottomTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),

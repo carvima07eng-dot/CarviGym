@@ -35,10 +35,14 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
         content: _contentCtrl.text, image: _image,
       );
       ref.invalidate(feedProvider(0));
-      if (mounted) context.go('/feed');
+      if (mounted) {
+        context.go('/feed');
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.error));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.error));
+      }
     }
     if (mounted) setState(() => _loading = false);
   }

@@ -34,7 +34,7 @@ class RoutineDetailScreen extends ConsumerWidget {
             const SizedBox(height: 12),
             ...r.exercises.map((ex) => Card(
               child: ListTile(
-                leading: CircleAvatar(backgroundColor: AppTheme.primary.withOpacity(0.2),
+                leading: CircleAvatar(backgroundColor: AppTheme.primary.withValues(alpha: 0.2),
                   child: Text('${ex.orderIndex + 1}', style: const TextStyle(color: AppTheme.primary))),
                 title: Text(ex.exerciseName),
                 subtitle: Text('${ex.targetSets} x ${ex.targetReps}'
@@ -48,8 +48,10 @@ class RoutineDetailScreen extends ConsumerWidget {
                 onPressed: () async {
                   await ref.read(routineRepositoryProvider).importRoutine(routineId);
                   ref.invalidate(myRoutinesProvider);
-                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Rutina importada')));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Rutina importada')));
+                  }
                 },
                 icon: const Icon(Icons.download),
                 label: const Text('Importar Rutina'),

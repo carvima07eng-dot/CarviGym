@@ -19,8 +19,10 @@ class ChallengesScreen extends ConsumerWidget {
         loading: () => const LoadingWidget(),
         error: (e, _) => Center(child: Text('$e')),
         data: (list) {
-          if (list.isEmpty) return const Center(child: Text('No hay desafíos activos',
-            style: TextStyle(color: AppTheme.textSecondary)));
+          if (list.isEmpty) {
+            return const Center(child: Text('No hay desafíos activos',
+              style: TextStyle(color: AppTheme.textSecondary)));
+          }
           return ListView.builder(
             padding: const EdgeInsets.all(16), itemCount: list.length,
             itemBuilder: (_, i) {
@@ -38,7 +40,7 @@ class ChallengesScreen extends ConsumerWidget {
                       Expanded(child: Text(c.title,
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
                       Chip(label: Text(c.scope, style: const TextStyle(fontSize: 10)),
-                        backgroundColor: AppTheme.primary.withOpacity(0.2)),
+                        backgroundColor: AppTheme.primary.withValues(alpha: 0.2)),
                     ]),
                     const SizedBox(height: 8),
                     Text(c.description, style: const TextStyle(color: AppTheme.textSecondary)),

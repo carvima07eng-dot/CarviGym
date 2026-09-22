@@ -73,7 +73,7 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
                 return Card(
                   child: ListTile(
                     leading: CircleAvatar(
-                      backgroundColor: AppTheme.primary.withOpacity(0.2),
+                      backgroundColor: AppTheme.primary.withValues(alpha: 0.2),
                       child: const Icon(Icons.fitness_center, size: 20, color: AppTheme.primary),
                     ),
                     title: Text(ex.name),

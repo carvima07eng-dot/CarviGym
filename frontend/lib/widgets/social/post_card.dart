@@ -5,7 +5,6 @@ import 'package:timeago/timeago.dart' as timeago;
 import '../../config/theme.dart';
 import '../../models/social.dart';
 import '../../repositories/social_repository.dart';
-import '../../providers/social_provider.dart';
 import '../common/avatar_widget.dart';
 
 class PostCard extends ConsumerStatefulWidget {

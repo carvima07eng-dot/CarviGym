@@ -30,8 +30,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           loading: () => const LoadingWidget(),
           error: (e, _) => Center(child: Text('$e')),
           data: (list) {
-            if (list.isEmpty) return const Center(child: Text('Sin mensajes',
-              style: TextStyle(color: AppTheme.textSecondary)));
+            if (list.isEmpty) {
+              return const Center(child: Text('Sin mensajes',
+                style: TextStyle(color: AppTheme.textSecondary)));
+            }
             return ListView.builder(
               controller: _scrollCtrl, reverse: true,
               padding: const EdgeInsets.all(16), itemCount: list.length,

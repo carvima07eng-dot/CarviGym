@@ -44,8 +44,10 @@ class UserProfileScreen extends ConsumerWidget {
               Expanded(child: ElevatedButton.icon(
                 onPressed: () async {
                   await ref.read(friendsRepositoryProvider).sendFriendRequest(userId);
-                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Solicitud enviada')));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Solicitud enviada')));
+                  }
                 },
                 icon: const Icon(Icons.person_add),
                 label: const Text('Añadir Amigo'),

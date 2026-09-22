@@ -35,7 +35,7 @@ class _ActiveWorkoutScreenState extends ConsumerState<ActiveWorkoutScreen> {
           if (workout == null) {
             return Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.fitness_center, size: 100, color: AppTheme.primary.withOpacity(0.3)),
+                Icon(Icons.fitness_center, size: 100, color: AppTheme.primary.withValues(alpha: 0.3)),
                 const SizedBox(height: 24),
                 const Text('No hay entrenamiento activo',
                   style: TextStyle(fontSize: 18, color: AppTheme.textSecondary)),
@@ -64,7 +64,7 @@ class _ActiveWorkoutScreenState extends ConsumerState<ActiveWorkoutScreen> {
               child: Column(children: [
                 exercises.when(
                   data: (list) => DropdownButtonFormField<int>(
-                    value: _selectedExerciseId,
+                    initialValue: _selectedExerciseId,
                     decoration: const InputDecoration(hintText: 'Seleccionar ejercicio'),
                     items: list.map((e) => DropdownMenuItem(value: e.id,
                       child: Text(e.name, style: const TextStyle(fontSize: 14)))).toList(),
@@ -124,8 +124,10 @@ class _ActiveWorkoutScreenState extends ConsumerState<ActiveWorkoutScreen> {
                   style: ElevatedButton.styleFrom(backgroundColor: AppTheme.success),
                   onPressed: () async {
                     await ref.read(activeWorkoutProvider.notifier).finishWorkout();
-                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Entrenamiento completado')));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Entrenamiento completado')));
+                    }
                   },
                   icon: const Icon(Icons.check),
                   label: const Text('Finalizar Entrenamiento'),

@@ -114,8 +114,10 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                 trailing: IconButton(icon: const Icon(Icons.person_add),
                   onPressed: () async {
                     await ref.read(friendsRepositoryProvider).sendFriendRequest(u.id);
-                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Solicitud enviada')));
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Solicitud enviada')));
+                    }
                   }),
                 onTap: () => context.go('/user/${u.id}'),
               );

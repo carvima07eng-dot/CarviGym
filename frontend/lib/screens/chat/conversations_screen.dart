@@ -20,8 +20,10 @@ class ConversationsScreen extends ConsumerWidget {
         loading: () => const LoadingWidget(),
         error: (e, _) => Center(child: Text('$e')),
         data: (list) {
-          if (list.isEmpty) return const Center(child: Text('No hay conversaciones',
-            style: TextStyle(color: AppTheme.textSecondary)));
+          if (list.isEmpty) {
+            return const Center(child: Text('No hay conversaciones',
+              style: TextStyle(color: AppTheme.textSecondary)));
+          }
           return ListView.builder(
             itemCount: list.length,
             itemBuilder: (_, i) {

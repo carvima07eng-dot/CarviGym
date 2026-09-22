@@ -33,7 +33,7 @@ class WorkoutHistoryScreen extends ConsumerWidget {
               return Card(
                 child: ListTile(
                   leading: CircleAvatar(
-                    backgroundColor: AppTheme.primary.withOpacity(0.2),
+                    backgroundColor: AppTheme.primary.withValues(alpha: 0.2),
                     child: const Icon(Icons.fitness_center, color: AppTheme.primary),
                   ),
                   title: Text(date),

@@ -58,7 +58,7 @@ class BadgesScreen extends ConsumerWidget {
               itemBuilder: (_, i) {
                 final b = list[i];
                 return Card(
-                  color: b.earned ? AppTheme.card : AppTheme.surface.withOpacity(0.5),
+                  color: b.earned ? AppTheme.card : AppTheme.surface.withValues(alpha: 0.5),
                   child: Padding(padding: const EdgeInsets.all(8),
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Icon(b.earned ? Icons.emoji_events : Icons.lock,

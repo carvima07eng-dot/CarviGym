@@ -10,19 +10,25 @@ class HomeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
     int currentIndex = 0;
-    if (location == '/' || location == '/feed') currentIndex = 0;
-    else if (location.startsWith('/workout') || location == '/history') currentIndex = 1;
-    else if (location.startsWith('/ranking')) currentIndex = 2;
-    else if (location.startsWith('/stats') || location.startsWith('/badges') ||
-             location.startsWith('/challenges')) currentIndex = 3;
-    else if (location.startsWith('/profile') || location.startsWith('/conversations') ||
-             location.startsWith('/friends') || location.startsWith('/routines')) currentIndex = 4;
+    if (location == '/' || location == '/feed') {
+      currentIndex = 0;
+    } else if (location.startsWith('/workout') || location == '/history') {
+      currentIndex = 1;
+    } else if (location.startsWith('/ranking')) {
+      currentIndex = 2;
+    } else if (location.startsWith('/stats') || location.startsWith('/badges') ||
+               location.startsWith('/challenges')) {
+      currentIndex = 3;
+    } else if (location.startsWith('/profile') || location.startsWith('/conversations') ||
+               location.startsWith('/friends') || location.startsWith('/routines')) {
+      currentIndex = 4;
+    }
 
     return Scaffold(
       body: child,
       bottomNavigationBar: NavigationBar(
         backgroundColor: AppTheme.surface,
-        indicatorColor: AppTheme.primary.withOpacity(0.2),
+        indicatorColor: AppTheme.primary.withValues(alpha: 0.2),
         selectedIndex: currentIndex,
         onDestinationSelected: (i) {
           switch (i) {

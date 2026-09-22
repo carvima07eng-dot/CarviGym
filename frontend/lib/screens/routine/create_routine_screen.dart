@@ -6,7 +6,7 @@ import '../../models/exercise.dart';
 import '../../providers/exercise_provider.dart';
 import '../../providers/routine_provider.dart';
 import '../../repositories/routine_repository.dart';
-import '../../widgets/common/loading_widget.dart';
+
 
 class CreateRoutineScreen extends ConsumerStatefulWidget {
   const CreateRoutineScreen({super.key});
@@ -49,7 +49,7 @@ class _CreateRoutineScreenState extends ConsumerState<CreateRoutineScreen> {
             title: const Text('Rutina pública'),
             value: _isPublic,
             onChanged: (v) => setState(() => _isPublic = v),
-            activeColor: AppTheme.primary,
+            activeTrackColor: AppTheme.primary,
           ),
           const SizedBox(height: 16),
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
@@ -115,7 +115,8 @@ class _CreateRoutineScreenState extends ConsumerState<CreateRoutineScreen> {
           subtitle: Text(list[i].muscleGroup, style: const TextStyle(fontSize: 12)),
           onTap: () {
             setState(() => _exercises.add(_RoutineExEntry(
-              exerciseId: list[i].id, exerciseName: list[i].name)));
+              exerciseId: list[i].id, exerciseName: list[i].name,
+              targetSets: 3, targetReps: '10', restSeconds: 90)));
             Navigator.pop(context);
           },
         ),
@@ -139,10 +140,14 @@ class _CreateRoutineScreenState extends ConsumerState<CreateRoutineScreen> {
         }).toList(),
       });
       ref.invalidate(myRoutinesProvider);
-      if (mounted) context.go('/routines');
+      if (mounted) {
+        context.go('/routines');
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.error));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.error));
+      }
     }
     if (mounted) setState(() => _loading = false);
   }
