@@ -7,6 +7,7 @@ import '../../config/theme.dart';
 import '../../models/social.dart';
 import '../../repositories/social_repository.dart';
 import '../common/avatar_widget.dart';
+import 'comments_sheet.dart';
 
 class PostCard extends ConsumerStatefulWidget {
   final Post post;
@@ -19,12 +20,14 @@ class PostCard extends ConsumerStatefulWidget {
 class _PostCardState extends ConsumerState<PostCard> {
   late bool _liked;
   late int _likesCount;
+  late int _commentsCount;
 
   @override
   void initState() {
     super.initState();
     _liked = widget.post.likedByMe;
     _likesCount = widget.post.likesCount;
+    _commentsCount = widget.post.commentsCount;
   }
 
   @override
@@ -81,11 +84,18 @@ class _PostCardState extends ConsumerState<PostCard> {
               ]),
             ),
             const SizedBox(width: 20),
-            Row(children: [
-              const Icon(Icons.chat_bubble_outline, color: AppTheme.textSecondary, size: 20),
-              const SizedBox(width: 4),
-              Text('${p.commentsCount}', style: const TextStyle(color: AppTheme.textSecondary)),
-            ]),
+            InkWell(
+              onTap: () => showModalBottomSheet(
+                context: context, isScrollControlled: true, backgroundColor: AppTheme.card,
+                builder: (_) => CommentsSheet(postId: p.id,
+                  onCommentAdded: () => setState(() => _commentsCount++)),
+              ),
+              child: Row(children: [
+                const Icon(Icons.chat_bubble_outline, color: AppTheme.textSecondary, size: 20),
+                const SizedBox(width: 4),
+                Text('$_commentsCount', style: const TextStyle(color: AppTheme.textSecondary)),
+              ]),
+            ),
           ]),
         ])),
     );

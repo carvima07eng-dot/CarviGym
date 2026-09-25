@@ -1,8 +1,46 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/theme.dart';
+import '../../models/exercise.dart';
 import '../../providers/exercise_provider.dart';
+import '../../providers/stats_provider.dart';
+import '../../repositories/api_client.dart';
+import '../../widgets/charts/progression_chart.dart';
 import '../../widgets/common/loading_widget.dart';
+
+class _ExerciseProgressSheet extends ConsumerWidget {
+  final Exercise exercise;
+  const _ExerciseProgressSheet({required this.exercise});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progression = ref.watch(progressionProvider(exercise.id));
+    return SafeArea(child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(exercise.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text('${exercise.muscleGroup} · ${exercise.category}',
+          style: const TextStyle(color: AppTheme.textSecondary)),
+        if (exercise.description != null && exercise.description!.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(exercise.description!),
+        ],
+        const SizedBox(height: 20),
+        const Text('Progresión de 1RM estimado', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 12),
+        SizedBox(height: 180, child: progression.when(
+          loading: () => const LoadingWidget(),
+          error: (e, _) => Center(child: Text(apiErrorMessage(e))),
+          data: (data) => data.isEmpty
+            ? const Center(child: Text('Aún no has registrado series de este ejercicio',
+                style: TextStyle(color: AppTheme.textSecondary)))
+            : ProgressionChart(data: data),
+        )),
+      ]),
+    ));
+  }
+}
 
 class ExerciseListScreen extends ConsumerStatefulWidget {
   const ExerciseListScreen({super.key});
@@ -75,6 +113,11 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
                     title: Text(ex.name),
                     subtitle: Text('${ex.muscleGroup} | ${ex.category}',
                       style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                    trailing: const Icon(Icons.show_chart, color: AppTheme.textSecondary),
+                    onTap: () => showModalBottomSheet(
+                      context: context, backgroundColor: AppTheme.card, isScrollControlled: true,
+                      builder: (_) => _ExerciseProgressSheet(exercise: ex),
+                    ),
                   ),
                 );
               },

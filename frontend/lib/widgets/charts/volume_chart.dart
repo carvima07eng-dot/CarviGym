@@ -26,6 +26,8 @@ class VolumeChart extends StatelessWidget {
           showTitles: true, getTitlesWidget: (v, _) {
             final i = v.toInt();
             if (i < 0 || i >= data.length) return const SizedBox.shrink();
+            // Label every third week (and the latest) so dates don't overlap on phones
+            if (i % 3 != 0 && i != data.length - 1) return const SizedBox.shrink();
             return Text(data[i].weekLabel.split(' - ').first,
               style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary));
           },

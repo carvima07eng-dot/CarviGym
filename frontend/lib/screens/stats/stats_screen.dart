@@ -40,7 +40,7 @@ class StatsScreen extends ConsumerWidget {
                   Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
                     _stat('Entrenos', '${s.totalWorkouts}'),
                     _stat('Volumen', '${s.totalVolume.toStringAsFixed(0)} kg'),
-                    _stat('Racha', '${s.currentStreak} días'),
+                    _stat('Racha', '${s.currentStreak} ${s.currentStreak == 1 ? 'día' : 'días'}'),
                   ]),
                   if (s.volumeChangePercent != 0) ...[
                     const SizedBox(height: 8),

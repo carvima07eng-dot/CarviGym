@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/theme.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/routine_provider.dart';
 import '../../repositories/routine_repository.dart';
 import '../../widgets/common/loading_widget.dart';
@@ -12,6 +13,7 @@ class RoutineDetailScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final routine = ref.watch(routineDetailProvider(routineId));
+    final myId = ref.watch(authStateProvider).valueOrNull?.userId;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Rutina')),
@@ -22,7 +24,7 @@ class RoutineDetailScreen extends ConsumerWidget {
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(r.name, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-            if (r.description != null) ...[
+            if (r.description != null && r.description!.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(r.description!, style: const TextStyle(color: AppTheme.textSecondary)),
             ],
@@ -43,7 +45,7 @@ class RoutineDetailScreen extends ConsumerWidget {
               ),
             )),
             const SizedBox(height: 24),
-            SizedBox(width: double.infinity,
+            if (r.creatorId != myId) SizedBox(width: double.infinity,
               child: ElevatedButton.icon(
                 onPressed: () async {
                   await ref.read(routineRepositoryProvider).importRoutine(routineId);

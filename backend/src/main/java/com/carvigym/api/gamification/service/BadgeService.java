@@ -133,8 +133,8 @@ public class BadgeService implements CommandLineRunner {
                 Rank targetRank = Rank.valueOf(value);
                 return ranks.stream().anyMatch(r -> r.getCurrentRank().ordinal() >= targetRank.ordinal());
             case "max_weight_any":
-                double targetWeight = Double.parseDouble(value);
-                return ranks.stream().anyMatch(r -> r.getBest1RM() >= targetWeight);
+                Double maxWeight = workoutSetRepository.findMaxWeightByUser(userId);
+                return maxWeight != null && maxWeight >= Double.parseDouble(value);
             default:
                 return false;
         }

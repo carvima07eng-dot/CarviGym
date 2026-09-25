@@ -49,7 +49,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
             final r = list[i];
             return Card(child: ListTile(
               title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${r.exercises.length} ejercicios',
+              subtitle: Text('${r.exercises.length} ${r.exercises.length == 1 ? 'ejercicio' : 'ejercicios'}',
                 style: const TextStyle(color: AppTheme.textSecondary)),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.go('/routines/${r.id}'),

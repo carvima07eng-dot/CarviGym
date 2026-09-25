@@ -33,11 +33,15 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   }
 
   Future<void> _post() async {
-    if (_contentCtrl.text.isEmpty && _image == null) return;
+    if (_contentCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Escribe algo para publicar')));
+      return;
+    }
     setState(() => _loading = true);
     try {
       await ref.read(socialRepositoryProvider).createPost(
-        content: _contentCtrl.text, image: _image,
+        content: _contentCtrl.text.trim(), image: _image,
       );
       ref.invalidate(feedProvider(0));
       if (mounted) {

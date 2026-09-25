@@ -89,6 +89,13 @@ class ApiFlowIntegrationTest {
         JsonNode ranks = call(get("/api/rankings/me"), token, null, 200);
         assertThat(ranks.get(0).get("muscleGroup").asText()).isEqualTo("CHEST");
 
+        java.util.Set<String> unlocked = new java.util.HashSet<>();
+        for (JsonNode b : call(get("/api/gamification/badges"), token, null, 200)) {
+            if (b.get("unlocked").asBoolean()) unlocked.add(b.get("code").asText());
+        }
+        assertThat(unlocked).contains("primer_entrenamiento", "centurion", "rank_bronze");
+        assertThat(unlocked).doesNotContain("doble_centurion");
+
         JsonNode records = call(get("/api/stats/personal-records"), token, null, 200);
         assertThat(records.get(0).get("maxWeight").asDouble()).isEqualTo(100.0);
         assertThat(records.get(0).get("maxReps").asInt()).isEqualTo(5);
@@ -123,6 +130,31 @@ class ApiFlowIntegrationTest {
                         .header("Authorization", "Bearer " + receiverToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].senderUsername").value("marta"));
+    }
+
+    @Test
+    void postsAppearInFeedAndCanBeLikedAndCommented() throws Exception {
+        String author = register("laura").get("accessToken").asText();
+        String reader = register("carlos").get("accessToken").asText();
+
+        long postId = call(post("/api/social/posts/text"), author,
+                Map.of("postType", "GENERAL", "content", "Nuevo PR!", "visibility", "PUBLIC"), 201)
+                .get("id").asLong();
+        call(post("/api/social/posts/text"), author, Map.of("postType", "TEXT", "content", "x"), 400);
+
+        JsonNode feed = call(get("/api/social/feed"), reader, null, 200);
+        assertThat(feed.get("content").get(0).get("id").asLong()).isEqualTo(postId);
+        assertThat(feed.get("content").get(0).get("authorUsername").asText()).isEqualTo("laura");
+
+        call(post("/api/social/posts/" + postId + "/like"), reader, null, 204);
+        call(post("/api/social/posts/" + postId + "/comments"), reader, Map.of("content", "Crack!"), 201);
+
+        JsonNode liked = call(get("/api/social/posts/" + postId), reader, null, 200);
+        assertThat(liked.get("likedByMe").asBoolean()).isTrue();
+        assertThat(liked.get("likesCount").asInt()).isEqualTo(1);
+        assertThat(liked.get("commentsCount").asInt()).isEqualTo(1);
+        JsonNode comments = call(get("/api/social/posts/" + postId + "/comments"), reader, null, 200);
+        assertThat(comments.get("content").get(0).get("authorUsername").asText()).isEqualTo("carlos");
     }
 
     @Test

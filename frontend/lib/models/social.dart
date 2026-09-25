@@ -27,7 +27,7 @@ class Post {
     authorUsername: json['authorUsername'] ?? '',
     authorDisplayName: json['authorDisplayName'],
     authorProfileImageUrl: json['authorProfileImageUrl'],
-    postType: json['postType'] ?? 'TEXT', content: json['content'],
+    postType: json['postType'] ?? 'GENERAL', content: json['content'],
     imageUrl: json['imageUrl'], referenceId: json['referenceId'],
     visibility: json['visibility'] ?? 'PUBLIC',
     likesCount: json['likesCount'] ?? 0,

@@ -49,6 +49,9 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
             "WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId")
     Double findBest1RMByUserAndExercise(@Param("userId") Long userId, @Param("exerciseId") Long exerciseId);
 
+    @Query("SELECT MAX(ws.weight) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId")
+    Double findMaxWeightByUser(@Param("userId") Long userId);
+
     @Query("SELECT ws.exercise.id, ws.exercise.name, ws.exercise.muscleGroup, " +
             "MAX(ws.estimated1RM), MAX(ws.weight), MAX(ws.reps) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId " +

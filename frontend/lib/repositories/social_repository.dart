@@ -17,11 +17,11 @@ class SocialRepository {
     return PagedResponse.fromJson(response.data, Post.fromJson);
   }
 
-  Future<Post> createPost({String? content, XFile? image,
+  Future<Post> createPost({required String content, XFile? image,
     int? referenceId, String visibility = 'PUBLIC'}) async {
     final data = {
-      'postType': image != null ? 'IMAGE' : 'TEXT',
-      if (content != null && content.isNotEmpty) 'content': content,
+      'postType': 'GENERAL',
+      'content': content,
       if (referenceId != null) 'referenceId': referenceId,
       'visibility': visibility,
     };

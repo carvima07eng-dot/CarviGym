@@ -51,6 +51,7 @@ class ProfileScreen extends ConsumerWidget {
             const SizedBox(height: 24),
             _menuItem(context, Icons.fitness_center, 'Historial', '/history'),
             _menuItem(context, Icons.list_alt, 'Mis Rutinas', '/routines'),
+            _menuItem(context, Icons.menu_book, 'Ejercicios y progresión', '/exercises'),
             _menuItem(context, Icons.emoji_events, 'Logros', '/badges'),
             _menuItem(context, Icons.flag, 'Desafíos', '/challenges'),
             _menuItem(context, Icons.people, 'Amigos', '/friends'),

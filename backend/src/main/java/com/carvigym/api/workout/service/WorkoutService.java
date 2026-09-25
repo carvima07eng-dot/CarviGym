@@ -81,8 +81,6 @@ public class WorkoutService {
         workout = workoutRepository.save(workout);
 
         streakService.updateStreak(user.getId());
-        badgeService.checkAndAwardBadges(user.getId());
-        challengeService.updateProgressForWorkout(user.getId(), workout);
 
         List<com.carvigym.api.exercise.entity.MuscleGroup> muscleGroups = workout.getSets().stream()
                 .map(s -> s.getExercise().getMuscleGroup())
@@ -91,6 +89,10 @@ public class WorkoutService {
         if (!muscleGroups.isEmpty()) {
             rankingService.recalculateRanks(user.getId(), muscleGroups);
         }
+
+        // After streak and ranks so rank/streak badges see this workout's results
+        badgeService.checkAndAwardBadges(user.getId());
+        challengeService.updateProgressForWorkout(user.getId(), workout);
 
         liveWorkoutService.broadcastWorkoutFinished(workout);
 
