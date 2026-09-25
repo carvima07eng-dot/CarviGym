@@ -26,7 +26,8 @@ class VolumeChart extends StatelessWidget {
           showTitles: true, getTitlesWidget: (v, _) {
             final i = v.toInt();
             if (i < 0 || i >= data.length) return const SizedBox.shrink();
-            return Text(data[i].weekLabel, style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary));
+            return Text(data[i].weekLabel.split(' - ').first,
+              style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary));
           },
         )),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
