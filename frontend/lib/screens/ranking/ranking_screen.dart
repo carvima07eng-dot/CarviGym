@@ -45,7 +45,14 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
             return Card(child: ListTile(
               leading: _rankIcon(r.currentRank),
               title: Text(r.muscleGroup),
-              subtitle: Text('${r.currentRank} | ${r.rankPoints} pts'),
+              subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${r.currentRank} | ${r.rankPoints} pts'),
+                if (r.nextRankPoints != null) ...[
+                  const SizedBox(height: 4),
+                  LinearProgressIndicator(value: r.progressToNextRank.clamp(0.0, 1.0),
+                    backgroundColor: AppTheme.surface, color: AppTheme.primary),
+                ],
+              ]),
               trailing: Text('1RM: ${r.best1RM.toStringAsFixed(1)} kg',
                 style: const TextStyle(color: AppTheme.accent)),
             ));
@@ -72,15 +79,18 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
       Expanded(child: lb.when(
         loading: () => const LoadingWidget(),
         error: (e, _) => Center(child: Text('Error: $e')),
-        data: (list) => ListView.builder(
+        data: (list) => list.isEmpty
+          ? const Center(child: Text('Nadie tiene rango en este grupo todavía',
+              style: TextStyle(color: AppTheme.textSecondary)))
+          : ListView.builder(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           itemCount: list.length,
           itemBuilder: (_, i) {
             final r = list[i];
             return Card(child: ListTile(
-              leading: CircleAvatar(backgroundColor: _podiumColor(i),
-                child: Text('${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold))),
-              title: Text(r.username),
+              leading: CircleAvatar(backgroundColor: _podiumColor(r.position - 1),
+                child: Text('${r.position}', style: const TextStyle(fontWeight: FontWeight.bold))),
+              title: Text(r.displayName ?? r.username),
               subtitle: Text('${r.currentRank} | ${r.rankPoints} pts'),
               trailing: Text('${r.best1RM.toStringAsFixed(1)} kg'),
             ));

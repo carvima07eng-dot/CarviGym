@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/auth_provider.dart';
@@ -24,12 +25,19 @@ import '../screens/routine/routine_detail_screen.dart';
 import '../screens/routine/create_routine_screen.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authStateProvider);
+  // Created once; auth changes only trigger a redirect re-evaluation, so screens
+  // awaiting a login request are not torn down mid-flight.
+  final authChanges = ValueNotifier<int>(0);
+  ref.listen(authStateProvider, (_, __) => authChanges.value++);
+  ref.onDispose(authChanges.dispose);
 
   return GoRouter(
     initialLocation: '/login',
+    refreshListenable: authChanges,
     redirect: (context, state) {
-      final isLoggedIn = authState.value != null;
+      final authState = ref.read(authStateProvider);
+      if (authState.isLoading) return null;
+      final isLoggedIn = authState.valueOrNull != null;
       final isAuthRoute =
           state.matchedLocation == '/login' || state.matchedLocation == '/register';
 
@@ -70,13 +78,13 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(path: '/friends', builder: (_, __) => const FriendsScreen()),
           GoRoute(path: '/routines', builder: (_, __) => const RoutinesScreen()),
+          GoRoute(path: '/routines/create', builder: (_, __) => const CreateRoutineScreen()),
           GoRoute(
             path: '/routines/:id',
             builder: (_, state) => RoutineDetailScreen(
               routineId: int.parse(state.pathParameters['id']!),
             ),
           ),
-          GoRoute(path: '/routines/create', builder: (_, __) => const CreateRoutineScreen()),
         ],
       ),
     ],

@@ -1,13 +1,13 @@
 package com.carvigym.api.chat.websocket;
 
-import com.carvigym.api.chat.dto.ChatMessageDTO;
 import com.carvigym.api.chat.service.ChatService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.messaging.MessagingException;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
+import java.security.Principal;
 import java.util.Map;
 
 @Controller
@@ -15,16 +15,15 @@ import java.util.Map;
 public class ChatWebSocketController {
 
     private final ChatService chatService;
-    private final SimpMessagingTemplate messagingTemplate;
 
     @MessageMapping("/chat.send")
-    public void sendMessage(@Payload Map<String, Object> payload) {
-        Long senderId = Long.parseLong(payload.get("senderId").toString());
+    public void sendMessage(@Payload Map<String, Object> payload, Principal principal) {
+        if (principal == null) {
+            throw new MessagingException("No autenticado");
+        }
+        Long senderId = Long.parseLong(principal.getName());
         Long receiverId = Long.parseLong(payload.get("receiverId").toString());
         String content = payload.get("content").toString();
-
-        ChatMessageDTO message = chatService.sendMessage(senderId, receiverId, content);
-        messagingTemplate.convertAndSendToUser(receiverId.toString(), "/queue/messages", message);
-        messagingTemplate.convertAndSendToUser(senderId.toString(), "/queue/messages", message);
+        chatService.sendMessage(senderId, receiverId, content);
     }
 }

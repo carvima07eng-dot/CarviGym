@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -15,7 +15,8 @@ class CreatePostScreen extends ConsumerStatefulWidget {
 
 class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   final _contentCtrl = TextEditingController();
-  File? _image;
+  XFile? _image;
+  Uint8List? _imageBytes;
   bool _loading = false;
 
   @override
@@ -23,7 +24,12 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
 
   Future<void> _pickImage() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1200);
-    if (picked != null) setState(() => _image = File(picked.path));
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    setState(() {
+      _image = picked;
+      _imageBytes = bytes;
+    });
   }
 
   Future<void> _post() async {
@@ -31,7 +37,6 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
     setState(() => _loading = true);
     try {
       await ref.read(socialRepositoryProvider).createPost(
-        type: _image != null ? 'IMAGE' : 'TEXT',
         content: _contentCtrl.text, image: _image,
       );
       ref.invalidate(feedProvider(0));
@@ -65,14 +70,17 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
           controller: _contentCtrl, maxLines: 5,
           decoration: const InputDecoration(hintText: '¿Qué quieres compartir?', border: InputBorder.none),
         ),
-        if (_image != null) ...[
+        if (_imageBytes != null) ...[
           const SizedBox(height: 12),
           Stack(children: [
             ClipRRect(borderRadius: BorderRadius.circular(12),
-              child: Image.file(_image!, height: 200, width: double.infinity, fit: BoxFit.cover)),
+              child: Image.memory(_imageBytes!, height: 200, width: double.infinity, fit: BoxFit.cover)),
             Positioned(top: 8, right: 8,
               child: IconButton(icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => setState(() => _image = null),
+                onPressed: () => setState(() {
+                  _image = null;
+                  _imageBytes = null;
+                }),
                 style: IconButton.styleFrom(backgroundColor: Colors.black54))),
           ]),
         ],

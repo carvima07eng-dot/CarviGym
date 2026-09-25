@@ -3,15 +3,17 @@ class AuthResponse {
   final String refreshToken;
   final int userId;
   final String username;
+  final String? displayName;
 
   AuthResponse({required this.accessToken, required this.refreshToken,
-    required this.userId, required this.username});
+    required this.userId, required this.username, this.displayName});
 
   factory AuthResponse.fromJson(Map<String, dynamic> json) => AuthResponse(
     accessToken: json['accessToken'],
     refreshToken: json['refreshToken'],
     userId: json['userId'],
     username: json['username'],
+    displayName: json['displayName'],
   );
 }
 
@@ -19,7 +21,7 @@ class LoginRequest {
   final String usernameOrEmail;
   final String password;
   LoginRequest({required this.usernameOrEmail, required this.password});
-  Map<String, dynamic> toJson() => {'usernameOrEmail': usernameOrEmail, 'password': password};
+  Map<String, dynamic> toJson() => {'username': usernameOrEmail, 'password': password};
 }
 
 class RegisterRequest {

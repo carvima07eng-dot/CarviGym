@@ -9,10 +9,11 @@ class VolumeChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (data.isEmpty) return const Center(child: Text('Sin datos'));
+    final maxVolume = data.fold(0.0, (m, d) => d.totalVolume > m ? d.totalVolume : m);
+    if (maxVolume == 0) return const Center(child: Text('Sin datos'));
     return BarChart(BarChartData(
       alignment: BarChartAlignment.spaceAround,
-      maxY: data.map((d) => d.totalVolume).reduce((a, b) => a > b ? a : b) * 1.2,
+      maxY: maxVolume * 1.2,
       barTouchData: BarTouchData(
         touchTooltipData: BarTouchTooltipData(
           getTooltipItem: (g, gi, r, ri) => BarTooltipItem(
@@ -25,7 +26,7 @@ class VolumeChart extends StatelessWidget {
           showTitles: true, getTitlesWidget: (v, _) {
             final i = v.toInt();
             if (i < 0 || i >= data.length) return const SizedBox.shrink();
-            return Text('S${i + 1}', style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary));
+            return Text(data[i].weekLabel, style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary));
           },
         )),
         leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),

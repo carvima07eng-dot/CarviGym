@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -73,7 +72,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   Future<void> _pickAvatar() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 500);
     if (picked != null) {
-      await ref.read(userRepositoryProvider).updateAvatar(File(picked.path));
+      await ref.read(userRepositoryProvider).updateAvatar(picked);
       ref.invalidate(myProfileProvider);
     }
   }

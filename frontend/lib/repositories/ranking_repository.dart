@@ -10,18 +10,18 @@ class RankingRepository {
   final Dio _dio;
   RankingRepository(this._dio);
 
-  Future<List<UserMuscleRank>> getMyRanks() async {
+  Future<List<UserRank>> getMyRanks() async {
     final response = await _dio.get('/rankings/me');
-    return (response.data as List).map((e) => UserMuscleRank.fromJson(e)).toList();
+    return (response.data as List).map((e) => UserRank.fromJson(e)).toList();
   }
 
-  Future<List<UserMuscleRank>> getLeaderboard(String muscleGroup) async {
+  Future<List<LeaderboardEntry>> getLeaderboard(String muscleGroup) async {
     final response = await _dio.get('/rankings/leaderboard/$muscleGroup');
-    return (response.data as List).map((e) => UserMuscleRank.fromJson(e)).toList();
+    return (response.data as List).map((e) => LeaderboardEntry.fromJson(e)).toList();
   }
 
-  Future<Map<String, dynamic>> compareRanks(int otherUserId) async {
+  Future<List<UserRank>> compareRanks(int otherUserId) async {
     final response = await _dio.get('/rankings/compare/$otherUserId');
-    return response.data;
+    return (response.data as List).map((e) => UserRank.fromJson(e)).toList();
   }
 }

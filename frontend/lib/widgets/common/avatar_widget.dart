@@ -13,10 +13,9 @@ class AvatarWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (imageUrl != null && imageUrl!.isNotEmpty) {
-      final url = imageUrl!.startsWith('http') ? imageUrl! : '${ApiConfig.uploadsUrl}/$imageUrl';
       return CircleAvatar(
         radius: radius,
-        backgroundImage: CachedNetworkImageProvider(url),
+        backgroundImage: CachedNetworkImageProvider(ApiConfig.resolveImageUrl(imageUrl!)),
         backgroundColor: AppTheme.surface,
       );
     }

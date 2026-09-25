@@ -26,12 +26,8 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final params = <String, dynamic>{
-      'page': 0,
-      if (_search.isNotEmpty) 'search': _search,
-      if (_selectedMuscleGroup != null) 'muscleGroup': _selectedMuscleGroup,
-    };
-    final exercises = ref.watch(exercisesProvider(params));
+    final exercises = ref.watch(exercisesProvider(
+      (search: _search.isEmpty ? null : _search, muscleGroup: _selectedMuscleGroup)));
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ejercicios')),
@@ -65,11 +61,11 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
           child: exercises.when(
             loading: () => const LoadingWidget(),
             error: (e, _) => Center(child: Text('Error: $e')),
-            data: (result) => ListView.builder(
+            data: (list) => ListView.builder(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: result.content.length,
+              itemCount: list.length,
               itemBuilder: (_, i) {
-                final ex = result.content[i];
+                final ex = list[i];
                 return Card(
                   child: ListTile(
                     leading: CircleAvatar(

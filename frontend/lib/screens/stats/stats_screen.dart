@@ -38,16 +38,21 @@ class StatsScreen extends ConsumerWidget {
                   const Text('Resumen Semanal', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
                   Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-                    _stat('Entrenos', '${s.workoutsThisWeek}'),
-                    _stat('Volumen', '${s.volumeThisWeek.toStringAsFixed(0)} kg'),
+                    _stat('Entrenos', '${s.totalWorkouts}'),
+                    _stat('Volumen', '${s.totalVolume.toStringAsFixed(0)} kg'),
                     _stat('Racha', '${s.currentStreak} días'),
                   ]),
-                  if (s.volumeChange != 0) ...[
+                  if (s.volumeChangePercent != 0) ...[
                     const SizedBox(height: 8),
                     Text(
-                      '${s.volumeChange > 0 ? '+' : ''}${s.volumeChange.toStringAsFixed(1)}% vs semana anterior',
-                      style: TextStyle(color: s.volumeChange >= 0 ? AppTheme.success : AppTheme.error),
+                      '${s.volumeChangePercent > 0 ? '+' : ''}${s.volumeChangePercent.toStringAsFixed(1)}% vs semana anterior',
+                      style: TextStyle(color: s.volumeChangePercent >= 0 ? AppTheme.success : AppTheme.error),
                     ),
+                  ],
+                  if (s.newPRs.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text('Nuevos récords: ${s.newPRs.join(', ')}',
+                      style: const TextStyle(color: Colors.amber, fontSize: 12)),
                   ],
                 ])),
             ),
@@ -78,7 +83,11 @@ class StatsScreen extends ConsumerWidget {
           records.when(
             loading: () => const LoadingWidget(),
             error: (e, _) => Center(child: Text('$e')),
-            data: (list) => Column(
+            data: (list) => list.isEmpty
+              ? const Padding(padding: EdgeInsets.all(16),
+                  child: Center(child: Text('Completa un entrenamiento para ver tus récords',
+                    style: TextStyle(color: AppTheme.textSecondary))))
+              : Column(
               children: list.take(10).map((pr) => Card(
                 child: ListTile(
                   leading: const Icon(Icons.emoji_events, color: Colors.amber),
@@ -87,7 +96,7 @@ class StatsScreen extends ConsumerWidget {
                   trailing: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                     Text('${pr.maxWeight.toStringAsFixed(1)} kg',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
-                    Text('1RM: ${pr.max1RM.toStringAsFixed(1)}',
+                    Text('1RM: ${pr.best1RM.toStringAsFixed(1)}',
                       style: const TextStyle(fontSize: 12, color: AppTheme.accent)),
                   ]),
                 ),

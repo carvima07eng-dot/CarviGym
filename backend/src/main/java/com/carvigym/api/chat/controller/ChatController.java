@@ -6,11 +6,13 @@ import com.carvigym.api.chat.service.ChatService;
 import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.user.entity.User;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/chat")
@@ -29,6 +31,13 @@ public class ChatController {
             @AuthenticationPrincipal User user, @PathVariable Long userId,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
         return ResponseEntity.ok(chatService.getMessages(user.getId(), userId, page, size));
+    }
+
+    @PostMapping("/messages/{userId}")
+    public ResponseEntity<ChatMessageDTO> sendMessage(@AuthenticationPrincipal User user,
+            @PathVariable Long userId, @RequestBody Map<String, String> body) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(chatService.sendMessage(user.getId(), userId, body.get("content")));
     }
 
     @PutMapping("/messages/{userId}/read")

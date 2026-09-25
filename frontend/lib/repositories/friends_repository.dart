@@ -10,18 +10,20 @@ class FriendRequest {
   final int id;
   final int senderId;
   final String senderUsername;
-  final String? senderProfileImage;
+  final String? senderDisplayName;
+  final String? senderProfileImageUrl;
   final String status;
   final String createdAt;
 
   FriendRequest({required this.id, required this.senderId,
-    required this.senderUsername, this.senderProfileImage,
+    required this.senderUsername, this.senderDisplayName, this.senderProfileImageUrl,
     required this.status, required this.createdAt});
 
   factory FriendRequest.fromJson(Map<String, dynamic> json) => FriendRequest(
     id: json['id'], senderId: json['senderId'],
     senderUsername: json['senderUsername'] ?? '',
-    senderProfileImage: json['senderProfileImage'],
+    senderDisplayName: json['senderDisplayName'],
+    senderProfileImageUrl: json['senderProfileImageUrl'],
     status: json['status'] ?? 'PENDING',
     createdAt: json['createdAt'] ?? '',
   );
@@ -31,9 +33,9 @@ class FriendsRepository {
   final Dio _dio;
   FriendsRepository(this._dio);
 
-  Future<List<UserSummary>> getFriends() async {
+  Future<List<Friend>> getFriends() async {
     final response = await _dio.get('/friends');
-    return (response.data as List).map((e) => UserSummary.fromJson(e)).toList();
+    return (response.data as List).map((e) => Friend.fromJson(e)).toList();
   }
 
   Future<void> sendFriendRequest(int userId) async {
@@ -41,16 +43,16 @@ class FriendsRepository {
   }
 
   Future<List<FriendRequest>> getPendingRequests() async {
-    final response = await _dio.get('/friends/requests/pending');
+    final response = await _dio.get('/friends/requests');
     return (response.data as List).map((e) => FriendRequest.fromJson(e)).toList();
   }
 
   Future<void> acceptRequest(int requestId) async {
-    await _dio.put('/friends/requests/$requestId/accept');
+    await _dio.post('/friends/requests/$requestId/accept');
   }
 
   Future<void> rejectRequest(int requestId) async {
-    await _dio.put('/friends/requests/$requestId/reject');
+    await _dio.post('/friends/requests/$requestId/reject');
   }
 
   Future<void> removeFriend(int userId) async {

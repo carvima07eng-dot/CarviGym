@@ -17,21 +17,21 @@ class Streak {
 
 class Badge {
   final int id;
+  final String code;
   final String name;
   final String description;
   final String category;
-  final String iconUrl;
-  final bool earned;
-  final String? earnedAt;
+  final bool unlocked;
+  final String? unlockedAt;
 
-  Badge({required this.id, required this.name, required this.description,
-    required this.category, required this.iconUrl,
-    this.earned = false, this.earnedAt});
+  Badge({required this.id, required this.code, required this.name,
+    required this.description, required this.category,
+    this.unlocked = false, this.unlockedAt});
 
   factory Badge.fromJson(Map<String, dynamic> json) => Badge(
-    id: json['id'], name: json['name'], description: json['description'],
-    category: json['category'] ?? '', iconUrl: json['iconUrl'] ?? '',
-    earned: json['earned'] ?? false, earnedAt: json['earnedAt'],
+    id: json['id'], code: json['code'] ?? '', name: json['name'],
+    description: json['description'] ?? '', category: json['category'] ?? '',
+    unlocked: json['unlocked'] ?? false, unlockedAt: json['unlockedAt'],
   );
 }
 
@@ -41,53 +41,54 @@ class Challenge {
   final String description;
   final String type;
   final String scope;
-  final double targetValue;
+  final String? targetMetric;
+  final String? targetMuscleGroup;
+  final String? targetExerciseName;
   final String? startDate;
   final String? endDate;
-  final bool isActive;
   final int participantCount;
   final bool joined;
-  final double? currentProgress;
+  final double? myProgress;
 
   Challenge({
     required this.id, required this.title, required this.description,
-    required this.type, required this.scope, required this.targetValue,
-    this.startDate, this.endDate, this.isActive = true,
-    this.participantCount = 0, this.joined = false, this.currentProgress,
+    required this.type, required this.scope, this.targetMetric,
+    this.targetMuscleGroup, this.targetExerciseName,
+    this.startDate, this.endDate, this.participantCount = 0,
+    this.joined = false, this.myProgress,
   });
 
   factory Challenge.fromJson(Map<String, dynamic> json) => Challenge(
-    id: json['id'], title: json['title'], description: json['description'],
+    id: json['id'], title: json['title'], description: json['description'] ?? '',
     type: json['type'] ?? '', scope: json['scope'] ?? '',
-    targetValue: (json['targetValue'] ?? 0).toDouble(),
+    targetMetric: json['targetMetric'],
+    targetMuscleGroup: json['targetMuscleGroup'],
+    targetExerciseName: json['targetExerciseName'],
     startDate: json['startDate'], endDate: json['endDate'],
-    isActive: json['isActive'] ?? true,
     participantCount: json['participantCount'] ?? 0,
     joined: json['joined'] ?? false,
-    currentProgress: json['currentProgress']?.toDouble(),
+    myProgress: (json['myProgress'] as num?)?.toDouble(),
   );
 }
 
 class WeeklySummary {
-  final int workoutsThisWeek;
-  final double volumeThisWeek;
-  final double volumeLastWeek;
-  final double volumeChange;
+  final int totalWorkouts;
+  final double totalVolume;
+  final List<String> newPRs;
+  final double volumeChangePercent;
   final int currentStreak;
-  final int badgesEarned;
 
   WeeklySummary({
-    required this.workoutsThisWeek, required this.volumeThisWeek,
-    required this.volumeLastWeek, required this.volumeChange,
-    required this.currentStreak, required this.badgesEarned,
+    required this.totalWorkouts, required this.totalVolume,
+    this.newPRs = const [], required this.volumeChangePercent,
+    required this.currentStreak,
   });
 
   factory WeeklySummary.fromJson(Map<String, dynamic> json) => WeeklySummary(
-    workoutsThisWeek: json['workoutsThisWeek'] ?? 0,
-    volumeThisWeek: (json['volumeThisWeek'] ?? 0).toDouble(),
-    volumeLastWeek: (json['volumeLastWeek'] ?? 0).toDouble(),
-    volumeChange: (json['volumeChange'] ?? 0).toDouble(),
+    totalWorkouts: json['totalWorkouts'] ?? 0,
+    totalVolume: (json['totalVolume'] ?? 0).toDouble(),
+    newPRs: (json['newPRs'] as List?)?.map((e) => e.toString()).toList() ?? [],
+    volumeChangePercent: (json['volumeChangePercent'] ?? 0).toDouble(),
     currentStreak: json['currentStreak'] ?? 0,
-    badgesEarned: json['badgesEarned'] ?? 0,
   );
 }

@@ -10,15 +10,12 @@ class ExerciseRepository {
   final Dio _dio;
   ExerciseRepository(this._dio);
 
-  Future<PagedResponse<Exercise>> getExercises({
-    String? search, String? muscleGroup, int page = 0, int size = 50,
-  }) async {
+  Future<List<Exercise>> getExercises({String? search, String? muscleGroup}) async {
     final response = await _dio.get('/exercises', queryParameters: {
-      'page': page, 'size': size,
-      if (search != null) 'search': search,
+      if (search != null && search.isNotEmpty) 'search': search,
       if (muscleGroup != null) 'muscleGroup': muscleGroup,
     });
-    return PagedResponse.fromJson(response.data, Exercise.fromJson);
+    return (response.data as List).map((e) => Exercise.fromJson(e)).toList();
   }
 
   Future<Exercise> getExercise(int id) async {

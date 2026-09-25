@@ -1,6 +1,6 @@
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/user.dart';
 import 'api_client.dart';
 
@@ -25,16 +25,16 @@ class UserRepository {
     return UserProfile.fromJson(response.data);
   }
 
-  Future<String> updateAvatar(File file) async {
+  Future<String> updateAvatar(XFile file) async {
     final formData = FormData.fromMap({
-      'file': await MultipartFile.fromFile(file.path, filename: file.path.split('/').last),
+      'file': MultipartFile.fromBytes(await file.readAsBytes(), filename: file.name),
     });
     final response = await _dio.post('/users/me/avatar', data: formData);
     return response.data['profileImageUrl'];
   }
 
   Future<List<UserSummary>> searchUsers(String query) async {
-    final response = await _dio.get('/users/search', queryParameters: {'query': query});
-    return (response.data as List).map((e) => UserSummary.fromJson(e)).toList();
+    final response = await _dio.get('/users/search', queryParameters: {'q': query});
+    return (response.data['content'] as List).map((e) => UserSummary.fromJson(e)).toList();
   }
 }

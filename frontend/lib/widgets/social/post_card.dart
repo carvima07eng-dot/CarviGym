@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:timeago/timeago.dart' as timeago;
+import '../../config/api_config.dart';
 import '../../config/theme.dart';
 import '../../models/social.dart';
 import '../../repositories/social_repository.dart';
@@ -36,12 +37,14 @@ class _PostCardState extends ConsumerState<PostCard> {
       child: Padding(padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           InkWell(
-            onTap: () => context.go('/user/${p.userId}'),
+            onTap: () => context.go('/user/${p.authorId}'),
             child: Row(children: [
-              AvatarWidget(imageUrl: p.userProfileImage, name: p.username),
+              AvatarWidget(imageUrl: p.authorProfileImageUrl,
+                name: p.authorDisplayName ?? p.authorUsername),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(p.username, style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text(p.authorDisplayName ?? p.authorUsername,
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
                 if (time != null) Text(timeago.format(time, locale: 'es'),
                   style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
               ])),
@@ -54,7 +57,7 @@ class _PostCardState extends ConsumerState<PostCard> {
           if (p.imageUrl != null) ...[
             const SizedBox(height: 12),
             ClipRRect(borderRadius: BorderRadius.circular(12),
-              child: Image.network(p.imageUrl!, fit: BoxFit.cover,
+              child: Image.network(ApiConfig.resolveImageUrl(p.imageUrl!), fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const SizedBox.shrink())),
           ],
           const SizedBox(height: 12),
@@ -62,12 +65,12 @@ class _PostCardState extends ConsumerState<PostCard> {
             InkWell(
               onTap: () async {
                 final repo = ref.read(socialRepositoryProvider);
-                if (_liked) {
-                  await repo.unlikePost(p.id);
-                  setState(() { _liked = false; _likesCount--; });
-                } else {
-                  await repo.likePost(p.id);
-                  setState(() { _liked = true; _likesCount++; });
+                final wasLiked = _liked;
+                setState(() { _liked = !wasLiked; _likesCount += wasLiked ? -1 : 1; });
+                try {
+                  wasLiked ? await repo.unlikePost(p.id) : await repo.likePost(p.id);
+                } catch (_) {
+                  if (mounted) setState(() { _liked = wasLiked; _likesCount += wasLiked ? 1 : -1; });
                 }
               },
               child: Row(children: [

@@ -13,7 +13,11 @@ import com.carvigym.api.gamification.repository.ChallengeParticipantRepository;
 import com.carvigym.api.gamification.repository.ChallengeRepository;
 import com.carvigym.api.user.entity.User;
 import lombok.RequiredArgsConstructor;
+import com.carvigym.api.workout.entity.Workout;
+import com.carvigym.api.workout.entity.WorkoutSet;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +27,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -30,9 +35,59 @@ import java.util.stream.Collectors;
 @Slf4j
 public class ChallengeService {
 
+    public static final String METRIC_MAX_WEIGHT = "max_weight";
+    public static final String METRIC_TOTAL_VOLUME = "total_volume";
+    public static final String METRIC_TOTAL_WORKOUTS = "total_workouts";
+    private static final Set<String> METRICS =
+            Set.of(METRIC_MAX_WEIGHT, METRIC_TOTAL_VOLUME, METRIC_TOTAL_WORKOUTS);
+
     private final ChallengeRepository challengeRepository;
     private final ChallengeParticipantRepository participantRepository;
     private final ExerciseRepository exerciseRepository;
+
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public void ensureActiveChallenges() {
+        deactivateExpiredChallenges();
+        if (challengeRepository.findActiveChallenges().isEmpty()) {
+            generateWeeklyChallenges();
+            generateMonthlyChallenges();
+        }
+    }
+
+    @Transactional
+    public void updateProgressForWorkout(Long userId, Workout workout) {
+        LocalDate today = LocalDate.now();
+        for (ChallengeParticipant participant : participantRepository.findByUserId(userId)) {
+            Challenge challenge = participant.getChallenge();
+            if (!Boolean.TRUE.equals(challenge.getIsActive())
+                    || today.isBefore(challenge.getStartDate()) || today.isAfter(challenge.getEndDate())) {
+                continue;
+            }
+            List<WorkoutSet> sets = workout.getSets().stream()
+                    .filter(s -> setCountsFor(challenge, s))
+                    .toList();
+            double current = participant.getCurrentValue() != null ? participant.getCurrentValue() : 0.0;
+
+            switch (challenge.getTargetMetric()) {
+                case METRIC_MAX_WEIGHT -> sets.stream().mapToDouble(WorkoutSet::getWeight).max()
+                        .ifPresent(max -> participant.setCurrentValue(Math.max(current, max)));
+                case METRIC_TOTAL_VOLUME -> participant.setCurrentValue(current
+                        + sets.stream().mapToDouble(s -> s.getWeight() * s.getReps()).sum());
+                case METRIC_TOTAL_WORKOUTS -> participant.setCurrentValue(current + 1);
+                default -> log.warn("Métrica de desafío desconocida: {}", challenge.getTargetMetric());
+            }
+        }
+    }
+
+    private boolean setCountsFor(Challenge challenge, WorkoutSet set) {
+        if (challenge.getTargetExercise() != null
+                && !challenge.getTargetExercise().getId().equals(set.getExercise().getId())) {
+            return false;
+        }
+        return challenge.getTargetMuscleGroup() == null
+                || challenge.getTargetMuscleGroup() == set.getExercise().getMuscleGroup();
+    }
 
     public List<ChallengeDTO> getActiveChallenges(Long userId) {
         List<Challenge> challenges = challengeRepository.findActiveChallenges();
@@ -92,6 +147,12 @@ public class ChallengeService {
 
     @Transactional
     public ChallengeDTO createChallenge(ChallengeCreateRequest request, User user) {
+        if (!METRICS.contains(request.getTargetMetric())) {
+            throw new BadRequestException("Métrica no válida. Usa: " + String.join(", ", METRICS));
+        }
+        if (METRIC_MAX_WEIGHT.equals(request.getTargetMetric()) && request.getTargetExerciseId() == null) {
+            throw new BadRequestException("La métrica max_weight requiere un ejercicio objetivo");
+        }
         LocalDate startDate = LocalDate.now();
         LocalDate endDate = request.getType() == ChallengeType.WEEKLY
                 ? startDate.plusWeeks(1)
@@ -143,7 +204,7 @@ public class ChallengeService {
                     "Supera tu PR en " + randomExercise.getName(),
                     "Registra tu mejor peso en " + randomExercise.getName() + " esta semana",
                     ChallengeType.WEEKLY,
-                    randomExercise, null, "max_weight"
+                    randomExercise, null, METRIC_MAX_WEIGHT
             );
         }
 
@@ -153,7 +214,7 @@ public class ChallengeService {
                 "Volumen total en " + randomGroup.name(),
                 "Acumula el mayor volumen posible en " + randomGroup.name() + " esta semana",
                 ChallengeType.WEEKLY,
-                null, randomGroup, "total_volume"
+                null, randomGroup, METRIC_TOTAL_VOLUME
         );
 
         log.info("Desafíos semanales generados.");
@@ -168,7 +229,7 @@ public class ChallengeService {
                 "Entrena 20 días este mes",
                 "Completa 20 entrenamientos en un mes",
                 ChallengeType.MONTHLY,
-                null, null, "total_workouts"
+                null, null, METRIC_TOTAL_WORKOUTS
         );
 
         log.info("Desafíos mensuales generados.");

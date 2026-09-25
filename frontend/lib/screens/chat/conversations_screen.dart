@@ -31,9 +31,10 @@ class ConversationsScreen extends ConsumerWidget {
               final time = c.lastMessageAt != null
                 ? timeago.format(DateTime.parse(c.lastMessageAt!), locale: 'es') : '';
               return ListTile(
-                leading: AvatarWidget(imageUrl: c.otherProfileImage, name: c.otherUsername),
+                leading: AvatarWidget(imageUrl: c.profileImageUrl, name: c.displayName ?? c.username),
                 title: Row(children: [
-                  Expanded(child: Text(c.otherUsername, style: const TextStyle(fontWeight: FontWeight.w600))),
+                  Expanded(child: Text(c.displayName ?? c.username,
+                    style: const TextStyle(fontWeight: FontWeight.w600))),
                   Text(time, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                 ]),
                 subtitle: Text(c.lastMessage ?? '', maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -42,7 +43,7 @@ class ConversationsScreen extends ConsumerWidget {
                   ? CircleAvatar(radius: 10, backgroundColor: AppTheme.primary,
                       child: Text('${c.unreadCount}', style: const TextStyle(fontSize: 10, color: Colors.white)))
                   : null,
-                onTap: () => context.go('/chat/${c.otherUserId}'),
+                onTap: () => context.go('/chat/${c.userId}'),
               );
             },
           );

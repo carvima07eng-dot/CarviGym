@@ -58,6 +58,19 @@ class AuthInterceptor extends Interceptor {
   }
 }
 
+String apiErrorMessage(Object error) {
+  if (error is DioException) {
+    final data = error.response?.data;
+    if (data is Map) {
+      final details = data['details'];
+      if (details is Map && details.isNotEmpty) return details.values.first.toString();
+      if (data['error'] != null) return data['error'].toString();
+    }
+    if (error.response == null) return 'No se pudo conectar con el servidor';
+  }
+  return 'Ha ocurrido un error inesperado';
+}
+
 class PagedResponse<T> {
   final List<T> content;
   final int page;

@@ -38,7 +38,7 @@ class BadgesScreen extends ConsumerWidget {
                   Column(children: [
                     const Icon(Icons.speed, color: AppTheme.accent, size: 40),
                     const SizedBox(height: 8),
-                    Text('${s.multiplier}x', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+                    Text('${s.multiplier.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
                     const Text('Multiplicador', style: TextStyle(color: AppTheme.textSecondary)),
                   ]),
                 ])),
@@ -58,15 +58,15 @@ class BadgesScreen extends ConsumerWidget {
               itemBuilder: (_, i) {
                 final b = list[i];
                 return Card(
-                  color: b.earned ? AppTheme.card : AppTheme.surface.withValues(alpha: 0.5),
+                  color: b.unlocked ? AppTheme.card : AppTheme.surface.withValues(alpha: 0.5),
                   child: Padding(padding: const EdgeInsets.all(8),
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      Icon(b.earned ? Icons.emoji_events : Icons.lock,
-                        color: b.earned ? Colors.amber : AppTheme.textSecondary, size: 36),
+                      Icon(b.unlocked ? Icons.emoji_events : Icons.lock,
+                        color: b.unlocked ? Colors.amber : AppTheme.textSecondary, size: 36),
                       const SizedBox(height: 8),
                       Text(b.name, textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
-                          color: b.earned ? AppTheme.textPrimary : AppTheme.textSecondary)),
+                          color: b.unlocked ? AppTheme.textPrimary : AppTheme.textSecondary)),
                       const SizedBox(height: 4),
                       Text(b.description, textAlign: TextAlign.center, maxLines: 2,
                         overflow: TextOverflow.ellipsis,

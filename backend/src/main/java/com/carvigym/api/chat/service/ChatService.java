@@ -5,11 +5,14 @@ import com.carvigym.api.chat.dto.ConversationDTO;
 import com.carvigym.api.chat.entity.ChatMessage;
 import com.carvigym.api.chat.repository.ChatMessageRepository;
 import com.carvigym.api.common.dto.PagedResponse;
+import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,16 +25,30 @@ public class ChatService {
 
     private final ChatMessageRepository messageRepository;
     private final UserRepository userRepository;
+    private final SimpMessagingTemplate messagingTemplate;
 
     @Transactional
     public ChatMessageDTO sendMessage(Long senderId, Long receiverId, String content) {
-        User sender = userRepository.findById(senderId).orElseThrow();
-        User receiver = userRepository.findById(receiverId).orElseThrow();
+        if (content == null || content.isBlank()) {
+            throw new BadRequestException("El mensaje no puede estar vacío");
+        }
+        if (content.length() > 2000) {
+            throw new BadRequestException("El mensaje no puede superar los 2000 caracteres");
+        }
+        if (senderId.equals(receiverId)) {
+            throw new BadRequestException("No puedes enviarte mensajes a ti mismo");
+        }
+        User sender = userRepository.findById(senderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        User receiver = userRepository.findById(receiverId)
+                .orElseThrow(() -> new ResourceNotFoundException("Destinatario no encontrado"));
 
         ChatMessage message = ChatMessage.builder()
-                .sender(sender).receiver(receiver).content(content).build();
-        message = messageRepository.save(message);
-        return toDTO(message);
+                .sender(sender).receiver(receiver).content(content.trim()).build();
+        ChatMessageDTO dto = toDTO(messageRepository.save(message));
+        messagingTemplate.convertAndSendToUser(receiverId.toString(), "/queue/messages", dto);
+        messagingTemplate.convertAndSendToUser(senderId.toString(), "/queue/messages", dto);
+        return dto;
     }
 
     public List<ConversationDTO> getConversations(Long userId) {

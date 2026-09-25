@@ -1,5 +1,7 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../repositories/api_client.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../providers/user_provider.dart';
@@ -29,24 +31,27 @@ class UserProfileScreen extends ConsumerWidget {
             Text(user.displayName ?? user.username,
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
             Text('@${user.username}', style: const TextStyle(color: AppTheme.textSecondary)),
-            if (user.bio != null) ...[
+            if (user.bio != null && user.bio!.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(user.bio!, textAlign: TextAlign.center),
             ],
             const SizedBox(height: 24),
             Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
               _stat('Entrenos', '${user.totalWorkouts}'),
-              _stat('Racha', '${user.currentStreak}'),
-              _stat('Amigos', '${user.friendsCount}'),
+              _stat('Seguidores', '${user.followersCount}'),
+              _stat('Siguiendo', '${user.followingCount}'),
             ]),
             const SizedBox(height: 24),
             Row(children: [
               Expanded(child: ElevatedButton.icon(
                 onPressed: () async {
-                  await ref.read(friendsRepositoryProvider).sendFriendRequest(userId);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Solicitud enviada')));
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await ref.read(friendsRepositoryProvider).sendFriendRequest(userId);
+                    messenger.showSnackBar(const SnackBar(content: Text('Solicitud enviada')));
+                  } on DioException catch (e) {
+                    messenger.showSnackBar(SnackBar(
+                      content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error));
                   }
                 },
                 icon: const Icon(Icons.person_add),

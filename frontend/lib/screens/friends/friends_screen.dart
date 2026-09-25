@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../providers/friends_provider.dart';
 import '../../providers/user_provider.dart';
+import '../../repositories/api_client.dart';
 import '../../repositories/friends_repository.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/common/loading_widget.dart';
@@ -51,8 +52,8 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
               title: Text(f.displayName ?? f.username),
               subtitle: Text('@${f.username}', style: const TextStyle(color: AppTheme.textSecondary)),
               trailing: IconButton(icon: const Icon(Icons.chat_bubble_outline),
-                onPressed: () => context.go('/chat/${f.id}')),
-              onTap: () => context.go('/user/${f.id}'),
+                onPressed: () => context.go('/chat/${f.userId}')),
+              onTap: () => context.go('/user/${f.userId}'),
             );
           });
       },
@@ -70,8 +71,10 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
           itemBuilder: (_, i) {
             final r = list[i];
             return ListTile(
-              leading: AvatarWidget(imageUrl: r.senderProfileImage, name: r.senderUsername),
-              title: Text(r.senderUsername),
+              leading: AvatarWidget(imageUrl: r.senderProfileImageUrl,
+                name: r.senderDisplayName ?? r.senderUsername),
+              title: Text(r.senderDisplayName ?? r.senderUsername),
+              subtitle: Text('@${r.senderUsername}', style: const TextStyle(color: AppTheme.textSecondary)),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 IconButton(icon: const Icon(Icons.check, color: AppTheme.success),
                   onPressed: () async {
@@ -113,10 +116,13 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                 subtitle: Text('@${u.username}'),
                 trailing: IconButton(icon: const Icon(Icons.person_add),
                   onPressed: () async {
-                    await ref.read(friendsRepositoryProvider).sendFriendRequest(u.id);
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Solicitud enviada')));
+                    final messenger = ScaffoldMessenger.of(context);
+                    try {
+                      await ref.read(friendsRepositoryProvider).sendFriendRequest(u.id);
+                      messenger.showSnackBar(const SnackBar(content: Text('Solicitud enviada')));
+                    } catch (e) {
+                      messenger.showSnackBar(SnackBar(
+                        content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error));
                     }
                   }),
                 onTap: () => context.go('/user/${u.id}'),

@@ -1,6 +1,7 @@
-import 'dart:io';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import '../models/social.dart';
 import 'api_client.dart';
 
@@ -12,44 +13,53 @@ class SocialRepository {
   SocialRepository(this._dio);
 
   Future<PagedResponse<Post>> getFeed({int page = 0, int size = 20}) async {
-    final response = await _dio.get('/feed', queryParameters: {'page': page, 'size': size});
+    final response = await _dio.get('/social/feed', queryParameters: {'page': page, 'size': size});
     return PagedResponse.fromJson(response.data, Post.fromJson);
   }
 
-  Future<Post> createPost({required String type, String? content, File? image,
-    int? workoutId, String visibility = 'PUBLIC'}) async {
-    final formData = FormData.fromMap({
-      'type': type,
-      if (content != null) 'content': content,
-      if (workoutId != null) 'workoutId': workoutId,
+  Future<Post> createPost({String? content, XFile? image,
+    int? referenceId, String visibility = 'PUBLIC'}) async {
+    final data = {
+      'postType': image != null ? 'IMAGE' : 'TEXT',
+      if (content != null && content.isNotEmpty) 'content': content,
+      if (referenceId != null) 'referenceId': referenceId,
       'visibility': visibility,
-      if (image != null) 'image': await MultipartFile.fromFile(image.path),
+    };
+
+    if (image == null) {
+      final response = await _dio.post('/social/posts/text', data: data);
+      return Post.fromJson(response.data);
+    }
+
+    final formData = FormData.fromMap({
+      'data': MultipartFile.fromString(jsonEncode(data),
+          contentType: DioMediaType('application', 'json')),
+      'image': MultipartFile.fromBytes(await image.readAsBytes(), filename: image.name),
     });
-    final response = await _dio.post('/posts', data: formData,
-        options: Options(contentType: 'multipart/form-data'));
+    final response = await _dio.post('/social/posts', data: formData);
     return Post.fromJson(response.data);
   }
 
   Future<void> likePost(int postId) async {
-    await _dio.post('/posts/$postId/like');
+    await _dio.post('/social/posts/$postId/like');
   }
 
   Future<void> unlikePost(int postId) async {
-    await _dio.delete('/posts/$postId/like');
+    await _dio.delete('/social/posts/$postId/like');
   }
 
   Future<List<Comment>> getComments(int postId) async {
-    final response = await _dio.get('/posts/$postId/comments');
-    return (response.data as List).map((e) => Comment.fromJson(e)).toList();
+    final response = await _dio.get('/social/posts/$postId/comments');
+    return (response.data['content'] as List).map((e) => Comment.fromJson(e)).toList();
   }
 
   Future<Comment> addComment(int postId, String content) async {
-    final response = await _dio.post('/posts/$postId/comments',
+    final response = await _dio.post('/social/posts/$postId/comments',
         data: {'content': content});
     return Comment.fromJson(response.data);
   }
 
   Future<void> deletePost(int postId) async {
-    await _dio.delete('/posts/$postId');
+    await _dio.delete('/social/posts/$postId');
   }
 }

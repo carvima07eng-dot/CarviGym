@@ -15,20 +15,20 @@ class ChatRepository {
     return (response.data as List).map((e) => Conversation.fromJson(e)).toList();
   }
 
+  /// Newest first.
   Future<List<ChatMessage>> getMessages(int otherUserId, {int page = 0, int size = 50}) async {
-    final response = await _dio.get('/chat/$otherUserId',
+    final response = await _dio.get('/chat/messages/$otherUserId',
         queryParameters: {'page': page, 'size': size});
     return (response.data['content'] as List)
         .map((e) => ChatMessage.fromJson(e)).toList();
   }
 
   Future<ChatMessage> sendMessage(int receiverId, String content) async {
-    final response = await _dio.post('/chat/send',
-        data: {'receiverId': receiverId, 'content': content});
+    final response = await _dio.post('/chat/messages/$receiverId', data: {'content': content});
     return ChatMessage.fromJson(response.data);
   }
 
   Future<void> markAsRead(int otherUserId) async {
-    await _dio.put('/chat/$otherUserId/read');
+    await _dio.put('/chat/messages/$otherUserId/read');
   }
 }

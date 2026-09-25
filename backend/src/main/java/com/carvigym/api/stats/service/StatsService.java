@@ -105,23 +105,16 @@ public class StatsService {
     }
 
     public List<PersonalRecordDTO> getPersonalRecords(Long userId) {
-        List<Exercise> exercises = exerciseRepository.findAll();
-        List<PersonalRecordDTO> records = new ArrayList<>();
-
-        for (Exercise exercise : exercises) {
-            Double best1RM = workoutSetRepository.findBest1RMByUserAndExercise(userId, exercise.getId());
-            if (best1RM != null && best1RM > 0) {
-                records.add(PersonalRecordDTO.builder()
-                        .exerciseId(exercise.getId())
-                        .exerciseName(exercise.getName())
-                        .muscleGroup(exercise.getMuscleGroup().name())
-                        .best1RM(best1RM)
-                        .build());
-            }
-        }
-
-        records.sort((a, b) -> Double.compare(b.getBest1RM(), a.getBest1RM()));
-        return records;
+        return workoutSetRepository.findPersonalRecordsByUser(userId).stream()
+                .map(row -> PersonalRecordDTO.builder()
+                        .exerciseId((Long) row[0])
+                        .exerciseName((String) row[1])
+                        .muscleGroup(((MuscleGroup) row[2]).name())
+                        .best1RM((Double) row[3])
+                        .maxWeight((Double) row[4])
+                        .maxReps((Integer) row[5])
+                        .build())
+                .collect(Collectors.toList());
     }
 
     public ComparisonDTO compareWithUser(Long myId, Long otherUserId) {

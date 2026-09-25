@@ -7,6 +7,7 @@ import com.carvigym.api.common.util.OneRMCalculator;
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.gamification.service.BadgeService;
+import com.carvigym.api.gamification.service.ChallengeService;
 import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.live.service.LiveWorkoutService;
 import com.carvigym.api.ranking.service.RankingService;
@@ -38,6 +39,7 @@ public class WorkoutService {
     private final LiveWorkoutService liveWorkoutService;
     private final StreakService streakService;
     private final BadgeService badgeService;
+    private final ChallengeService challengeService;
     private final RankingService rankingService;
 
     @Transactional
@@ -80,6 +82,7 @@ public class WorkoutService {
 
         streakService.updateStreak(user.getId());
         badgeService.checkAndAwardBadges(user.getId());
+        challengeService.updateProgressForWorkout(user.getId(), workout);
 
         List<com.carvigym.api.exercise.entity.MuscleGroup> muscleGroups = workout.getSets().stream()
                 .map(s -> s.getExercise().getMuscleGroup())

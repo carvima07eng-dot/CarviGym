@@ -1,12 +1,13 @@
 class Post {
   final int id;
-  final int userId;
-  final String username;
-  final String? userProfileImage;
-  final String type;
+  final int authorId;
+  final String authorUsername;
+  final String? authorDisplayName;
+  final String? authorProfileImageUrl;
+  final String postType;
   final String? content;
   final String? imageUrl;
-  final int? workoutId;
+  final int? referenceId;
   final String visibility;
   final int likesCount;
   final int commentsCount;
@@ -14,18 +15,20 @@ class Post {
   final String createdAt;
 
   Post({
-    required this.id, required this.userId, required this.username,
-    this.userProfileImage, required this.type, this.content,
-    this.imageUrl, this.workoutId, required this.visibility,
+    required this.id, required this.authorId, required this.authorUsername,
+    this.authorDisplayName, this.authorProfileImageUrl, required this.postType,
+    this.content, this.imageUrl, this.referenceId, required this.visibility,
     this.likesCount = 0, this.commentsCount = 0, this.likedByMe = false,
     required this.createdAt,
   });
 
   factory Post.fromJson(Map<String, dynamic> json) => Post(
-    id: json['id'], userId: json['userId'], username: json['username'],
-    userProfileImage: json['userProfileImage'],
-    type: json['type'] ?? 'TEXT', content: json['content'],
-    imageUrl: json['imageUrl'], workoutId: json['workoutId'],
+    id: json['id'], authorId: json['authorId'],
+    authorUsername: json['authorUsername'] ?? '',
+    authorDisplayName: json['authorDisplayName'],
+    authorProfileImageUrl: json['authorProfileImageUrl'],
+    postType: json['postType'] ?? 'TEXT', content: json['content'],
+    imageUrl: json['imageUrl'], referenceId: json['referenceId'],
     visibility: json['visibility'] ?? 'PUBLIC',
     likesCount: json['likesCount'] ?? 0,
     commentsCount: json['commentsCount'] ?? 0,
@@ -36,18 +39,22 @@ class Post {
 
 class Comment {
   final int id;
-  final int userId;
-  final String username;
-  final String? userProfileImage;
+  final int authorId;
+  final String authorUsername;
+  final String? authorDisplayName;
+  final String? authorProfileImageUrl;
   final String content;
   final String createdAt;
 
-  Comment({required this.id, required this.userId, required this.username,
-    this.userProfileImage, required this.content, required this.createdAt});
+  Comment({required this.id, required this.authorId, required this.authorUsername,
+    this.authorDisplayName, this.authorProfileImageUrl,
+    required this.content, required this.createdAt});
 
   factory Comment.fromJson(Map<String, dynamic> json) => Comment(
-    id: json['id'], userId: json['userId'], username: json['username'],
-    userProfileImage: json['userProfileImage'],
+    id: json['id'], authorId: json['authorId'],
+    authorUsername: json['authorUsername'] ?? '',
+    authorDisplayName: json['authorDisplayName'],
+    authorProfileImageUrl: json['authorProfileImageUrl'],
     content: json['content'], createdAt: json['createdAt'] ?? '',
   );
 }

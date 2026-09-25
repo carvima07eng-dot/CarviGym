@@ -45,8 +45,8 @@ class ProfileScreen extends ConsumerWidget {
             const SizedBox(height: 24),
             Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
               _stat('Entrenos', '${user.totalWorkouts}'),
-              _stat('Racha', '${user.currentStreak}'),
-              _stat('Amigos', '${user.friendsCount}'),
+              _stat('Seguidores', '${user.followersCount}'),
+              _stat('Siguiendo', '${user.followingCount}'),
             ]),
             const SizedBox(height: 24),
             _menuItem(context, Icons.fitness_center, 'Historial', '/history'),

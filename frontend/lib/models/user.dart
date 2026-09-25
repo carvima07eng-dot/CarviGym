@@ -1,7 +1,6 @@
 class UserProfile {
   final int id;
   final String username;
-  final String email;
   final String? displayName;
   final String? bio;
   final String? profileImageUrl;
@@ -9,25 +8,25 @@ class UserProfile {
   final String? lastSeen;
   final String createdAt;
   final int totalWorkouts;
-  final int currentStreak;
-  final int friendsCount;
+  final int followersCount;
+  final int followingCount;
 
   UserProfile({
-    required this.id, required this.username, required this.email,
+    required this.id, required this.username,
     this.displayName, this.bio, this.profileImageUrl,
     this.isOnline = false, this.lastSeen, required this.createdAt,
-    this.totalWorkouts = 0, this.currentStreak = 0, this.friendsCount = 0,
+    this.totalWorkouts = 0, this.followersCount = 0, this.followingCount = 0,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
-    id: json['id'], username: json['username'], email: json['email'] ?? '',
+    id: json['id'], username: json['username'],
     displayName: json['displayName'], bio: json['bio'],
     profileImageUrl: json['profileImageUrl'],
     isOnline: json['isOnline'] ?? false, lastSeen: json['lastSeen'],
     createdAt: json['createdAt'] ?? '',
     totalWorkouts: json['totalWorkouts'] ?? 0,
-    currentStreak: json['currentStreak'] ?? 0,
-    friendsCount: json['friendsCount'] ?? 0,
+    followersCount: json['followersCount'] ?? 0,
+    followingCount: json['followingCount'] ?? 0,
   );
 }
 
@@ -43,5 +42,22 @@ class UserSummary {
   factory UserSummary.fromJson(Map<String, dynamic> json) => UserSummary(
     id: json['id'], username: json['username'],
     displayName: json['displayName'], profileImageUrl: json['profileImageUrl'],
+  );
+}
+
+class Friend {
+  final int userId;
+  final String username;
+  final String? displayName;
+  final String? profileImageUrl;
+  final bool isOnline;
+
+  Friend({required this.userId, required this.username,
+    this.displayName, this.profileImageUrl, this.isOnline = false});
+
+  factory Friend.fromJson(Map<String, dynamic> json) => Friend(
+    userId: json['userId'], username: json['username'],
+    displayName: json['displayName'], profileImageUrl: json['profileImageUrl'],
+    isOnline: json['isOnline'] ?? false,
   );
 }
