@@ -17,12 +17,21 @@ final dioProvider = Provider<Dio>((ref) {
 
 final secureStorageProvider = Provider((_) => const FlutterSecureStorage());
 
+const sessionKeys = ['access_token', 'refresh_token', 'user_id', 'username'];
+
+Future<void> clearSession(FlutterSecureStorage storage) async {
+  for (final key in sessionKeys) {
+    await storage.delete(key: key);
+  }
+}
+
 class AuthInterceptor extends Interceptor {
   final Ref ref;
   AuthInterceptor(this.ref);
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
+    options.baseUrl = ApiConfig.baseUrl;
     final storage = ref.read(secureStorageProvider);
     final token = await storage.read(key: 'access_token');
     if (token != null) {
@@ -50,7 +59,7 @@ class AuthInterceptor extends Interceptor {
           final retryResponse = await ref.read(dioProvider).fetch(err.requestOptions);
           return handler.resolve(retryResponse);
         } catch (_) {
-          await storage.deleteAll();
+          await clearSession(storage);
         }
       }
     }

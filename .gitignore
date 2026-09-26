@@ -44,3 +44,6 @@ frontend/android/build/
 # Flutter generated
 frontend/.metadata
 frontend/android/key.properties
+
+# Release builds
+dist/

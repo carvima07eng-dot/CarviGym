@@ -28,7 +28,7 @@ class AuthRepository {
 
   Future<void> logout() async {
     try { await _dio.post('/auth/logout'); } catch (_) {}
-    await _storage.deleteAll();
+    await clearSession(_storage);
   }
 
   Future<String?> getToken() => _storage.read(key: 'access_token');

@@ -4,7 +4,9 @@ import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/user_provider.dart';
+import '../../services/local_server.dart';
 import '../../widgets/common/avatar_widget.dart';
+import '../../widgets/common/server_settings.dart';
 import '../../widgets/common/loading_widget.dart';
 
 class ProfileScreen extends ConsumerWidget {
@@ -56,6 +58,13 @@ class ProfileScreen extends ConsumerWidget {
             _menuItem(context, Icons.flag, 'Desafíos', '/challenges'),
             _menuItem(context, Icons.people, 'Amigos', '/friends'),
             _menuItem(context, Icons.chat, 'Mensajes', '/conversations'),
+            if (LocalServer.isSupported)
+              Card(child: ListTile(
+                leading: const Icon(Icons.phone_android, color: AppTheme.primary),
+                title: const Text('Conectar el móvil'),
+                trailing: const Icon(Icons.chevron_right, color: AppTheme.textSecondary),
+                onTap: () => showServerSettingsDialog(context),
+              )),
           ]),
         ),
       ),

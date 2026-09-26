@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../providers/auth_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../widgets/common/server_settings.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -84,6 +85,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               onPressed: () => context.go('/register'),
               child: const Text('¿No tienes cuenta? Regístrate'),
             ),
+            const SizedBox(height: 24),
+            const Center(child: ServerIndicator()),
           ]),
         ),
       ),

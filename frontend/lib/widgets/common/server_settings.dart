@@ -1,0 +1,113 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../config/api_config.dart';
+import '../../config/theme.dart';
+import '../../services/local_server.dart';
+
+/// Tappable "Servidor: host" line that opens the server settings dialog.
+class ServerIndicator extends StatefulWidget {
+  const ServerIndicator({super.key});
+
+  @override
+  State<ServerIndicator> createState() => _ServerIndicatorState();
+}
+
+class _ServerIndicatorState extends State<ServerIndicator> {
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: () async {
+      await showServerSettingsDialog(context);
+      if (mounted) setState(() {});
+    },
+    icon: const Icon(Icons.dns_outlined, size: 16, color: AppTheme.textSecondary),
+    label: Text('Servidor: ${ApiConfig.host}',
+      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+  );
+}
+
+Future<void> showServerSettingsDialog(BuildContext context) =>
+    showDialog<void>(context: context, builder: (_) => const _ServerSettingsDialog());
+
+class _ServerSettingsDialog extends StatefulWidget {
+  const _ServerSettingsDialog();
+
+  @override
+  State<_ServerSettingsDialog> createState() => _ServerSettingsDialogState();
+}
+
+class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
+  late final TextEditingController _ctrl = TextEditingController(text: ApiConfig.host);
+  String? _status;
+  bool? _ok;
+  bool _testing = false;
+  List<String> _lanIps = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (LocalServer.isSupported) {
+      LocalServer.lanAddresses().then((ips) { if (mounted) setState(() => _lanIps = ips); });
+    }
+  }
+
+  @override
+  void dispose() { _ctrl.dispose(); super.dispose(); }
+
+  Future<void> _test() async {
+    final host = ApiConfig.normalizeHost(_ctrl.text);
+    setState(() { _testing = true; _status = null; _ok = null; });
+    try {
+      final dio = Dio(BaseOptions(connectTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4)));
+      await dio.get('http://$host/api/exercises');
+      setState(() { _ok = true; _status = 'Conexión correcta'; });
+    } catch (_) {
+      setState(() { _ok = false; _status = 'No responde. Revisa la IP, que el PC tenga '
+          'CarviGym abierto y que ambos estéis en la misma Wi-Fi.'; });
+    }
+    if (mounted) setState(() => _testing = false);
+  }
+
+  Future<void> _save() async {
+    await ApiConfig.setHost(_ctrl.text);
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: AppTheme.card,
+    title: const Text('Servidor'),
+    content: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextField(controller: _ctrl,
+          decoration: const InputDecoration(labelText: 'Dirección (IP:puerto)',
+            hintText: '192.168.1.50:8080')),
+        const SizedBox(height: 8),
+        TextButton(onPressed: () => _ctrl.text = ApiConfig.defaultHost,
+          child: Text('Usar la predeterminada (${ApiConfig.defaultHost})')),
+        if (_status != null) Text(_status!,
+          style: TextStyle(color: _ok == true ? AppTheme.success : AppTheme.error, fontSize: 13)),
+        if (_lanIps.isNotEmpty) ...[
+          const Divider(height: 24),
+          const Text('Para conectar el móvil a este PC usa:',
+            style: TextStyle(fontWeight: FontWeight.w600)),
+          for (final ip in _lanIps) ListTile(
+            dense: true, contentPadding: EdgeInsets.zero,
+            title: SelectableText('$ip:8080', style: const TextStyle(fontSize: 16)),
+            trailing: IconButton(icon: const Icon(Icons.copy, size: 18),
+              onPressed: () => Clipboard.setData(ClipboardData(text: '$ip:8080'))),
+          ),
+          const Text('El móvil debe estar en la misma Wi-Fi y CarviGym abierto en el PC.',
+            style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ],
+      ])),
+    actions: [
+      TextButton(onPressed: _testing ? null : _test,
+        child: _testing
+          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+          : const Text('Probar')),
+      ElevatedButton(onPressed: _save, child: const Text('Guardar')),
+    ],
+  );
+}
