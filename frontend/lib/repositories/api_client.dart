@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../config/api_config.dart';
+import '../providers/auth_provider.dart';
 
 final dioProvider = Provider<Dio>((ref) {
   final dio = Dio(BaseOptions(
@@ -42,27 +43,28 @@ class AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
-    if (err.response?.statusCode == 401) {
-      final storage = ref.read(secureStorageProvider);
-      final refreshToken = await storage.read(key: 'refresh_token');
-      if (refreshToken != null) {
-        try {
-          final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl));
-          final response = await dio.post('/auth/refresh',
-              data: {'refreshToken': refreshToken});
-          final newToken = response.data['accessToken'];
-          await storage.write(key: 'access_token', value: newToken);
-          await storage.write(
-              key: 'refresh_token', value: response.data['refreshToken']);
-
-          err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
-          final retryResponse = await ref.read(dioProvider).fetch(err.requestOptions);
-          return handler.resolve(retryResponse);
-        } catch (_) {
-          await clearSession(storage);
-        }
+    final options = err.requestOptions;
+    final isAuthCall = options.path.startsWith('/auth/');
+    if (err.response?.statusCode != 401 || isAuthCall || options.extra['retried'] == true) {
+      return handler.next(err);
+    }
+    final storage = ref.read(secureStorageProvider);
+    final refreshToken = await storage.read(key: 'refresh_token');
+    if (refreshToken != null) {
+      try {
+        final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl));
+        final response = await dio.post('/auth/refresh', data: {'refreshToken': refreshToken});
+        await storage.write(key: 'access_token', value: response.data['accessToken']);
+        await storage.write(key: 'refresh_token', value: response.data['refreshToken']);
+        options.headers['Authorization'] = 'Bearer ${response.data['accessToken']}';
+        options.extra['retried'] = true;
+        return handler.resolve(await ref.read(dioProvider).fetch(options));
+      } catch (_) {
+        // fall through to logout
       }
     }
+    await clearSession(storage);
+    ref.read(authStateProvider.notifier).sessionExpired();
     handler.next(err);
   }
 }

@@ -41,8 +41,12 @@ class VolumeChart extends StatelessWidget {
       barGroups: List.generate(data.length, (i) => BarChartGroupData(
         x: i,
         barRods: [BarChartRodData(
-          toY: data[i].totalVolume, color: AppTheme.primary,
-          width: 16, borderRadius: const BorderRadius.vertical(top: Radius.circular(4)),
+          toY: data[i].totalVolume,
+          gradient: const LinearGradient(colors: [AppTheme.primary, AppTheme.accent],
+            begin: Alignment.bottomCenter, end: Alignment.topCenter),
+          width: 14, borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+          backDrawRodData: BackgroundBarChartRodData(show: true, toY: maxVolume * 1.2,
+            color: AppTheme.surface),
         )],
       )),
     ));

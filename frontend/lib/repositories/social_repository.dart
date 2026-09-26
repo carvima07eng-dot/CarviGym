@@ -17,10 +17,10 @@ class SocialRepository {
     return PagedResponse.fromJson(response.data, Post.fromJson);
   }
 
-  Future<Post> createPost({required String content, XFile? image,
-    int? referenceId, String visibility = 'PUBLIC'}) async {
+  Future<Post> createPost({required String content, XFile? image, int? referenceId,
+    String postType = 'GENERAL', String visibility = 'PUBLIC'}) async {
     final data = {
-      'postType': 'GENERAL',
+      'postType': postType,
       'content': content,
       if (referenceId != null) 'referenceId': referenceId,
       'visibility': visibility,
@@ -57,6 +57,14 @@ class SocialRepository {
     final response = await _dio.post('/social/posts/$postId/comments',
         data: {'content': content});
     return Comment.fromJson(response.data);
+  }
+
+  Future<void> follow(int userId) async {
+    await _dio.post('/social/follow/$userId');
+  }
+
+  Future<void> unfollow(int userId) async {
+    await _dio.delete('/social/follow/$userId');
   }
 
   Future<void> deletePost(int postId) async {

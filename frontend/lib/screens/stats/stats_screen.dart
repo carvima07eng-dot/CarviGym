@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../config/ranks.dart';
 import '../../config/theme.dart';
-import '../../providers/stats_provider.dart';
 import '../../providers/gamification_provider.dart';
-import '../../widgets/common/loading_widget.dart';
-import '../../widgets/charts/volume_chart.dart';
+import '../../providers/stats_provider.dart';
+import '../../repositories/api_client.dart';
 import '../../widgets/charts/muscle_distribution_chart.dart';
+import '../../widgets/charts/volume_chart.dart';
+import '../../widgets/ui/ui.dart';
 
 class StatsScreen extends ConsumerWidget {
   const StatsScreen({super.key});
@@ -16,100 +19,74 @@ class StatsScreen extends ConsumerWidget {
     final volume = ref.watch(weeklyVolumeProvider);
     final distribution = ref.watch(muscleDistributionProvider);
     final records = ref.watch(personalRecordsProvider);
-    final summary = ref.watch(weeklySummaryProvider);
+    final summary = ref.watch(weeklySummaryProvider).valueOrNull;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Estadísticas'),
-        actions: [
-          IconButton(icon: const Icon(Icons.emoji_events), onPressed: () => context.go('/badges')),
-          IconButton(icon: const Icon(Icons.flag), onPressed: () => context.go('/challenges')),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          summary.when(
-            loading: () => const SizedBox.shrink(),
-            error: (_, __) => const SizedBox.shrink(),
-            data: (s) => Card(
-              child: Padding(padding: const EdgeInsets.all(16),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('Resumen Semanal', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-                    _stat('Entrenos', '${s.totalWorkouts}'),
-                    _stat('Volumen', '${s.totalVolume.toStringAsFixed(0)} kg'),
-                    _stat('Racha', '${s.currentStreak} ${s.currentStreak == 1 ? 'día' : 'días'}'),
-                  ]),
-                  if (s.volumeChangePercent != 0) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      '${s.volumeChangePercent > 0 ? '+' : ''}${s.volumeChangePercent.toStringAsFixed(1)}% vs semana anterior',
-                      style: TextStyle(color: s.volumeChangePercent >= 0 ? AppTheme.success : AppTheme.error),
-                    ),
-                  ],
-                  if (s.newPRs.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text('Nuevos récords: ${s.newPRs.join(', ')}',
-                      style: const TextStyle(color: Colors.amber, fontSize: 12)),
-                  ],
-                ])),
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Text('Volumen Semanal', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          SizedBox(height: 200,
-            child: volume.when(
-              loading: () => const LoadingWidget(),
-              error: (e, _) => Center(child: Text('$e')),
-              data: (data) => VolumeChart(data: data),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Text('Distribución Muscular', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          SizedBox(height: 200,
-            child: distribution.when(
-              loading: () => const LoadingWidget(),
-              error: (e, _) => Center(child: Text('$e')),
-              data: (data) => MuscleDistributionChart(data: data),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Text('Records Personales', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          records.when(
-            loading: () => const LoadingWidget(),
-            error: (e, _) => Center(child: Text('$e')),
+      appBar: AppBar(title: const Text('Estadísticas')),
+      body: RefreshIndicator(
+        onRefresh: () async {
+          ref..invalidate(weeklyVolumeProvider)..invalidate(muscleDistributionProvider)
+            ..invalidate(personalRecordsProvider)..invalidate(weeklySummaryProvider);
+        },
+        child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 120), children: [
+          if (summary != null) Row(children: [
+            _tile('ENTRENOS', summary.totalWorkouts.toDouble(), '', Icons.event_available_rounded),
+            const SizedBox(width: 10),
+            _tile('VOLUMEN', summary.totalVolume / 1000, ' t', Icons.stacked_bar_chart_rounded, decimals: 1),
+            const SizedBox(width: 10),
+            _tile('VS SEM. ANT.', summary.volumeChangePercent, '%',
+              summary.volumeChangePercent >= 0 ? Icons.trending_up_rounded : Icons.trending_down_rounded,
+              gradient: summary.volumeChangePercent >= 0 ? AppTheme.successGradient : AppTheme.fireGradient),
+          ]).animate().fadeIn(),
+          const SectionHeader('Volumen semanal'),
+          AppCard(child: SizedBox(height: 200, child: volume.when(
+            loading: () => const Skeleton(height: 200),
+            error: (e, _) => Center(child: Text(apiErrorMessage(e))),
+            data: (data) => VolumeChart(data: data),
+          ))),
+          const SectionHeader('Distribución muscular'),
+          AppCard(child: SizedBox(height: 200, child: distribution.when(
+            loading: () => const Skeleton(height: 200),
+            error: (e, _) => Center(child: Text(apiErrorMessage(e))),
+            data: (data) => MuscleDistributionChart(data: data),
+          ))),
+          SectionHeader('Récords personales', action: 'Progresión', onAction: () => context.go('/exercises')),
+          ...records.when(
+            loading: () => const [Skeleton(height: 72, radius: 20)],
+            error: (e, _) => [Text(apiErrorMessage(e))],
             data: (list) => list.isEmpty
-              ? const Padding(padding: EdgeInsets.all(16),
-                  child: Center(child: Text('Completa un entrenamiento para ver tus récords',
-                    style: TextStyle(color: AppTheme.textSecondary))))
-              : Column(
-              children: list.take(10).map((pr) => Card(
-                child: ListTile(
-                  leading: const Icon(Icons.emoji_events, color: Colors.amber),
-                  title: Text(pr.exerciseName),
-                  subtitle: Text(pr.muscleGroup),
-                  trailing: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Text('${pr.maxWeight.toStringAsFixed(1)} kg',
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
-                    Text('1RM: ${pr.best1RM.toStringAsFixed(1)}',
-                      style: const TextStyle(fontSize: 12, color: AppTheme.accent)),
-                  ]),
-                ),
-              )).toList(),
-            ),
+              ? [const AppCard(child: Text('Completa un entrenamiento para ver tus récords.',
+                  style: TextStyle(color: AppTheme.textSecondary)))]
+              : [
+                  for (final (i, pr) in list.take(10).indexed)
+                    AppCard(padding: const EdgeInsets.all(14), child: Row(children: [
+                      SizedBox(width: 32, child: Text('${i + 1}', style: AppTheme.display(24,
+                        color: i < 3 ? AppTheme.warning : AppTheme.textMuted))),
+                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(pr.exerciseName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        Text('${muscleName(pr.muscleGroup)} · máx. ${pr.maxWeight.toStringAsFixed(1)} kg · ${pr.maxReps} reps',
+                          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                      ])),
+                      Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        Text(pr.best1RM.toStringAsFixed(1), style: AppTheme.display(24, color: AppTheme.accent)),
+                        Text('1RM KG', style: AppTheme.label.copyWith(fontSize: 9)),
+                      ]),
+                    ])).animate().fadeIn(delay: (40 * i).ms).slideX(begin: 0.08),
+                ],
           ),
         ]),
       ),
     );
   }
 
-  Widget _stat(String label, String value) => Column(children: [
-    Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-    Text(label, style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-  ]);
+  Widget _tile(String label, double value, String suffix, IconData icon,
+      {int decimals = 0, Gradient gradient = AppTheme.brandGradient}) => Expanded(child: AppCard(
+    margin: EdgeInsets.zero, padding: const EdgeInsets.all(14),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      GradientIcon(icon, gradient: gradient),
+      const SizedBox(height: 8),
+      AnimatedCount(value, decimals: decimals, suffix: suffix, style: AppTheme.display(24)),
+      Text(label, style: AppTheme.label.copyWith(fontSize: 9)),
+    ]),
+  ));
 }

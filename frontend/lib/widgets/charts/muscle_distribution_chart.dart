@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/stats.dart';
 
@@ -40,7 +41,7 @@ class MuscleDistributionChart extends StatelessWidget {
             child: Row(children: [
               Container(width: 12, height: 12, color: _colors[i % _colors.length]),
               const SizedBox(width: 6),
-              Text(data[i].muscleGroup, style: const TextStyle(fontSize: 11)),
+              Text(muscleName(data[i].muscleGroup), style: const TextStyle(fontSize: 11)),
             ]),
           ),
         ),

@@ -2,6 +2,7 @@ package com.carvigym.api.user.service;
 
 import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.social.repository.FollowRepository;
 import com.carvigym.api.upload.service.FileStorageService;
 import com.carvigym.api.user.dto.UpdateProfileRequest;
 import com.carvigym.api.user.dto.UserProfileDTO;
@@ -23,11 +24,16 @@ public class UserService {
     private final UserRepository userRepository;
     private final WorkoutRepository workoutRepository;
     private final FileStorageService fileStorageService;
+    private final FollowRepository followRepository;
 
     public UserProfileDTO getProfile(Long userId) {
+        return getProfile(userId, userId);
+    }
+
+    public UserProfileDTO getProfile(Long userId, Long viewerId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
-        return toProfileDTO(user);
+        return toProfileDTO(user, viewerId);
     }
 
     @Transactional
@@ -41,9 +47,21 @@ public class UserService {
         if (request.getBio() != null) {
             user.setBio(request.getBio());
         }
+        if (request.getFitnessGoal() != null) {
+            user.setFitnessGoal(request.getFitnessGoal());
+        }
+        if (request.getExperienceLevel() != null) {
+            user.setExperienceLevel(request.getExperienceLevel());
+        }
+        if (request.getWeeklyGoal() != null) {
+            user.setWeeklyGoal(request.getWeeklyGoal());
+        }
+        if (request.getOnboardingCompleted() != null) {
+            user.setOnboardingCompleted(request.getOnboardingCompleted());
+        }
 
         user = userRepository.save(user);
-        return toProfileDTO(user);
+        return toProfileDTO(user, userId);
     }
 
     @Transactional
@@ -59,7 +77,7 @@ public class UserService {
         user.setProfileImageUrl(imageUrl);
         user = userRepository.save(user);
 
-        return toProfileDTO(user);
+        return toProfileDTO(user, userId);
     }
 
     public PagedResponse<UserSummaryDTO> searchUsers(String query, int page, int size) {
@@ -74,8 +92,10 @@ public class UserService {
         );
     }
 
-    public UserProfileDTO toProfileDTO(User user) {
+    public UserProfileDTO toProfileDTO(User user, Long viewerId) {
         long totalWorkouts = workoutRepository.countCompletedByUserId(user.getId());
+        boolean followedByMe = viewerId != null && !viewerId.equals(user.getId())
+                && followRepository.existsByFollowerIdAndFollowedId(viewerId, user.getId());
 
         return UserProfileDTO.builder()
                 .id(user.getId())
@@ -87,8 +107,13 @@ public class UserService {
                 .lastSeen(user.getLastSeen())
                 .createdAt(user.getCreatedAt())
                 .totalWorkouts(totalWorkouts)
-                .followersCount(0)
-                .followingCount(0)
+                .followersCount(followRepository.countByFollowedId(user.getId()))
+                .followingCount(followRepository.countByFollowerId(user.getId()))
+                .followedByMe(followedByMe)
+                .fitnessGoal(user.getFitnessGoal())
+                .experienceLevel(user.getExperienceLevel())
+                .weeklyGoal(user.getWeeklyGoal())
+                .onboardingCompleted(user.getOnboardingCompleted())
                 .build();
     }
 

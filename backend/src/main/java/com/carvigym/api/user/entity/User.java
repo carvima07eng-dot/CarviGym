@@ -47,6 +47,23 @@ public class User {
 
     private String profileImageUrl;
 
+    /** STRENGTH, HYPERTROPHY, FAT_LOSS, ENDURANCE or GENERAL */
+    @Column(length = 20)
+    private String fitnessGoal;
+
+    /** BEGINNER, INTERMEDIATE or ADVANCED */
+    @Column(length = 20)
+    private String experienceLevel;
+
+    // DB-level defaults so ddl-auto=update can add the columns to tables with existing users
+    @Builder.Default
+    @Column(nullable = false, columnDefinition = "INTEGER DEFAULT 3 NOT NULL")
+    private Integer weeklyGoal = 3;
+
+    @Builder.Default
+    @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE NOT NULL")
+    private Boolean onboardingCompleted = false;
+
     @CreationTimestamp
     @Column(updatable = false)
     private LocalDateTime createdAt;

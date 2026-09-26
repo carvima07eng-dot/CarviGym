@@ -158,6 +158,49 @@ class ApiFlowIntegrationTest {
     }
 
     @Test
+    void onboardingProfileFollowersActiveWorkoutAndDuel() throws Exception {
+        JsonNode ana = register("ana");
+        JsonNode bea = register("bea");
+        String anaToken = ana.get("accessToken").asText();
+        String beaToken = bea.get("accessToken").asText();
+        long anaId = ana.get("userId").asLong();
+
+        JsonNode fresh = call(get("/api/users/me"), anaToken, null, 200);
+        assertThat(fresh.get("onboardingCompleted").asBoolean()).isFalse();
+        assertThat(fresh.get("weeklyGoal").asInt()).isEqualTo(3);
+        JsonNode updated = call(put("/api/users/me"), anaToken, Map.of("fitnessGoal", "STRENGTH",
+                "experienceLevel", "INTERMEDIATE", "weeklyGoal", 4, "onboardingCompleted", true), 200);
+        assertThat(updated.get("fitnessGoal").asText()).isEqualTo("STRENGTH");
+        assertThat(updated.get("weeklyGoal").asInt()).isEqualTo(4);
+        call(put("/api/users/me"), anaToken, Map.of("weeklyGoal", 9), 400);
+        call(put("/api/users/me"), anaToken, Map.of("fitnessGoal", "FLY"), 400);
+
+        call(post("/api/social/follow/" + anaId), beaToken, null, 204);
+        JsonNode anaSeenByBea = call(get("/api/users/" + anaId), beaToken, null, 200);
+        assertThat(anaSeenByBea.get("followersCount").asInt()).isEqualTo(1);
+        assertThat(anaSeenByBea.get("followedByMe").asBoolean()).isTrue();
+
+        mvc.perform(get("/api/workouts/active").header("Authorization", "Bearer " + anaToken))
+                .andExpect(status().isNoContent());
+        long empty = call(post("/api/workouts"), anaToken, Map.of("isLive", false), 201).get("id").asLong();
+        assertThat(call(get("/api/workouts/active"), anaToken, null, 200).get("id").asLong()).isEqualTo(empty);
+        call(put("/api/workouts/" + empty + "/finish"), anaToken, null, 400);
+        call(delete("/api/workouts/" + empty), anaToken, null, 204);
+        mvc.perform(get("/api/workouts/active").header("Authorization", "Bearer " + anaToken))
+                .andExpect(status().isNoContent());
+
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), anaToken, null, 200)
+                .get(0).get("id").asLong();
+        long w = call(post("/api/workouts"), anaToken, Map.of("isLive", false), 201).get("id").asLong();
+        call(post("/api/workouts/" + w + "/sets"), anaToken, Map.of("exerciseId", benchId, "weight", 60, "reps", 8), 201);
+        call(put("/api/workouts/" + w + "/finish"), anaToken, null, 200);
+
+        JsonNode duel = call(get("/api/rankings/compare/" + anaId), beaToken, null, 200);
+        assertThat(duel.size()).isEqualTo(1);
+        assertThat(duel.get(0).get("muscleGroup").asText()).isEqualTo("CHEST");
+    }
+
+    @Test
     void protectedEndpointsRequireToken() throws Exception {
         mvc.perform(get("/api/users/me")).andExpect(status().is4xxClientError());
         mvc.perform(get("/api/exercises")).andExpect(status().isOk());

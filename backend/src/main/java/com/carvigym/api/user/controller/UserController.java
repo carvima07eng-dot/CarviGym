@@ -38,8 +38,9 @@ public class UserController {
     }
 
     @GetMapping("/{userId}")
-    public ResponseEntity<UserProfileDTO> getUserProfile(@PathVariable Long userId) {
-        return ResponseEntity.ok(userService.getProfile(userId));
+    public ResponseEntity<UserProfileDTO> getUserProfile(@PathVariable Long userId,
+                                                         @AuthenticationPrincipal User viewer) {
+        return ResponseEntity.ok(userService.getProfile(userId, viewer.getId()));
     }
 
     @GetMapping("/search")

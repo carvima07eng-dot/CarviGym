@@ -6,6 +6,10 @@ final authStateProvider = StateNotifierProvider<AuthNotifier, AsyncValue<AuthRes
   return AuthNotifier(ref.read(authRepositoryProvider));
 });
 
+/// Watched by every user-scoped provider so switching accounts never shows stale data.
+final currentUserIdProvider = Provider<int?>(
+    (ref) => ref.watch(authStateProvider.select((s) => s.valueOrNull?.userId)));
+
 class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
   final AuthRepository _repo;
   AuthNotifier(this._repo) : super(const AsyncValue.data(null)) {
@@ -46,6 +50,11 @@ class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
     } catch (e, st) {
       state = AsyncValue.error(e, st);
     }
+  }
+
+  /// The API rejected our tokens (expired, or the account no longer exists).
+  void sessionExpired() {
+    if (state.valueOrNull != null) state = const AsyncValue.data(null);
   }
 
   Future<void> logout() async {

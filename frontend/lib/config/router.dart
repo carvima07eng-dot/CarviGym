@@ -2,6 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/auth_provider.dart';
+import '../providers/workout_provider.dart';
+import '../screens/home/dashboard_screen.dart';
+import '../screens/onboarding/setup_screen.dart';
+import '../screens/onboarding/welcome_screen.dart';
+import '../screens/social/compare_screen.dart';
+import '../screens/workout/workout_summary_screen.dart';
+import 'app_prefs.dart';
 import '../screens/auth/login_screen.dart';
 import '../screens/auth/register_screen.dart';
 import '../screens/home/home_screen.dart';
@@ -32,27 +39,38 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.onDispose(authChanges.dispose);
 
   return GoRouter(
-    initialLocation: '/login',
+    initialLocation: AppPrefs.introSeen ? '/login' : '/welcome',
     refreshListenable: authChanges,
     redirect: (context, state) {
       final authState = ref.read(authStateProvider);
       if (authState.isLoading) return null;
       final isLoggedIn = authState.valueOrNull != null;
-      final isAuthRoute =
-          state.matchedLocation == '/login' || state.matchedLocation == '/register';
+      final loc = state.matchedLocation;
+      final isPublicRoute = loc == '/login' || loc == '/register' || loc == '/welcome';
 
-      if (!isLoggedIn && !isAuthRoute) return '/login';
-      if (isLoggedIn && isAuthRoute) return '/';
+      if (!isLoggedIn && !isPublicRoute) return AppPrefs.introSeen ? '/login' : '/welcome';
+      if (isLoggedIn && isPublicRoute) return '/';
       return null;
     },
     routes: [
+      GoRoute(path: '/welcome', builder: (_, __) => const WelcomeScreen()),
+      GoRoute(path: '/tutorial', builder: (_, __) => const WelcomeScreen(replay: true)),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
       GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+      GoRoute(path: '/setup', builder: (_, __) => const SetupScreen()),
+      GoRoute(
+        path: '/workout/summary',
+        builder: (_, state) => WorkoutSummaryScreen(result: state.extra as WorkoutResult),
+      ),
       ShellRoute(
         builder: (_, __, child) => HomeScreen(child: child),
         routes: [
-          GoRoute(path: '/', builder: (_, __) => const FeedScreen()),
+          GoRoute(path: '/', builder: (_, __) => const DashboardScreen()),
           GoRoute(path: '/workout', builder: (_, __) => const ActiveWorkoutScreen()),
+          GoRoute(
+            path: '/compare/:userId',
+            builder: (_, state) => CompareScreen(userId: int.parse(state.pathParameters['userId']!)),
+          ),
           GoRoute(path: '/history', builder: (_, __) => const WorkoutHistoryScreen()),
           GoRoute(path: '/exercises', builder: (_, __) => const ExerciseListScreen()),
           GoRoute(path: '/ranking', builder: (_, __) => const RankingScreen()),

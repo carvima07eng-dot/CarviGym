@@ -29,6 +29,10 @@ class WorkoutRepository {
     return WorkoutSet.fromJson(response.data);
   }
 
+  Future<void> discardWorkout(int id) async {
+    await _dio.delete('/workouts/$id');
+  }
+
   Future<void> deleteSet(int workoutId, int setId) async {
     await _dio.delete('/workouts/$workoutId/sets/$setId');
   }
@@ -43,10 +47,10 @@ class WorkoutRepository {
     return Workout.fromJson(response.data);
   }
 
-  Future<Workout?> getTodayWorkout() async {
-    try {
-      final response = await _dio.get('/workouts/today');
-      return Workout.fromJson(response.data);
-    } catch (_) { return null; }
+  /// The unfinished workout, if any (the API answers 204 when there is none).
+  Future<Workout?> getActiveWorkout() async {
+    final response = await _dio.get('/workouts/active');
+    if (response.statusCode == 204 || response.data is! Map) return null;
+    return Workout.fromJson(response.data);
   }
 }

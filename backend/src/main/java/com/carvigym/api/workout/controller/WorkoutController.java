@@ -37,6 +37,12 @@ public class WorkoutController {
         return ResponseEntity.status(HttpStatus.CREATED).body(workoutService.addSet(id, request, user));
     }
 
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> discardWorkout(@PathVariable Long id, @AuthenticationPrincipal User user) {
+        workoutService.discardWorkout(id, user);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/{id}/sets/{setId}")
     public ResponseEntity<Void> deleteSet(@PathVariable Long id,
                                            @PathVariable Long setId,
@@ -66,5 +72,12 @@ public class WorkoutController {
             return ResponseEntity.noContent().build();
         }
         return ResponseEntity.ok(workout);
+    }
+
+    @GetMapping("/active")
+    public ResponseEntity<WorkoutDTO> getActiveWorkout(@AuthenticationPrincipal User user) {
+        return workoutService.getActiveWorkout(user)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.noContent().build());
     }
 }

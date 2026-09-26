@@ -23,4 +23,9 @@ public class UserProfileDTO {
     private long totalWorkouts;
     private int followersCount;
     private int followingCount;
+    private boolean followedByMe;
+    private String fitnessGoal;
+    private String experienceLevel;
+    private Integer weeklyGoal;
+    private Boolean onboardingCompleted;
 }

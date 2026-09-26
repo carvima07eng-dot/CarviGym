@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import '../../widgets/ui/aurora_background.dart';
+import '../../widgets/ui/ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
@@ -39,57 +42,57 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: SingleChildScrollView(
+    body: AuroraBackground(child: SafeArea(
+      child: Center(child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: Form(
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 440), child: Form(
           key: _formKey,
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const SizedBox(height: 60),
-            Icon(Icons.fitness_center, size: 80, color: AppTheme.primary),
-            const SizedBox(height: 16),
-            Text('CarviGym', textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: AppTheme.primary)),
-            const SizedBox(height: 8),
-            Text('Tu compañero de entrenamiento', textAlign: TextAlign.center,
+            Center(child: Container(
+              width: 84, height: 84,
+              decoration: BoxDecoration(gradient: AppTheme.brandGradient,
+                borderRadius: BorderRadius.circular(26),
+                boxShadow: [BoxShadow(color: AppTheme.primary.withValues(alpha: 0.5), blurRadius: 30)]),
+              child: const Icon(Icons.fitness_center_rounded, size: 44, color: Colors.white),
+            ).animate().scale(duration: 600.ms, curve: Curves.elasticOut)),
+            const SizedBox(height: 20),
+            Text('CARVIGYM', textAlign: TextAlign.center, style: AppTheme.display(44)),
+            const SizedBox(height: 4),
+            const Text('Bienvenido de nuevo. Tus rangos te esperan.', textAlign: TextAlign.center,
               style: TextStyle(color: AppTheme.textSecondary)),
-            const SizedBox(height: 48),
+            const SizedBox(height: 36),
             TextFormField(
               controller: _usernameCtrl,
               decoration: const InputDecoration(
-                hintText: 'Usuario o email', prefixIcon: Icon(Icons.person)),
-              validator: (v) => v!.isEmpty ? 'Campo obligatorio' : null,
+                hintText: 'Usuario o email', prefixIcon: Icon(Icons.person_outline_rounded)),
+              validator: (v) => v!.trim().isEmpty ? 'Campo obligatorio' : null,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             TextFormField(
               controller: _passwordCtrl, obscureText: _obscure,
               decoration: InputDecoration(
-                hintText: 'Contraseña', prefixIcon: const Icon(Icons.lock),
+                hintText: 'Contraseña', prefixIcon: const Icon(Icons.lock_outline_rounded),
                 suffixIcon: IconButton(
-                  icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
+                  icon: Icon(_obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded),
                   onPressed: () => setState(() => _obscure = !_obscure),
                 ),
               ),
               validator: (v) => v!.isEmpty ? 'Campo obligatorio' : null,
+              onFieldSubmitted: (_) => _login(),
             ),
-            const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: _loading ? null : _login,
-              child: _loading
-                ? const SizedBox(height: 20, width: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : const Text('Iniciar Sesión'),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 28),
+            GradientButton(label: 'Iniciar sesión', icon: Icons.login_rounded,
+              loading: _loading, onPressed: _login),
+            const SizedBox(height: 12),
             TextButton(
               onPressed: () => context.go('/register'),
               child: const Text('¿No tienes cuenta? Regístrate'),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             const Center(child: ServerIndicator()),
-          ]),
-        ),
-      ),
-    ),
+          ].animate(interval: 50.ms).fadeIn(duration: 350.ms).slideY(begin: 0.1)),
+        )),
+      )),
+    )),
   );
 }

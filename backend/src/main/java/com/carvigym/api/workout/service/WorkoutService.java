@@ -66,6 +66,9 @@ public class WorkoutService {
         if (workout.getFinishedAt() != null) {
             throw new BadRequestException("Este entrenamiento ya está finalizado");
         }
+        if (workout.getSets().isEmpty()) {
+            throw new BadRequestException("Registra al menos una serie antes de terminar");
+        }
 
         workout.setFinishedAt(LocalDateTime.now());
 
@@ -137,6 +140,15 @@ public class WorkoutService {
     }
 
     @Transactional
+    public void discardWorkout(Long workoutId, User user) {
+        Workout workout = getWorkoutForUser(workoutId, user.getId());
+        if (workout.getFinishedAt() != null) {
+            throw new BadRequestException("No se puede descartar un entrenamiento finalizado");
+        }
+        workoutRepository.delete(workout);
+    }
+
+    @Transactional
     public void deleteSet(Long workoutId, Long setId, User user) {
         Workout workout = getWorkoutForUser(workoutId, user.getId());
 
@@ -168,6 +180,10 @@ public class WorkoutService {
     public WorkoutDTO getWorkout(Long workoutId, User user) {
         Workout workout = getWorkoutForUser(workoutId, user.getId());
         return toDTO(workout);
+    }
+
+    public java.util.Optional<WorkoutDTO> getActiveWorkout(User user) {
+        return workoutRepository.findActiveWorkout(user.getId()).map(this::toDTO);
     }
 
     public WorkoutDTO getTodayWorkout(User user) {

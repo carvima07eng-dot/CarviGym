@@ -47,7 +47,8 @@ class LocalServer {
     try {
       _process = await Process.start(
         _javaExecutable(),
-        ['-jar', jar.path, '--spring.profiles.active=local'],
+        // parent-pid lets the server shut itself down if this app dies without a clean exit.
+        ['-jar', jar.path, '--spring.profiles.active=local', '--carvigym.parent-pid=$pid'],
         workingDirectory: _serverDir.path,
         mode: ProcessStartMode.detachedWithStdio,
       );

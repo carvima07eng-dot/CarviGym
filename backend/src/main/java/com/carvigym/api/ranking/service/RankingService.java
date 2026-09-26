@@ -12,6 +12,10 @@ import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -21,8 +25,10 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class RankingService {
@@ -70,6 +76,21 @@ public class RankingService {
 
             rankRepository.save(umr);
         }
+    }
+
+    /**
+     * Points are relative to the best lifter at the time they are computed, so everyone is
+     * re-scored nightly; otherwise early users keep inflated points as others progress.
+     */
+    @Scheduled(cron = "0 30 3 * * *")
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public void recalculateAllRanks() {
+        Map<Long, List<MuscleGroup>> byUser = rankRepository.findAll().stream()
+                .collect(Collectors.groupingBy(r -> r.getUser().getId(),
+                        Collectors.mapping(UserMuscleRank::getMuscleGroup, Collectors.toList())));
+        byUser.forEach(this::recalculateRanks);
+        log.info("Rangos recalculados para {} usuarios", byUser.size());
     }
 
     public List<UserRankDTO> getMyRanks(Long userId) {
@@ -140,13 +161,8 @@ public class RankingService {
             throw new ResourceNotFoundException("Usuario no encontrado");
         }
 
-        List<UserRankDTO> result = new ArrayList<>();
-        for (MuscleGroup mg : MuscleGroup.values()) {
-            UserRankDTO myRank = getMyRankForMuscleGroup(userId1, mg);
-            UserRankDTO otherRank = getMyRankForMuscleGroup(userId2, mg);
-            result.add(myRank);
-        }
-        return result;
+        // The caller already has their own ranks from /rankings/me; return the opponent's.
+        return getMyRanks(userId2);
     }
 
     private UserRankDTO toRankDTO(UserMuscleRank umr) {
