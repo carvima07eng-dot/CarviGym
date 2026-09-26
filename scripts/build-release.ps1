@@ -64,7 +64,10 @@ if (Test-Path $jlink) {
     Write-Warning 'jlink no encontrado: el exe usará el Java instalado en el PC.'
 }
 
-Copy-Item (Join-Path $root 'frontend\build\app\outputs\flutter-apk\app-release.apk') (Join-Path $dist 'CarviGym.apk')
+$apk = Join-Path $root 'frontend\build\app\outputs\flutter-apk\app-release.apk'
+Copy-Item $apk (Join-Path $dist 'CarviGym.apk')
+# Served by the desktop server at /download/android (QR in "Conectar el móvil")
+Copy-Item $apk (Join-Path $server 'carvigym.apk')
 Compress-Archive -Path $win -DestinationPath (Join-Path $dist 'CarviGym-Windows.zip')
 
 Write-Host ''

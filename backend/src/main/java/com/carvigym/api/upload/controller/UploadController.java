@@ -9,7 +9,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.net.MalformedURLException;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
@@ -25,15 +26,20 @@ public class UploadController {
     public ResponseEntity<Resource> serveFile(@PathVariable String subdirectory,
                                                @PathVariable String filename) {
         try {
-            Path filePath = Paths.get(uploadDir).resolve(subdirectory).resolve(filename);
+            Path root = Paths.get(uploadDir).toAbsolutePath().normalize();
+            Path filePath = root.resolve(subdirectory).resolve(filename).normalize();
+            if (!filePath.startsWith(root)) {
+                return ResponseEntity.notFound().build();
+            }
             Resource resource = new UrlResource(filePath.toUri());
             if (resource.exists() && resource.isReadable()) {
+                String type = Files.probeContentType(filePath);
                 return ResponseEntity.ok()
-                        .contentType(MediaType.IMAGE_JPEG)
+                        .contentType(type != null ? MediaType.parseMediaType(type) : MediaType.APPLICATION_OCTET_STREAM)
                         .body(resource);
             }
             return ResponseEntity.notFound().build();
-        } catch (MalformedURLException e) {
+        } catch (IOException e) {
             return ResponseEntity.notFound().build();
         }
     }

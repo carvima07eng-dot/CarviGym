@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../../config/api_config.dart';
 import '../../config/theme.dart';
 import '../../services/local_server.dart';
@@ -90,7 +91,22 @@ class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
           style: TextStyle(color: _ok == true ? AppTheme.success : AppTheme.error, fontSize: 13)),
         if (_lanIps.isNotEmpty) ...[
           const Divider(height: 24),
-          const Text('Para conectar el móvil a este PC usa:',
+          const Text('Instalar en el móvil', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const SizedBox(height: 4),
+          const Text('Escanea con la cámara del móvil (misma Wi-Fi) para descargar la app.',
+            style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+          const SizedBox(height: 12),
+          Center(child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
+            child: QrImageView(data: 'http://${_lanIps.first}:8080/download/android',
+              size: 190, backgroundColor: Colors.white),
+          )),
+          const SizedBox(height: 6),
+          Center(child: SelectableText('http://${_lanIps.first}:8080/download/android',
+            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary))),
+          const SizedBox(height: 16),
+          const Text('Después, en la app del móvil usa este servidor:',
             style: TextStyle(fontWeight: FontWeight.w600)),
           for (final ip in _lanIps) ListTile(
             dense: true, contentPadding: EdgeInsets.zero,

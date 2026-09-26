@@ -74,15 +74,25 @@ class LocalServer {
     Process.killPid(p.pid);
   }
 
+  static bool _looksVirtual(String name, String ip) {
+    final n = name.toLowerCase();
+    return n.contains('virtual') || n.contains('vethernet') || n.contains('vmware') ||
+        n.contains('wsl') || ip.startsWith('192.168.56.');
+  }
+
   /// IPv4 addresses a phone on the same network can use to reach this PC.
   static Future<List<String>> lanAddresses() async {
     try {
       final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
-      return [
+      final ips = [
         for (final i in interfaces)
           for (final a in i.addresses)
-            if (!a.isLoopback && !a.address.startsWith('169.254.')) a.address,
+            if (!a.isLoopback && !a.address.startsWith('169.254.'))
+              (ip: a.address, virtual: _looksVirtual(i.name, a.address)),
       ];
+      // Real Wi-Fi/Ethernet first; VirtualBox/Hyper-V adapters are unreachable from a phone.
+      ips.sort((a, b) => (a.virtual ? 1 : 0).compareTo(b.virtual ? 1 : 0));
+      return [for (final e in ips) e.ip];
     } catch (_) {
       return const [];
     }
