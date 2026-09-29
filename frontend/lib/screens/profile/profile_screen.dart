@@ -53,9 +53,10 @@ class ProfileScreen extends ConsumerWidget {
                 _item(context, Icons.edit_rounded, 'Editar perfil', '/profile/edit'),
                 _item(context, Icons.tune_rounded, 'Cambiar objetivos', '/setup'),
                 _action(Icons.school_rounded, 'Ver tutorial', () => context.push('/tutorial')),
-                if (LocalServer.isSupported)
-                  _action(Icons.phone_android_rounded, 'Conectar el móvil',
-                    () => showServerSettingsDialog(context)),
+                LocalServer.isSupported
+                  ? _action(Icons.phone_android_rounded, 'Conectar el móvil',
+                      () => showServerSettingsDialog(context))
+                  : _action(Icons.dns_rounded, 'Servidor', () => showServerSettingsDialog(context)),
                 _action(Icons.logout_rounded, 'Cerrar sesión', () async {
                   final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
                     title: const Text('¿Cerrar sesión?'),

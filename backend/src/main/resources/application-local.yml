@@ -11,3 +11,7 @@ spring:
 
 upload:
   dir: ${user.home}/.carvigym/uploads
+
+carvigym:
+  discovery:
+    enabled: true

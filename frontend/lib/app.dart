@@ -5,6 +5,7 @@ import 'config/api_config.dart';
 import 'config/theme.dart';
 import 'config/router.dart';
 import 'services/local_server.dart';
+import 'services/server_discovery.dart';
 
 class CarviGymApp extends StatefulWidget {
   const CarviGymApp({super.key});
@@ -24,11 +25,20 @@ class _CarviGymAppState extends State<CarviGymApp> {
   @override
   void initState() {
     super.initState();
-    _serverReady = _usesLocalServer ? LocalServer.ensureRunning() : Future.value(true);
+    _serverReady = _usesLocalServer ? LocalServer.ensureRunning() : _reconnect();
     _lifecycle = AppLifecycleListener(onExitRequested: () async {
       await LocalServer.stop();
       return AppExitResponse.exit;
     });
+  }
+
+  /// The desktop server's IP changes with the network (new Wi-Fi, hotspot, DHCP). If the saved
+  /// address stops answering, look for the server on the LAN and switch to it.
+  Future<bool> _reconnect() async {
+    if (!ServerDiscovery.isSupported || await ApiConfig.isReachable(ApiConfig.host)) return true;
+    final found = await ServerDiscovery.find();
+    if (found != null) await ApiConfig.setHost(found);
+    return true;
   }
 
   @override
@@ -42,7 +52,8 @@ class _CarviGymAppState extends State<CarviGymApp> {
     future: _serverReady,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
-        return const _Splash(message: 'Iniciando el servidor de CarviGym...');
+        return _Splash(message: _usesLocalServer
+            ? 'Iniciando el servidor de CarviGym...' : 'Buscando tu servidor de CarviGym...');
       }
       if (snapshot.data != true) {
         return _Splash(

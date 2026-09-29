@@ -11,7 +11,9 @@ import '../../providers/gamification_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../providers/workout_provider.dart';
+import '../../repositories/api_client.dart';
 import '../../widgets/body_map.dart';
+import '../../widgets/common/server_settings.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/muscle_rank_sheet.dart';
 import '../../widgets/symmetry_radar.dart';
@@ -43,8 +45,13 @@ class DashboardScreen extends ConsumerWidget {
         child: profile.when(
           loading: () => const _DashboardSkeleton(),
           error: (e, _) => ListView(children: [
-            SizedBox(height: 500, child: ErrorState('No se pudo cargar tu perfil',
-              onRetry: () => _refresh(ref))),
+            SizedBox(height: 460, child: ErrorState(apiErrorMessage(e), onRetry: () => _refresh(ref))),
+            Center(child: TextButton.icon(
+              onPressed: () async {
+                await showServerSettingsDialog(context);
+                _refresh(ref);
+              },
+              icon: const Icon(Icons.dns_rounded), label: const Text('Cambiar servidor'))),
           ]),
           data: (user) => ListView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),

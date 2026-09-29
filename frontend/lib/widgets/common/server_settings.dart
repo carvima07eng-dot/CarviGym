@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../config/api_config.dart';
 import '../../config/theme.dart';
 import '../../services/local_server.dart';
+import '../../services/server_discovery.dart';
 
 /// Tappable "Servidor: host" line that opens the server settings dialog.
 class ServerIndicator extends StatefulWidget {
@@ -70,6 +71,24 @@ class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
     if (mounted) setState(() => _testing = false);
   }
 
+  Future<void> _discover() async {
+    setState(() { _testing = true; _status = 'Buscando en tu red...'; _ok = null; });
+    final found = await ServerDiscovery.find();
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      if (found != null) {
+        _ctrl.text = found;
+        _ok = true;
+        _status = 'Servidor encontrado en $found. Pulsa Guardar.';
+      } else {
+        _ok = false;
+        _status = 'No se encontró ningún servidor. Comprueba que CarviGym está abierto en el PC '
+            'y que ambos estáis en la misma red.';
+      }
+    });
+  }
+
   Future<void> _save() async {
     await ApiConfig.setHost(_ctrl.text);
     if (mounted) Navigator.pop(context);
@@ -85,6 +104,9 @@ class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
           decoration: const InputDecoration(labelText: 'Dirección (IP:puerto)',
             hintText: '192.168.1.50:8080')),
         const SizedBox(height: 8),
+        if (ServerDiscovery.isSupported && !LocalServer.isSupported)
+          OutlinedButton.icon(onPressed: _testing ? null : _discover,
+            icon: const Icon(Icons.wifi_find_rounded), label: const Text('Buscar automáticamente')),
         TextButton(onPressed: () => _ctrl.text = ApiConfig.defaultHost,
           child: Text('Usar la predeterminada (${ApiConfig.defaultHost})')),
         if (_status != null) Text(_status!,

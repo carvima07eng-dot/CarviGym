@@ -57,9 +57,15 @@ if (Test-Path $jlink) {
                'java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,' +
                'java.security.sasl,java.sql,java.transaction.xa,java.xml,jdk.crypto.ec,jdk.management,' +
                'jdk.net,jdk.unsupported,jdk.zipfs'
+    # Built outside the project: Windows "controlled folder access" may block java.exe from
+    # writing DLLs under Desktop/Documents, while copying with PowerShell is allowed.
+    $jreTmp = Join-Path $env:TEMP 'carvigym-jre'
+    if (Test-Path $jreTmp) { Remove-Item $jreTmp -Recurse -Force }
     & $jlink --add-modules $modules --strip-debug --no-man-pages --no-header-files `
-             --compress=zip-6 --output (Join-Path $server 'jre')
+             --compress=zip-6 --output $jreTmp
     if ($LASTEXITCODE -ne 0) { throw 'Fallo al generar el Java runtime' }
+    Copy-Item $jreTmp (Join-Path $server 'jre') -Recurse
+    Remove-Item $jreTmp -Recurse -Force
 } else {
     Write-Warning 'jlink no encontrado: el exe usará el Java instalado en el PC.'
 }

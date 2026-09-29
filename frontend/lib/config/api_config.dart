@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -41,6 +42,16 @@ class ApiConfig {
     h = h.replaceAll(RegExp(r'/+$'), '');
     if (h.isNotEmpty && !h.contains(':')) h = '$h:8080';
     return h;
+  }
+
+  static Future<bool> isReachable(String host, {Duration timeout = const Duration(seconds: 3)}) async {
+    try {
+      final dio = Dio(BaseOptions(connectTimeout: timeout, receiveTimeout: timeout));
+      final r = await dio.get('http://$host/api/exercises');
+      return r.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
   }
 
   static String get baseUrl => 'http://$host/api';
