@@ -26,6 +26,13 @@ class _FakeCoachRepository extends CoachRepository {
   Future<List<CoachMessage>> getMessages() async => messages;
 }
 
+class _OfflineClearCoachRepository extends _FakeCoachRepository {
+  _OfflineClearCoachRepository(super.messages);
+
+  @override
+  Future<void> clear() async => throw DioException(requestOptions: RequestOptions(path: '/coach/messages'));
+}
+
 Wrapped _wrapped({int workouts = 9}) => Wrapped.fromJson({
   'year': 2026, 'month': 10, 'monthLabel': 'octubre 2026',
   'workouts': workouts, 'activeDays': workouts, 'minutes': 512, 'volume': 18400.0, 'sets': 140, 'reps': 1210,
@@ -136,6 +143,25 @@ void main() {
     expect(find.textContaining('Hoy toca', findRichText: true), findsOneWidget);
     expect(find.text('•'), findsNWidgets(2));
     expect(find.text('1.'), findsOneWidget);
+    await _finish(tester);
+  });
+
+  testWidgets('Coach keeps the conversation and warns when it cannot be cleared', (tester) async {
+    await _pumpPhone(tester, const CoachScreen(), [
+      coachStatusProvider.overrideWith((ref) async =>
+        const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
+      coachRepositoryProvider.overrideWithValue(_OfflineClearCoachRepository(const [
+        CoachMessage(role: 'user', content: '¿Qué entreno hoy?'),
+      ])),
+    ]);
+    await tester.tap(find.byTooltip('Nueva conversación'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Borrar'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('No se pudo conectar con el servidor'), findsOneWidget);
+    expect(find.text('¿Qué entreno hoy?'), findsOneWidget);
     await _finish(tester);
   });
 

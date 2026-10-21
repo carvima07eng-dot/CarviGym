@@ -53,7 +53,14 @@ class CoachChatNotifier extends StateNotifier<AsyncValue<CoachChatState>> {
   }
 
   Future<void> clear() async {
-    await _repo.clear();
-    state = const AsyncValue.data(CoachChatState());
+    final current = state.valueOrNull;
+    if (current != null) state = AsyncValue.data(current.copyWith(error: null));
+    try {
+      await _repo.clear();
+      state = const AsyncValue.data(CoachChatState());
+    } catch (e) {
+      final now = state.valueOrNull;
+      if (now != null) state = AsyncValue.data(now.copyWith(error: apiErrorMessage(e)));
+    }
   }
 }
