@@ -1,5 +1,6 @@
 package com.carvigym.api.live.service;
 
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.live.dto.LiveStatusDTO;
@@ -10,7 +11,6 @@ import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -32,7 +32,7 @@ public class LiveWorkoutService {
 
     public LiveStatusDTO getLiveStatus(Long viewerId, Long userId) {
         if (!canWatch(viewerId, userId)) {
-            throw new AccessDeniedException("Solo tus amigos pueden ver tu entreno en directo");
+            throw new ForbiddenException("Solo tus amigos pueden ver tu entreno en directo");
         }
         return getLiveStatus(userId);
     }

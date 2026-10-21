@@ -156,8 +156,9 @@ class CoachIntegrationTest {
         try {
             call(put("/api/coach/key"), token, Map.of("key", "gsk_mala"), 400);
             call(put("/api/coach/key"), token, Map.of("key", "dos palabras"), 400);
-            call(put("/api/coach/key").with(r -> { r.setRemoteAddr("192.168.1.20"); return r; }),
+            JsonNode refused = call(put("/api/coach/key").with(r -> { r.setRemoteAddr("192.168.1.20"); return r; }),
                     token, Map.of("key", "gsk_nueva"), 403);
+            assertThat(refused.get("error").asText()).contains("GROQ_API_KEY");
             assertThat(Files.readString(keyFile).trim()).isEqualTo("test-key");
 
             JsonNode status = call(put("/api/coach/key"), token, Map.of("key", " gsk_nueva "), 200);

@@ -6,6 +6,7 @@ import com.carvigym.api.coach.dto.CoachMessageDTO;
 import com.carvigym.api.coach.dto.CoachRoutineRequest;
 import com.carvigym.api.coach.dto.CoachStatusDTO;
 import com.carvigym.api.coach.service.CoachService;
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.user.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
@@ -13,7 +14,6 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -41,7 +41,8 @@ public class CoachController {
     public ResponseEntity<CoachStatusDTO> saveKey(@Valid @RequestBody CoachKeyRequest request,
                                                   HttpServletRequest http) throws UnknownHostException {
         if (!InetAddress.getByName(http.getRemoteAddr()).isLoopbackAddress()) {
-            throw new AccessDeniedException("La clave solo se puede guardar desde el PC del servidor");
+            throw new ForbiddenException("La clave solo se puede guardar desde el PC del servidor. "
+                    + "Si el servidor va en Docker, ponla en GROQ_API_KEY del archivo .env y reinícialo.");
         }
         coachService.saveKey(request.getKey());
         return ResponseEntity.ok(coachService.status());

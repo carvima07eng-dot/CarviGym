@@ -60,7 +60,7 @@ En Windows, `scripts/build-release.ps1` genera en `dist/`:
 1. Crea una API key gratuita en [console.groq.com/keys](https://console.groq.com/keys) (sin tarjeta).
 2. Abre CarviGym en el PC del servidor, entra en **Coach IA**, pega la clave y pulsa **Activar coach**.
 
-También se puede dar con la variable de entorno `GROQ_API_KEY` o en el archivo `~/.carvigym/coach-api-key.txt`. Para usar otro proveedor compatible, cambia `carvigym.coach.base-url` y `carvigym.coach.model`.
+También se puede dar con la variable de entorno `GROQ_API_KEY` o en el archivo `~/.carvigym/coach-api-key.txt`. Con Docker, el botón no sirve porque el servidor no ve la petición como hecha desde el propio PC: pon `GROQ_API_KEY=tu_clave` en el archivo `.env`, junto a `docker-compose.yml`, y ejecuta `docker compose up -d` otra vez. Para usar otro proveedor compatible, cambia `carvigym.coach.base-url` y `carvigym.coach.model`.
 
 ## Tests
 

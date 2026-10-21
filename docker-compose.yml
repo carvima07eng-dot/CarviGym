@@ -30,6 +30,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: carvigym_dev_2024
       JWT_SECRET: carviGymSuperSecretKeyForJWT2024MustBeLongEnough
       UPLOAD_DIR: /uploads
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
     volumes:
       - uploads:/uploads
     depends_on:
