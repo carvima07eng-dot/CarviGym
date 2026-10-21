@@ -348,6 +348,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
   final _reps = TextEditingController();
   bool _saving = false;
   bool _prefilled = false;
+  int _xpBursts = 0;
 
   @override
   void dispose() { _weight.dispose(); _reps.dispose(); super.dispose(); }
@@ -386,6 +387,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
         AppTheme.impact();
       }
       ref.read(restTimerProvider.notifier).start(widget.exercise.restSeconds);
+      if (mounted) setState(() => _xpBursts++);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
@@ -453,15 +455,24 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
           const SizedBox(width: 8),
           Expanded(child: _Stepper(controller: _reps, label: 'REPS', step: 1)),
           const SizedBox(width: 10),
-          Pressable(onTap: _saving ? null : _log, child: Container(
-            width: 52, height: 52,
-            decoration: BoxDecoration(gradient: AppTheme.successGradient,
-              borderRadius: BorderRadius.circular(16)),
-            child: _saving
-              ? const Padding(padding: EdgeInsets.all(15),
-                  child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
-              : const Icon(Icons.check_rounded, color: Colors.white, size: 30),
-          )),
+          Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+            Pressable(onTap: _saving ? null : _log, child: Container(
+              width: 52, height: 52,
+              decoration: BoxDecoration(gradient: AppTheme.successGradient,
+                borderRadius: BorderRadius.circular(16)),
+              child: _saving
+                ? const Padding(padding: EdgeInsets.all(15),
+                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white))
+                : const Icon(Icons.check_rounded, color: Colors.white, size: 30),
+            )),
+            // Each logged set earns XP; float it up from the button
+            if (_xpBursts > 0) Positioned(top: -4, child: IgnorePointer(
+              child: Text('+5 XP', style: AppTheme.display(18, color: AppTheme.accent))
+                .animate(key: ValueKey(_xpBursts))
+                .fadeIn(duration: 120.ms)
+                .moveY(begin: 0, end: -36, duration: 900.ms, curve: Curves.easeOut)
+                .then().fadeOut(duration: 250.ms))),
+          ]),
         ]),
       ]),
     );

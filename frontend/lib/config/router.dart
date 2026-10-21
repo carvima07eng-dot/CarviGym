@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/auth_provider.dart';
@@ -6,7 +6,10 @@ import '../providers/workout_provider.dart';
 import '../screens/home/dashboard_screen.dart';
 import '../screens/onboarding/setup_screen.dart';
 import '../screens/onboarding/welcome_screen.dart';
+import '../screens/coach/coach_screen.dart';
 import '../screens/progress/league_screen.dart';
+import '../screens/wrapped/wrapped_screen.dart';
+import '../providers/stats_provider.dart';
 import '../screens/social/compare_screen.dart';
 import '../screens/workout/workout_summary_screen.dart';
 import 'app_prefs.dart';
@@ -61,7 +64,18 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/setup', builder: (_, __) => const SetupScreen()),
       GoRoute(
         path: '/workout/summary',
-        builder: (_, state) => WorkoutSummaryScreen(result: state.extra as WorkoutResult),
+        pageBuilder: (_, state) => _fadeUp(state, WorkoutSummaryScreen(result: state.extra as WorkoutResult)),
+      ),
+      GoRoute(path: '/coach', pageBuilder: (_, state) => _fadeUp(state, const CoachScreen())),
+      GoRoute(
+        path: '/wrapped',
+        pageBuilder: (_, state) {
+          final fallback = wrappedPeriod();
+          final q = state.uri.queryParameters;
+          return _fadeUp(state, WrappedScreen(
+            year: int.tryParse(q['y'] ?? '') ?? fallback.year,
+            month: int.tryParse(q['m'] ?? '') ?? fallback.month));
+        },
       ),
       ShellRoute(
         builder: (_, __, child) => HomeScreen(child: child),
@@ -75,7 +89,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/history', builder: (_, __) => const WorkoutHistoryScreen()),
           GoRoute(path: '/exercises', builder: (_, __) => const ExerciseListScreen()),
           GoRoute(path: '/ranking', builder: (_, __) => const RankingScreen()),
-          GoRoute(path: '/league', builder: (_, __) => const LeagueScreen()),
+          GoRoute(path: '/league', pageBuilder: (_, state) => _fadeUp(state, const LeagueScreen())),
           GoRoute(path: '/stats', builder: (_, __) => const StatsScreen()),
           GoRoute(path: '/badges', builder: (_, __) => const BadgesScreen()),
           GoRoute(path: '/challenges', builder: (_, __) => const ChallengesScreen()),
@@ -110,3 +124,16 @@ final routerProvider = Provider<GoRouter>((ref) {
     ],
   );
 });
+
+/// Fade with a short rise, for screens opened on top of the app.
+CustomTransitionPage<void> _fadeUp(GoRouterState state, Widget child) => CustomTransitionPage<void>(
+  key: state.pageKey,
+  child: child,
+  transitionDuration: const Duration(milliseconds: 320),
+  reverseTransitionDuration: const Duration(milliseconds: 220),
+  transitionsBuilder: (_, animation, __, child) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    return FadeTransition(opacity: curved, child: SlideTransition(
+      position: Tween(begin: const Offset(0, 0.05), end: Offset.zero).animate(curved), child: child));
+  },
+);

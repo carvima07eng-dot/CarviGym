@@ -19,6 +19,8 @@ import '../../providers/stats_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../screens/coach/coach_screen.dart' show CoachAvatar;
+import '../../screens/wrapped/wrapped_screen.dart' show monthNamesEs;
 import '../../widgets/body_map.dart';
 import '../../widgets/common/server_settings.dart';
 import '../../widgets/common/avatar_widget.dart';
@@ -94,7 +96,9 @@ class DashboardScreen extends ConsumerWidget {
               const _QuickStats(),
               const SizedBox(height: 12),
               const _SuggestionCard(),
+              const _CoachCard(),
               const _BodySection(),
+              const _WrappedBanner(),
               const _SymmetrySection(),
               const _ChallengeSection(),
             ].animate(interval: 70.ms).fadeIn(duration: 350.ms).slideY(begin: 0.08, curve: Curves.easeOut),
@@ -129,6 +133,11 @@ class _Header extends ConsumerWidget {
         Text(user.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           overflow: TextOverflow.ellipsis),
       ])),
+      Pressable(
+        onTap: () => context.push('/coach'),
+        child: const CoachAvatar(size: 40),
+      ),
+      const SizedBox(width: 10),
       Pressable(
         onTap: () => context.go('/badges'),
         child: Container(
@@ -309,6 +318,74 @@ class _QuickStats extends ConsumerWidget {
           child: Text(label, maxLines: 1, style: AppTheme.label.copyWith(fontSize: 10))),
       ]),
     ));
+}
+
+/// Entry to the AI coach chat.
+class _CoachCard extends StatelessWidget {
+  const _CoachCard();
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: AppCard(
+      margin: EdgeInsets.zero,
+      onTap: () => context.push('/coach'),
+      child: Row(children: [
+        const CoachAvatar(size: 46),
+        const SizedBox(width: 14),
+        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('COACH IA', style: AppTheme.label),
+          SizedBox(height: 2),
+          Text('Pregúntale lo que quieras', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          Text('Conoce tus récords, tus rangos y tu recuperación',
+            style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ])),
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(color: AppTheme.primary.withValues(alpha: 0.18), shape: BoxShape.circle),
+          child: const Icon(Icons.chat_bubble_rounded, color: AppTheme.primary, size: 18)),
+      ]),
+    ),
+  );
+}
+
+/// Entry to the monthly Wrapped stories.
+class _WrappedBanner extends StatelessWidget {
+  const _WrappedBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = wrappedPeriod();
+    final name = monthNamesEs[p.month - 1];
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Pressable(
+        onTap: () { AppTheme.tap(); context.push('/wrapped?y=${p.year}&m=${p.month}'); },
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            gradient: const LinearGradient(colors: [Color(0xFF3B1E9E), Color(0xFFFF4D8D), Color(0xFFFF8A00)],
+              begin: Alignment.topLeft, end: Alignment.bottomRight),
+            boxShadow: [BoxShadow(color: AppTheme.hot.withValues(alpha: 0.3), blurRadius: 24)]),
+          child: Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('CARVIGYM WRAPPED', style: AppTheme.label.copyWith(color: Colors.white70)),
+              const SizedBox(height: 2),
+              Text('Tu $name en historias', style: AppTheme.display(28)),
+              const Text('Tus números, tu ejercicio estrella y tu perfil del mes',
+                style: TextStyle(fontSize: 12, color: Colors.white70)),
+            ])),
+            Container(
+              width: 46, height: 46,
+              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+              child: const Icon(Icons.play_arrow_rounded, color: Color(0xFF3B1E9E), size: 30)),
+          ]),
+        ).animate(onPlay: (c) => c.repeat()).shimmer(delay: 2500.ms, duration: 1800.ms,
+          color: Colors.white.withValues(alpha: 0.25)),
+      ),
+    );
+  }
 }
 
 /// What to train today, from the recovery of each muscle; one tap starts it.
