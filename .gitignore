@@ -47,3 +47,6 @@ frontend/android/key.properties
 
 # Release builds
 dist/
+
+# Local Claude Code settings and test credentials
+.claude/
