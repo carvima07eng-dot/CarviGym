@@ -1,6 +1,7 @@
 package com.carvigym.api.config;
 
 import com.carvigym.api.auth.jwt.JwtProvider;
+import com.carvigym.api.friends.repository.FriendshipRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
@@ -25,6 +26,7 @@ import java.util.Collections;
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final JwtProvider jwtProvider;
+    private final FriendshipRepository friendshipRepository;
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
@@ -59,8 +61,31 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     String userId = jwtProvider.getUserIdFromToken(token).toString();
                     accessor.setUser(new UsernamePasswordAuthenticationToken(userId, null, Collections.emptyList()));
                 }
+                if (accessor != null && StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {
+                    checkLiveSubscription(accessor);
+                }
                 return message;
             }
         });
+    }
+
+    private void checkLiveSubscription(StompHeaderAccessor accessor) {
+        String destination = accessor.getDestination();
+        if (destination == null || !destination.startsWith("/topic/live/")) {
+            return;
+        }
+        if (accessor.getUser() == null) {
+            throw new MessagingException("Token requerido");
+        }
+        Long viewerId = Long.valueOf(accessor.getUser().getName());
+        Long userId;
+        try {
+            userId = Long.valueOf(destination.substring("/topic/live/".length()));
+        } catch (NumberFormatException e) {
+            throw new MessagingException("Destino no válido");
+        }
+        if (!viewerId.equals(userId) && !friendshipRepository.areFriends(viewerId, userId)) {
+            throw new MessagingException("Solo tus amigos pueden ver tu entreno en directo");
+        }
     }
 }

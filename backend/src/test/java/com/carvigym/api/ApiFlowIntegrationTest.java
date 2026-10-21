@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -323,6 +324,36 @@ class ApiFlowIntegrationTest {
         JsonNode duel = call(get("/api/rankings/compare/" + anaId), beaToken, null, 200);
         assertThat(duel.size()).isEqualTo(1);
         assertThat(duel.get(0).get("muscleGroup").asText()).isEqualTo("CHEST");
+    }
+
+    @Test
+    void liveWorkoutIsOnlyVisibleToFriends() throws Exception {
+        JsonNode ana = register("ana");
+        String anaToken = ana.get("accessToken").asText();
+        long anaId = ana.get("userId").asLong();
+        String beaToken = register("bea").get("accessToken").asText();
+
+        call(post("/api/workouts"), anaToken, Map.of("isLive", true), 201);
+        call(get("/api/live/" + anaId), beaToken, null, 403);
+
+        call(post("/api/friends/request/" + anaId), beaToken, null, 201);
+        long requestId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + requestId + "/accept"), anaToken, null, 204);
+
+        assertThat(call(get("/api/live/" + anaId), beaToken, null, 200).get("userId").asLong()).isEqualTo(anaId);
+    }
+
+    @Test
+    void avatarExtensionComesFromContentType() throws Exception {
+        String token = register("ana").get("accessToken").asText();
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.html", "image/png", new byte[]{1, 2, 3});
+
+        String response = mvc.perform(multipart("/api/users/me/avatar").file(file)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(json.readTree(response).get("profileImageUrl").asText()).endsWith(".png");
     }
 
     @Test

@@ -21,7 +21,8 @@ public class LiveWorkoutController {
     }
 
     @GetMapping("/{userId}")
-    public ResponseEntity<LiveStatusDTO> getUserLiveStatus(@PathVariable Long userId) {
-        return ResponseEntity.ok(liveWorkoutService.getLiveStatus(userId));
+    public ResponseEntity<LiveStatusDTO> getUserLiveStatus(@AuthenticationPrincipal User user,
+                                                           @PathVariable Long userId) {
+        return ResponseEntity.ok(liveWorkoutService.getLiveStatus(user.getId(), userId));
     }
 }
