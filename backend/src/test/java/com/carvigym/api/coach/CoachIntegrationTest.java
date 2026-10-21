@@ -62,6 +62,12 @@ class CoachIntegrationTest {
                 exchange.getResponseBody().write(out);
                 exchange.close();
             });
+            stub.createContext("/v1/models", exchange -> {
+                String auth = exchange.getRequestHeaders().getFirst("Authorization");
+                boolean valid = "Bearer test-key".equals(auth) || "Bearer gsk_nueva".equals(auth);
+                exchange.sendResponseHeaders(valid ? 200 : 401, -1);
+                exchange.close();
+            });
             stub.start();
             keyFile = Files.createTempFile("coach-key", ".txt");
             Files.writeString(keyFile, "test-key\n");
@@ -142,6 +148,24 @@ class CoachIntegrationTest {
 
         JsonNode mine = call(get("/api/routines"), token, null, 200);
         assertThat(mine.toString()).contains("Pierna potente");
+    }
+
+    @Test
+    void keyIsVerifiedAndCanOnlyBeSavedFromTheServerPc() throws Exception {
+        String token = register("dueno");
+        try {
+            call(put("/api/coach/key"), token, Map.of("key", "gsk_mala"), 400);
+            call(put("/api/coach/key"), token, Map.of("key", "dos palabras"), 400);
+            call(put("/api/coach/key").with(r -> { r.setRemoteAddr("192.168.1.20"); return r; }),
+                    token, Map.of("key", "gsk_nueva"), 403);
+            assertThat(Files.readString(keyFile).trim()).isEqualTo("test-key");
+
+            JsonNode status = call(put("/api/coach/key"), token, Map.of("key", " gsk_nueva "), 200);
+            assertThat(status.get("configured").asBoolean()).isTrue();
+            assertThat(Files.readString(keyFile).trim()).isEqualTo("gsk_nueva");
+        } finally {
+            Files.writeString(keyFile, "test-key\n");
+        }
     }
 
     @Test

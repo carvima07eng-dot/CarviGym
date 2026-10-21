@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -166,9 +167,38 @@ class _Welcome extends StatelessWidget {
   ]);
 }
 
-class _NotConfigured extends StatelessWidget {
+class _NotConfigured extends ConsumerStatefulWidget {
   final VoidCallback onRetry;
   const _NotConfigured({required this.onRetry});
+
+  @override
+  ConsumerState<_NotConfigured> createState() => _NotConfiguredState();
+}
+
+class _NotConfiguredState extends ConsumerState<_NotConfigured> {
+  final _key = TextEditingController();
+  bool _saving = false;
+
+  /// The Windows app talks to the server on the same PC, the only place allowed to store the key.
+  bool get _onServerPc => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  @override
+  void dispose() { _key.dispose(); super.dispose(); }
+
+  Future<void> _save() async {
+    if (_key.text.trim().isEmpty) return;
+    setState(() => _saving = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(coachRepositoryProvider).saveKey(_key.text.trim());
+      AppTheme.celebrate();
+      messenger.showSnackBar(const SnackBar(content: Text('¡Coach IA activado!')));
+      ref.invalidate(coachStatusProvider);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+    }
+    if (mounted) setState(() => _saving = false);
+  }
 
   @override
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(24), children: [
@@ -176,17 +206,31 @@ class _NotConfigured extends StatelessWidget {
     const SizedBox(height: 20),
     Text('Activa tu Coach IA', textAlign: TextAlign.center, style: AppTheme.display(32)),
     const SizedBox(height: 8),
-    const Text('Funciona con una API key gratuita de Groq (sin tarjeta). Solo hay que hacerlo una vez en el PC '
-      'donde corre el servidor:', textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, height: 1.4)),
+    const Text('Funciona con una API key gratuita de Groq: sin tarjeta y sin pagar nada. Solo hay que hacerlo una vez.',
+      textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, height: 1.4)),
     const SizedBox(height: 20),
     AppCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _step(1, 'Entra en console.groq.com/keys e inicia sesión con tu cuenta de Google.'),
-      _step(2, 'Pulsa "Create API Key" y copia la clave.'),
-      _step(3, 'Pégala en el archivo .carvigym\\coach-api-key.txt de tu carpeta de usuario del PC.'),
-      _step(4, 'Vuelve aquí y pulsa "Comprobar". No hace falta reiniciar nada.'),
+      _step(1, 'Entra en console.groq.com/keys e inicia sesión (por ejemplo con tu cuenta de Google).'),
+      _step(2, 'Pulsa "Create API Key" y copia la clave (empieza por gsk_).'),
+      if (_onServerPc)
+        _step(3, 'Pégala aquí debajo y pulsa "Activar coach".')
+      else ...[
+        _step(3, 'Abre CarviGym en el PC donde está el servidor, entra en Coach IA y pégala allí.'),
+        _step(4, 'Vuelve aquí y pulsa "Comprobar".'),
+      ],
     ])),
     const SizedBox(height: 16),
-    GradientButton(label: 'Comprobar', icon: Icons.refresh_rounded, onPressed: onRetry),
+    if (_onServerPc) ...[
+      TextField(
+        controller: _key, obscureText: true, enabled: !_saving,
+        decoration: const InputDecoration(hintText: 'gsk_...', prefixIcon: Icon(Icons.key_rounded)),
+        onSubmitted: (_) => _save(),
+      ),
+      const SizedBox(height: 12),
+      GradientButton(label: 'Activar coach', icon: Icons.auto_awesome_rounded, loading: _saving,
+        onPressed: _saving ? null : _save),
+    ] else
+      GradientButton(label: 'Comprobar', icon: Icons.refresh_rounded, onPressed: widget.onRetry),
   ]);
 
   Widget _step(int n, String text) => Padding(

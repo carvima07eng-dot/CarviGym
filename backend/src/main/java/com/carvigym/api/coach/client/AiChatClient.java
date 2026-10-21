@@ -1,6 +1,7 @@
 package com.carvigym.api.coach.client;
 
 import com.carvigym.api.coach.CoachUnavailableException;
+import com.carvigym.api.common.exception.BadRequestException;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -87,6 +88,30 @@ public class AiChatClient {
 
     public Path keyFile() {
         return keyFile;
+    }
+
+    /** Checks the key against the provider and, if it works, stores it in the key file. */
+    public void saveKey(String key) {
+        String trimmed = key == null ? "" : key.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 200 || trimmed.chars().anyMatch(Character::isWhitespace)) {
+            throw new BadRequestException("Esa clave no tiene un formato válido");
+        }
+        try {
+            http.get().uri(baseUrl + "/models").header("Authorization", "Bearer " + trimmed).retrieve().toBodilessEntity();
+        } catch (HttpClientErrorException e) {
+            throw new BadRequestException(e.getStatusCode().value() == 401 || e.getStatusCode().value() == 403
+                    ? "La clave no es válida: cópiala de nuevo desde console.groq.com/keys"
+                    : "No se pudo comprobar la clave (" + e.getStatusCode().value() + ")");
+        } catch (HttpServerErrorException | ResourceAccessException e) {
+            throw new CoachUnavailableException("No se pudo conectar con la IA para comprobar la clave. ¿Hay internet?");
+        }
+        try {
+            Files.createDirectories(keyFile.toAbsolutePath().getParent());
+            Files.writeString(keyFile, trimmed + System.lineSeparator());
+        } catch (IOException e) {
+            throw new IllegalStateException("No se pudo guardar la clave en " + keyFile, e);
+        }
+        log.info("API key del coach guardada en {}", keyFile);
     }
 
     /** Sends the conversation and returns the assistant's text; with jsonOutput the reply is a JSON object. */

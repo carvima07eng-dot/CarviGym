@@ -18,6 +18,12 @@ class CoachRepository {
     return CoachStatus.fromJson(response.data);
   }
 
+  /// Only accepted by the server when sent from its own PC.
+  Future<CoachStatus> saveKey(String key) async {
+    final response = await _dio.put('/coach/key', data: {'key': key}, options: _slow);
+    return CoachStatus.fromJson(response.data);
+  }
+
   Future<List<CoachMessage>> getMessages() async {
     final response = await _dio.get('/coach/messages');
     return (response.data as List).map((e) => CoachMessage.fromJson(e)).toList();

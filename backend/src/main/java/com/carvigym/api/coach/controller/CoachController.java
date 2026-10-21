@@ -1,19 +1,24 @@
 package com.carvigym.api.coach.controller;
 
 import com.carvigym.api.coach.dto.CoachAskRequest;
+import com.carvigym.api.coach.dto.CoachKeyRequest;
 import com.carvigym.api.coach.dto.CoachMessageDTO;
 import com.carvigym.api.coach.dto.CoachRoutineRequest;
 import com.carvigym.api.coach.dto.CoachStatusDTO;
 import com.carvigym.api.coach.service.CoachService;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.user.entity.User;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.List;
 
 @RestController
@@ -25,6 +30,20 @@ public class CoachController {
 
     @GetMapping("/status")
     public ResponseEntity<CoachStatusDTO> getStatus() {
+        return ResponseEntity.ok(coachService.status());
+    }
+
+    /**
+     * Stores the AI key on the server's own disk. Only the PC running the server may do it, so a
+     * phone on the same network cannot replace the key.
+     */
+    @PutMapping("/key")
+    public ResponseEntity<CoachStatusDTO> saveKey(@Valid @RequestBody CoachKeyRequest request,
+                                                  HttpServletRequest http) throws UnknownHostException {
+        if (!InetAddress.getByName(http.getRemoteAddr()).isLoopbackAddress()) {
+            throw new AccessDeniedException("La clave solo se puede guardar desde el PC del servidor");
+        }
+        coachService.saveKey(request.getKey());
         return ResponseEntity.ok(coachService.status());
     }
 

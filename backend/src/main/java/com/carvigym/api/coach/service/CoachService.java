@@ -72,6 +72,10 @@ public class CoachService {
         return new CoachStatusDTO(client.isConfigured(), client.provider(), client.model());
     }
 
+    public void saveKey(String key) {
+        client.saveKey(key);
+    }
+
     @Transactional(readOnly = true)
     public List<CoachMessageDTO> history(Long userId) {
         List<CoachMessage> newest = messageRepository.findByUserIdOrderByCreatedAtDescIdDesc(
