@@ -25,18 +25,23 @@ public class JwtProvider {
     }
 
     public String generateAccessToken(Long userId, String username) {
-        return generateToken(userId, username, accessTokenExpiration, "access");
+        return generateToken(userId, username, accessTokenExpiration, "access", null);
     }
 
-    public String generateRefreshToken(Long userId, String username) {
-        return generateToken(userId, username, refreshTokenExpiration, "refresh");
+    public String generateRefreshToken(Long userId, String username, String tokenId) {
+        return generateToken(userId, username, refreshTokenExpiration, "refresh", tokenId);
     }
 
-    private String generateToken(Long userId, String username, long expiration, String type) {
+    public long getRefreshTokenExpiration() {
+        return refreshTokenExpiration;
+    }
+
+    private String generateToken(Long userId, String username, long expiration, String type, String tokenId) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + expiration);
 
         return Jwts.builder()
+                .id(tokenId)
                 .subject(userId.toString())
                 .claim("username", username)
                 .claim("type", type)
@@ -54,6 +59,10 @@ public class JwtProvider {
     public String getUsernameFromToken(String token) {
         Claims claims = parseToken(token);
         return claims.get("username", String.class);
+    }
+
+    public String getTokenId(String token) {
+        return parseToken(token).getId();
     }
 
     public String getTokenType(String token) {

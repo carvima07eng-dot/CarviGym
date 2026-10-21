@@ -27,7 +27,8 @@ class AuthRepository {
   }
 
   Future<void> logout() async {
-    try { await _dio.post('/auth/logout'); } catch (_) {}
+    final refreshToken = await _storage.read(key: 'refresh_token');
+    try { await _dio.post('/auth/logout', data: {'refreshToken': refreshToken}); } catch (_) {}
     await clearSession(_storage);
   }
 

@@ -1,7 +1,9 @@
 package com.carvigym.api.auth.service;
 
 import com.carvigym.api.auth.dto.*;
+import com.carvigym.api.auth.entity.RefreshToken;
 import com.carvigym.api.auth.jwt.JwtProvider;
+import com.carvigym.api.auth.repository.RefreshTokenRepository;
 import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.common.exception.UnauthorizedException;
 import com.carvigym.api.user.entity.User;
@@ -11,6 +13,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
 @Service
 @RequiredArgsConstructor
 public class AuthService {
@@ -18,6 +24,7 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtProvider jwtProvider;
+    private final RefreshTokenRepository refreshTokenRepository;
 
     @Transactional
     public AuthResponse register(RegisterRequest request) {
@@ -37,9 +44,10 @@ public class AuthService {
 
         user = userRepository.save(user);
 
-        return buildAuthResponse(user);
+        return buildAuthResponse(user, createRefreshToken(user));
     }
 
+    @Transactional
     public AuthResponse login(LoginRequest request) {
         User user = userRepository.findByUsername(request.getUsername())
                 .or(() -> userRepository.findByEmail(request.getUsername()))
@@ -49,9 +57,11 @@ public class AuthService {
             throw new UnauthorizedException("Credenciales inválidas");
         }
 
-        return buildAuthResponse(user);
+        refreshTokenRepository.deleteExpired(LocalDateTime.now());
+        return buildAuthResponse(user, createRefreshToken(user));
     }
 
+    @Transactional
     public AuthResponse refresh(RefreshRequest request) {
         String refreshToken = request.getRefreshToken();
 
@@ -64,15 +74,44 @@ public class AuthService {
         }
 
         Long userId = jwtProvider.getUserIdFromToken(refreshToken);
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new UnauthorizedException("Usuario no encontrado"));
+        String tokenId = jwtProvider.getTokenId(refreshToken);
+        RefreshToken session = tokenId == null ? null : refreshTokenRepository.findById(tokenId).orElse(null);
+        if (session == null || !session.getUser().getId().equals(userId)) {
+            throw new UnauthorizedException("La sesión se ha cerrado, vuelve a iniciar sesión");
+        }
 
-        return buildAuthResponse(user);
+        session.setExpiresAt(refreshTokenExpiry());
+        return buildAuthResponse(session.getUser(), session.getId());
     }
 
-    private AuthResponse buildAuthResponse(User user) {
+    @Transactional
+    public void logout(String refreshToken) {
+        if (refreshToken == null || !jwtProvider.validateToken(refreshToken)
+                || !"refresh".equals(jwtProvider.getTokenType(refreshToken))) {
+            return;
+        }
+        String tokenId = jwtProvider.getTokenId(refreshToken);
+        if (tokenId != null) {
+            refreshTokenRepository.deleteById(tokenId);
+        }
+    }
+
+    private String createRefreshToken(User user) {
+        RefreshToken token = RefreshToken.builder()
+                .id(UUID.randomUUID().toString())
+                .user(user)
+                .expiresAt(refreshTokenExpiry())
+                .build();
+        return refreshTokenRepository.save(token).getId();
+    }
+
+    private LocalDateTime refreshTokenExpiry() {
+        return LocalDateTime.now().plus(Duration.ofMillis(jwtProvider.getRefreshTokenExpiration()));
+    }
+
+    private AuthResponse buildAuthResponse(User user, String refreshTokenId) {
         String accessToken = jwtProvider.generateAccessToken(user.getId(), user.getUsername());
-        String refreshToken = jwtProvider.generateRefreshToken(user.getId(), user.getUsername());
+        String refreshToken = jwtProvider.generateRefreshToken(user.getId(), user.getUsername(), refreshTokenId);
 
         return AuthResponse.builder()
                 .accessToken(accessToken)

@@ -327,6 +327,21 @@ class ApiFlowIntegrationTest {
     }
 
     @Test
+    void logoutClosesOnlyThatDevice() throws Exception {
+        String phone = register("ana").get("refreshToken").asText();
+        String pc = call(post("/api/auth/login"), null,
+                Map.of("username", "ana", "password", "Secret123!"), 200).get("refreshToken").asText();
+
+        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 200);
+        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 200);
+        call(post("/api/auth/logout"), null, Map.of("refreshToken", phone), 204);
+
+        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 401);
+        call(post("/api/auth/refresh"), null, Map.of("refreshToken", pc), 200);
+        call(post("/api/auth/logout"), null, null, 204);
+    }
+
+    @Test
     void liveWorkoutIsOnlyVisibleToFriends() throws Exception {
         JsonNode ana = register("ana");
         String anaToken = ana.get("accessToken").asText();
