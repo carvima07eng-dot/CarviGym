@@ -1,0 +1,153 @@
+package com.carvigym.api.coach;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** Runs the coach against a stub OpenAI-compatible server, so no real API key or quota is used. */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("h2")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class CoachIntegrationTest {
+
+    static final List<JsonNode> requests = new CopyOnWriteArrayList<>();
+    static final ObjectMapper mapper = new ObjectMapper();
+    static HttpServer stub;
+    static Path keyFile;
+
+    @DynamicPropertySource
+    static void coachProperties(DynamicPropertyRegistry registry) throws IOException {
+        if (stub == null) {
+            stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            stub.createContext("/v1/chat/completions", exchange -> {
+                JsonNode body = mapper.readTree(exchange.getRequestBody());
+                requests.add(body);
+                boolean authorised = "Bearer test-key".equals(exchange.getRequestHeaders().getFirst("Authorization"));
+                String content = body.has("response_format")
+                        ? "{\"name\":\"Pierna potente\",\"description\":\"Rutina de pierna\",\"exercises\":["
+                          + "{\"exercise\":\"sentadilla\",\"sets\":4,\"reps\":\"6-8\",\"restSeconds\":150,\"note\":\"Rompe el paralelo\"},"
+                          + "{\"exercise\":\"Ejercicio inventado\",\"sets\":3,\"reps\":\"10\",\"restSeconds\":90},"
+                          + "{\"exercise\":\"Prensa de Piernas\",\"sets\":9,\"reps\":\"12\",\"restSeconds\":10}]}"
+                        : "¡Vamos! Hoy toca **tirón**.";
+                byte[] out = mapper.writeValueAsBytes(Map.of("choices",
+                        List.of(Map.of("message", Map.of("role", "assistant", "content", content)))));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(authorised ? 200 : 401, out.length);
+                exchange.getResponseBody().write(out);
+                exchange.close();
+            });
+            stub.start();
+            keyFile = Files.createTempFile("coach-key", ".txt");
+            Files.writeString(keyFile, "test-key\n");
+        }
+        registry.add("carvigym.coach.base-url", () -> "http://127.0.0.1:" + stub.getAddress().getPort() + "/v1");
+        registry.add("carvigym.coach.model", () -> "openai/gpt-oss-120b");
+        registry.add("carvigym.coach.key-file", () -> keyFile.toString());
+    }
+
+    @AfterAll
+    static void stopStub() throws IOException {
+        if (stub != null) stub.stop(0);
+        if (keyFile != null) Files.deleteIfExists(keyFile);
+    }
+
+    @Autowired
+    private MockMvc mvc;
+
+    private JsonNode call(MockHttpServletRequestBuilder request, String token, Object body, int expectedStatus)
+            throws Exception {
+        if (token != null) request.header("Authorization", "Bearer " + token);
+        if (body != null) request.contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(body));
+        String response = mvc.perform(request).andExpect(status().is(expectedStatus))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        return response.isEmpty() ? null : mapper.readTree(response);
+    }
+
+    private String register(String username) throws Exception {
+        return call(post("/api/auth/register"), null, Map.of(
+                "username", username, "email", username + "@test.com",
+                "password", "Secret123!", "displayName", "Coachee"), 201).get("accessToken").asText();
+    }
+
+    @Test
+    void chatSendsTheAthleteContextAndKeepsTheConversation() throws Exception {
+        String token = register("coachee");
+        requests.clear();
+
+        JsonNode status = call(get("/api/coach/status"), token, null, 200);
+        assertThat(status.get("configured").asBoolean()).isTrue();
+
+        JsonNode reply = call(post("/api/coach/messages"), token, Map.of("content", "¿Qué entreno hoy?"), 200);
+        assertThat(reply.get("role").asText()).isEqualTo("assistant");
+        assertThat(reply.get("content").asText()).contains("tirón");
+
+        JsonNode sent = requests.get(0);
+        assertThat(sent.get("model").asText()).isEqualTo("openai/gpt-oss-120b");
+        assertThat(sent.get("reasoning_effort").asText()).isEqualTo("low");
+        JsonNode messages = sent.get("messages");
+        assertThat(messages.get(0).get("role").asText()).isEqualTo("system");
+        assertThat(messages.get(0).get("content").asText()).contains("Coachee", "RECUPERACIÓN AHORA");
+        assertThat(messages.get(messages.size() - 1).get("content").asText()).isEqualTo("¿Qué entreno hoy?");
+
+        call(post("/api/coach/messages"), token, Map.of("content", "¿Y mañana?"), 200);
+        assertThat(requests.get(1).get("messages").size()).as("system + 2 earlier turns + new question").isEqualTo(4);
+
+        JsonNode history = call(get("/api/coach/messages"), token, null, 200);
+        assertThat(history.size()).isEqualTo(4);
+        assertThat(history.get(0).get("content").asText()).isEqualTo("¿Qué entreno hoy?");
+        assertThat(history.get(3).get("role").asText()).isEqualTo("assistant");
+
+        call(delete("/api/coach/messages"), token, null, 204);
+        assertThat(call(get("/api/coach/messages"), token, null, 200).size()).isZero();
+    }
+
+    @Test
+    void generatedRoutinesKeepOnlyRealExercisesWithSaneNumbers() throws Exception {
+        String token = register("rutinero");
+
+        JsonNode routine = call(post("/api/coach/routine"), token, Map.of("goal", "pierna fuerte en 45 minutos"), 201);
+        assertThat(routine.get("name").asText()).isEqualTo("Pierna potente");
+        JsonNode exercises = routine.get("exercises");
+        assertThat(exercises.size()).as("the invented exercise is dropped").isEqualTo(2);
+        assertThat(exercises.get(0).get("exerciseName").asText()).isEqualTo("Sentadilla");
+        assertThat(exercises.get(0).get("targetSets").asInt()).isEqualTo(4);
+        assertThat(exercises.get(1).get("targetSets").asInt()).as("clamped").isEqualTo(6);
+        assertThat(exercises.get(1).get("restSeconds").asInt()).as("clamped").isEqualTo(45);
+
+        JsonNode mine = call(get("/api/routines"), token, null, 200);
+        assertThat(mine.toString()).contains("Pierna potente");
+    }
+
+    @Test
+    void validatesQuestions() throws Exception {
+        String token = register("vacio");
+        call(post("/api/coach/messages"), token, Map.of("content", " "), 400);
+        call(get("/api/coach/status"), null, null, 401);
+    }
+}

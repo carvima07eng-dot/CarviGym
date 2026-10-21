@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../providers/routine_provider.dart';
+import '../coach/coach_screen.dart' show showCoachRoutineSheet;
 import '../../widgets/common/loading_widget.dart';
 
 class RoutinesScreen extends ConsumerStatefulWidget {
@@ -27,11 +28,23 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
         Tab(text: 'Mis Rutinas'), Tab(text: 'Públicas'),
       ]),
     ),
-    floatingActionButton: FloatingActionButton(
-      backgroundColor: AppTheme.primary,
-      onPressed: () => context.go('/routines/create'),
-      child: const Icon(Icons.add),
-    ),
+    floatingActionButton: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+      FloatingActionButton.extended(
+        heroTag: 'routine-ai',
+        backgroundColor: AppTheme.accent,
+        foregroundColor: AppTheme.background,
+        onPressed: () => showCoachRoutineSheet(context),
+        icon: const Icon(Icons.auto_awesome_rounded),
+        label: const Text('Crear con IA', style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      const SizedBox(height: 12),
+      FloatingActionButton(
+        heroTag: 'routine-new',
+        backgroundColor: AppTheme.primary,
+        onPressed: () => context.go('/routines/create'),
+        child: const Icon(Icons.add),
+      ),
+    ]),
     body: TabBarView(controller: _tabCtrl, children: [
       _myRoutines(), _publicRoutines(),
     ]),

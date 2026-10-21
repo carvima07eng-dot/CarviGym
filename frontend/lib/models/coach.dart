@@ -1,0 +1,33 @@
+class CoachStatus {
+  final bool configured;
+  final String provider;
+  final String model;
+  const CoachStatus({required this.configured, required this.provider, required this.model});
+
+  factory CoachStatus.fromJson(Map<String, dynamic> json) => CoachStatus(
+    configured: json['configured'] ?? false,
+    provider: json['provider'] ?? '',
+    model: json['model'] ?? '',
+  );
+}
+
+class CoachMessage {
+  final int? id;
+  /// "user" or "assistant".
+  final String role;
+  final String content;
+  final DateTime? createdAt;
+  /// Set on a question whose answer failed, so it can be retried.
+  final bool failed;
+
+  const CoachMessage({this.id, required this.role, required this.content, this.createdAt, this.failed = false});
+
+  bool get fromUser => role == 'user';
+
+  factory CoachMessage.fromJson(Map<String, dynamic> json) => CoachMessage(
+    id: json['id'],
+    role: json['role'] ?? 'assistant',
+    content: json['content'] ?? '',
+    createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt']) : null,
+  );
+}

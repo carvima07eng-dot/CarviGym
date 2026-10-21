@@ -1,5 +1,6 @@
 package com.carvigym.api.common.exception;
 
+import com.carvigym.api.coach.CoachUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -57,6 +58,11 @@ public class GlobalExceptionHandler {
         body.put("error", "Error de validación");
         body.put("details", errors);
         return ResponseEntity.badRequest().body(body);
+    }
+
+    @ExceptionHandler(CoachUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleCoachUnavailable(CoachUnavailableException ex) {
+        return buildResponse(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
     @ExceptionHandler(IllegalStateException.class)

@@ -19,7 +19,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+// A missing key file keeps the coach unconfigured whatever is on this machine
+@SpringBootTest(properties = "carvigym.coach.key-file=target/no-coach-key.txt")
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
@@ -213,6 +214,23 @@ class ApiFlowIntegrationTest {
         assertThat(empty.get("workouts").asInt()).isZero();
         assertThat(empty.get("archetype").asText()).isEqualTo("En pausa");
         assertThat(empty.get("monthLabel").asText()).isEqualTo("enero 2020");
+    }
+
+    @Test
+    void coachWithoutApiKeyExplainsHowToEnableIt() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getenv("GROQ_API_KEY") == null && System.getenv("CARVIGYM_AI_KEY") == null,
+                "a real AI key is set in the environment");
+        String token = register("sinclave").get("accessToken").asText();
+
+        JsonNode status = call(get("/api/coach/status"), token, null, 200);
+        assertThat(status.get("configured").asBoolean()).isFalse();
+        assertThat(status.get("provider").asText()).isEqualTo("api.groq.com");
+
+        JsonNode error = call(post("/api/coach/messages"), token, Map.of("content", "Hola"), 503);
+        assertThat(error.get("error").asText()).contains("Groq");
+        call(post("/api/coach/routine"), token, Map.of("goal", "torso"), 503);
+        assertThat(call(get("/api/coach/messages"), token, null, 200).size()).isZero();
     }
 
     @Test
