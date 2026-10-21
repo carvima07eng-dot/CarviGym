@@ -4,6 +4,8 @@ import '../config/ranks.dart';
 import '../config/theme.dart';
 import '../models/exercise.dart';
 import '../providers/exercise_provider.dart';
+import 'exercise_photo.dart';
+import 'technique_sheet.dart';
 import 'ui/ui.dart';
 
 Future<Exercise?> showExercisePicker(BuildContext context, {Set<int> exclude = const {}}) =>
@@ -69,13 +71,18 @@ class _ExercisePickerState extends ConsumerState<_ExercisePicker> {
                   margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12),
                   onTap: () => Navigator.pop(context, e),
                   child: Row(children: [
-                    const IconBadge(Icons.fitness_center_rounded, size: 40),
+                    ExercisePhoto(e.name, width: 56, height: 56, radius: 12, shade: false),
                     const SizedBox(width: 12),
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(e.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       Text('${muscleName(e.muscleGroup)} · ${categoryName(e.category)}',
                         style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
                     ])),
+                    IconButton(
+                      tooltip: 'Ver técnica',
+                      icon: const Icon(Icons.info_outline_rounded, color: AppTheme.textSecondary),
+                      onPressed: () => showTechniqueSheet(context, exerciseId: e.id, name: e.name,
+                        muscleGroup: e.muscleGroup, category: e.category, description: e.description)),
                     const Icon(Icons.add_circle_outline_rounded, color: AppTheme.primary),
                   ]),
                 );

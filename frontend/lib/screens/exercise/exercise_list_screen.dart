@@ -1,47 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/exercise.dart';
 import '../../providers/exercise_provider.dart';
-import '../../providers/stats_provider.dart';
 import '../../repositories/api_client.dart';
-import '../../widgets/charts/progression_chart.dart';
+import '../../widgets/exercise_photo.dart';
+import '../../widgets/technique_sheet.dart';
 import '../../widgets/ui/ui.dart';
-import '../../config/ranks.dart';
-
-class _ExerciseProgressSheet extends ConsumerWidget {
-  final Exercise exercise;
-  const _ExerciseProgressSheet({required this.exercise});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final progression = ref.watch(progressionProvider(exercise.id));
-    return SafeArea(child: Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(exercise.name, style: AppTheme.display(30)),
-        const SizedBox(height: 4),
-        Text('${muscleName(exercise.muscleGroup)} · ${categoryName(exercise.category)}',
-          style: const TextStyle(color: AppTheme.textSecondary)),
-        if (exercise.description != null && exercise.description!.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text(exercise.description!),
-        ],
-        const SizedBox(height: 20),
-        const Text('Progresión de 1RM estimado', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 12),
-        SizedBox(height: 180, child: progression.when(
-          loading: () => const Skeleton(height: 180),
-          error: (e, _) => Center(child: Text(apiErrorMessage(e))),
-          data: (data) => data.isEmpty
-            ? const Center(child: Text('Aún no has registrado series de este ejercicio',
-                style: TextStyle(color: AppTheme.textSecondary)))
-            : ProgressionChart(data: data),
-        )),
-      ]),
-    ));
-  }
-}
 
 class ExerciseListScreen extends ConsumerStatefulWidget {
   const ExerciseListScreen({super.key});
@@ -96,30 +63,14 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
             error: (e, _) => ErrorState(apiErrorMessage(e)),
             data: (list) => list.isEmpty
               ? const EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados')
-              : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-              itemCount: list.length,
-              itemBuilder: (_, i) {
-                final ex = list[i];
-                return AppCard(
-                  padding: const EdgeInsets.all(12), margin: const EdgeInsets.only(bottom: 10),
-                  onTap: () => showModalBottomSheet(
-                    context: context, isScrollControlled: true, useRootNavigator: true,
-                    builder: (_) => _ExerciseProgressSheet(exercise: ex),
-                  ),
-                  child: Row(children: [
-                    const IconBadge(Icons.fitness_center_rounded, size: 40),
-                    const SizedBox(width: 12),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(ex.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      Text('${muscleName(ex.muscleGroup)} · ${categoryName(ex.category)}',
-                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-                    ])),
-                    const Icon(Icons.show_chart_rounded, color: AppTheme.textSecondary),
-                  ]),
-                );
-              },
-            ),
+              : GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 220, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.82),
+                  itemCount: list.length,
+                  itemBuilder: (_, i) => _ExerciseTile(exercise: list[i])
+                    .animate().fadeIn(delay: (20 * (i % 12)).ms, duration: 300.ms).scale(begin: const Offset(0.95, 0.95)),
+                ),
           ),
         ),
       ]),
@@ -132,6 +83,32 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
       label: Text(label),
       selected: _selectedMuscleGroup == value,
       onSelected: (_) { AppTheme.tap(); setState(() => _selectedMuscleGroup = value); },
+    ),
+  );
+}
+
+class _ExerciseTile extends StatelessWidget {
+  final Exercise exercise;
+  const _ExerciseTile({required this.exercise});
+
+  @override
+  Widget build(BuildContext context) => Pressable(
+    onTap: () => showTechniqueSheet(context, exerciseId: exercise.id, name: exercise.name,
+      muscleGroup: exercise.muscleGroup, category: exercise.category, description: exercise.description),
+    child: Container(
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppTheme.border)),
+      child: Stack(fit: StackFit.expand, children: [
+        ExercisePhoto(exercise.name, radius: 18),
+        Positioned(left: 12, right: 12, bottom: 12, child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(exercise.name, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, height: 1.2)),
+            const SizedBox(height: 4),
+            Text(muscleName(exercise.muscleGroup).toUpperCase(),
+              style: AppTheme.label.copyWith(color: AppTheme.accent, fontSize: 10)),
+          ])),
+      ]),
     ),
   );
 }

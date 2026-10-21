@@ -9,6 +9,8 @@ import '../../providers/routine_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/routine_repository.dart';
+import '../../widgets/exercise_photo.dart';
+import '../../widgets/technique_sheet.dart';
 import '../../widgets/ui/ui.dart';
 
 class RoutineDetailScreen extends ConsumerWidget {
@@ -50,10 +52,15 @@ class RoutineDetailScreen extends ConsumerWidget {
             ]),
             const SectionHeader('Ejercicios'),
             for (final (i, ex) in r.exercises.indexed)
-              AppCard(padding: const EdgeInsets.all(14), child: Row(children: [
-                Container(width: 34, height: 34, alignment: Alignment.center,
-                  decoration: BoxDecoration(gradient: AppTheme.brandGradient, borderRadius: BorderRadius.circular(10)),
-                  child: Text('${i + 1}', style: AppTheme.display(20))),
+              AppCard(padding: const EdgeInsets.all(12), onTap: () => showTechniqueSheet(context,
+                  exerciseId: ex.exerciseId, name: ex.exerciseName, muscleGroup: ex.muscleGroup),
+                child: Row(children: [
+                Stack(children: [
+                  ExercisePhoto(ex.exerciseName, width: 60, height: 60, radius: 14, shade: false),
+                  Positioned(left: 4, top: 4, child: Container(width: 22, height: 22, alignment: Alignment.center,
+                    decoration: const BoxDecoration(gradient: AppTheme.brandGradient, shape: BoxShape.circle),
+                    child: Text('${i + 1}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)))),
+                ]),
                 const SizedBox(width: 14),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(ex.exerciseName, style: const TextStyle(fontWeight: FontWeight.w700)),

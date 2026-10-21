@@ -35,6 +35,75 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/exercises/Ab_Crunch_Machine/
+    - assets/exercises/Ab_Roller/
+    - assets/exercises/Arnold_Dumbbell_Press/
+    - assets/exercises/Barbell_Bench_Press_-_Medium_Grip/
+    - assets/exercises/Barbell_Curl/
+    - assets/exercises/Barbell_Deadlift/
+    - assets/exercises/Barbell_Glute_Bridge/
+    - assets/exercises/Barbell_Hip_Thrust/
+    - assets/exercises/Barbell_Shrug/
+    - assets/exercises/Barbell_Shrug_Behind_The_Back/
+    - assets/exercises/Barbell_Squat/
+    - assets/exercises/Bench_Dips/
+    - assets/exercises/Bent-Arm_Dumbbell_Pullover/
+    - assets/exercises/Bent_Over_Barbell_Row/
+    - assets/exercises/Cable_Crossover/
+    - assets/exercises/Calf_Press_On_The_Leg_Press_Machine/
+    - assets/exercises/Close-Grip_Barbell_Bench_Press/
+    - assets/exercises/Close-Grip_Front_Lat_Pulldown/
+    - assets/exercises/Concentration_Curls/
+    - assets/exercises/Crunches/
+    - assets/exercises/Decline_Barbell_Bench_Press/
+    - assets/exercises/Dips_-_Chest_Version/
+    - assets/exercises/Dumbbell_Bench_Press/
+    - assets/exercises/Dumbbell_Bicep_Curl/
+    - assets/exercises/Dumbbell_Flyes/
+    - assets/exercises/Dumbbell_Lunges/
+    - assets/exercises/Dumbbell_Shoulder_Press/
+    - assets/exercises/Dumbbell_Shrug/
+    - assets/exercises/EZ-Bar_Skullcrusher/
+    - assets/exercises/Face_Pull/
+    - assets/exercises/Farmers_Walk/
+    - assets/exercises/Flat_Bench_Lying_Leg_Raise/
+    - assets/exercises/Front_Barbell_Squat/
+    - assets/exercises/Front_Dumbbell_Raise/
+    - assets/exercises/Glute_Kickback/
+    - assets/exercises/Good_Morning/
+    - assets/exercises/Hack_Squat/
+    - assets/exercises/Hammer_Curls/
+    - assets/exercises/Incline_Dumbbell_Press/
+    - assets/exercises/Leg_Extensions/
+    - assets/exercises/Leg_Press/
+    - assets/exercises/Lying_Leg_Curls/
+    - assets/exercises/Machine_Bench_Press/
+    - assets/exercises/One-Arm_Dumbbell_Row/
+    - assets/exercises/Overhead_Triceps/
+    - assets/exercises/Palms-Down_Wrist_Curl_Over_A_Bench/
+    - assets/exercises/Palms-Up_Barbell_Wrist_Curl_Over_A_Bench/
+    - assets/exercises/Plank/
+    - assets/exercises/Plie_Dumbbell_Squat/
+    - assets/exercises/Preacher_Curl/
+    - assets/exercises/Pullups/
+    - assets/exercises/Reverse_Flyes/
+    - assets/exercises/Romanian_Deadlift/
+    - assets/exercises/Rope_Straight-Arm_Pulldown/
+    - assets/exercises/Seated_Cable_Rows/
+    - assets/exercises/Seated_Calf_Raise/
+    - assets/exercises/Seated_Leg_Curl/
+    - assets/exercises/Side_Lateral_Raise/
+    - assets/exercises/Split_Squat_with_Dumbbells/
+    - assets/exercises/Standing_Biceps_Cable_Curl/
+    - assets/exercises/Standing_Cable_Wood_Chop/
+    - assets/exercises/Standing_Calf_Raises/
+    - assets/exercises/Standing_Military_Press/
+    - assets/exercises/Thigh_Abductor/
+    - assets/exercises/Tricep_Dumbbell_Kickback/
+    - assets/exercises/Triceps_Pushdown/
+    - assets/exercises/Upright_Barbell_Row/
+    - assets/exercises/Wide-Grip_Lat_Pulldown/
   fonts:
     - family: Poppins
       fonts:

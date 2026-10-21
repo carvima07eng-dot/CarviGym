@@ -9,6 +9,7 @@ import '../../providers/social_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
+import '../../widgets/exercise_photo.dart';
 import '../../widgets/ui/aurora_background.dart';
 import '../../widgets/ui/ui.dart';
 
@@ -127,8 +128,14 @@ class _WorkoutSummaryScreenState extends ConsumerState<WorkoutSummaryScreen> {
               const SectionHeader('Récords personales'),
               for (final (i, pr) in r.records.indexed)
                 AppCard(glow: AppTheme.warning, child: Row(children: [
-                  const IconBadge(Icons.emoji_events_rounded, gradient: AppTheme.fireGradient),
-                  const SizedBox(width: 14),
+                  Stack(clipBehavior: Clip.none, children: [
+                    ExercisePhoto(pr.exerciseName, width: 56, height: 56, radius: 14, shade: false),
+                    Positioned(right: -6, bottom: -6, child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(gradient: AppTheme.fireGradient, shape: BoxShape.circle),
+                      child: const Icon(Icons.emoji_events_rounded, size: 14, color: Colors.white))),
+                  ]),
+                  const SizedBox(width: 16),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(pr.exerciseName, style: const TextStyle(fontWeight: FontWeight.w700)),
                     Text('${pr.weight.toStringAsFixed(1)} kg × ${pr.reps} · antes ${pr.previous.toStringAsFixed(1)} kg',

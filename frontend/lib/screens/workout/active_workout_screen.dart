@@ -16,7 +16,9 @@ import '../../providers/stats_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../widgets/exercise_photo.dart';
 import '../../widgets/exercise_picker.dart';
+import '../../widgets/technique_sheet.dart';
 import '../../widgets/ui/ui.dart';
 
 class ActiveWorkoutScreen extends ConsumerWidget {
@@ -88,11 +90,19 @@ class _RoutineCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final muscles = routine.exercises.map((e) => e.muscleGroup).toSet().take(3);
+    final previews = routine.exercises.take(3).toList();
     return AppCard(
       onTap: onStart,
       child: Row(children: [
-        const IconBadge(Icons.list_alt_rounded),
-        const SizedBox(width: 14),
+        SizedBox(width: 74, height: 54, child: Stack(children: [
+          for (final (i, e) in previews.indexed)
+            Positioned(left: i * 10.0, top: i * 2.0, child: Container(
+              decoration: BoxDecoration(borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.card, width: 2)),
+              child: ExercisePhoto(e.exerciseName, width: 50, height: 50, radius: 10, shade: false))),
+          if (previews.isEmpty) const IconBadge(Icons.list_alt_rounded),
+        ])),
+        const SizedBox(width: 12),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(routine.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           const SizedBox(height: 4),
@@ -394,7 +404,17 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const IconBadge(Icons.fitness_center_rounded, size: 40),
+          Pressable(
+            onTap: () => showTechniqueSheet(context, exerciseId: ex.exerciseId, name: ex.name,
+              muscleGroup: ex.muscleGroup),
+            child: Stack(children: [
+              ExercisePhoto(ex.name, width: 52, height: 52, radius: 14, animate: true, shade: false),
+              Positioned(right: 2, bottom: 2, child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                child: const Icon(Icons.info_outline_rounded, size: 12, color: Colors.white))),
+            ]),
+          ),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(ex.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
