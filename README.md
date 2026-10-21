@@ -20,7 +20,7 @@ Funciona en **Android**, **Windows** y **web**. Un servidor Spring Boot guarda l
 | Parte | Stack |
 |---|---|
 | App | Flutter 3 · Riverpod · GoRouter · Dio · fl_chart · flutter_animate |
-| Servidor | Spring Boot 3.2 (Java 21) · Spring Security + JWT · JPA/Hibernate · WebSocket STOMP |
+| Servidor | Spring Boot 3.2 (Java 21) · Spring Security + JWT · JPA/Hibernate · Flyway · WebSocket STOMP |
 | Base de datos | PostgreSQL (Docker) o H2 en archivo (app de escritorio) |
 | IA | Cualquier API compatible con OpenAI; por defecto Groq (gratis) con `openai/gpt-oss-120b` |
 
