@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/recovery.dart';
 import '../models/stats.dart';
+import '../models/wrapped.dart';
 import 'api_client.dart';
 
 final statsRepositoryProvider = Provider((ref) =>
@@ -19,6 +20,11 @@ class StatsRepository {
   Future<Recovery> getRecovery() async {
     final response = await _dio.get('/stats/recovery');
     return Recovery.fromJson(response.data);
+  }
+
+  Future<Wrapped> getWrapped(int year, int month) async {
+    final response = await _dio.get('/stats/wrapped', queryParameters: {'year': year, 'month': month});
+    return Wrapped.fromJson(response.data);
   }
 
   Future<List<VolumeData>> getWeeklyVolume() async {
