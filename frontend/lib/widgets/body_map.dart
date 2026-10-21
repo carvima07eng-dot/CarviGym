@@ -10,15 +10,18 @@ class BodyMap extends StatelessWidget {
   final String? highlighted;
   final ValueChanged<String>? onMuscleTap;
   final double height;
+  /// When given, paints each muscle with this colour instead of its rank (e.g. recovery mode).
+  final Map<String, Color>? colors;
 
-  const BodyMap({super.key, required this.ranks, this.highlighted, this.onMuscleTap, this.height = 300});
+  const BodyMap({super.key, required this.ranks, this.highlighted, this.onMuscleTap, this.height = 300,
+    this.colors});
 
   @override
   Widget build(BuildContext context) => SizedBox(
     height: height,
     child: Row(children: [
-      Expanded(child: _BodyView(front: true, ranks: ranks, highlighted: highlighted, onTap: onMuscleTap)),
-      Expanded(child: _BodyView(front: false, ranks: ranks, highlighted: highlighted, onTap: onMuscleTap)),
+      Expanded(child: _BodyView(front: true, ranks: ranks, colors: colors, highlighted: highlighted, onTap: onMuscleTap)),
+      Expanded(child: _BodyView(front: false, ranks: ranks, colors: colors, highlighted: highlighted, onTap: onMuscleTap)),
     ]),
   );
 }
@@ -26,9 +29,10 @@ class BodyMap extends StatelessWidget {
 class _BodyView extends StatelessWidget {
   final bool front;
   final Map<String, String> ranks;
+  final Map<String, Color>? colors;
   final String? highlighted;
   final ValueChanged<String>? onTap;
-  const _BodyView({required this.front, required this.ranks, this.highlighted, this.onTap});
+  const _BodyView({required this.front, required this.ranks, this.colors, this.highlighted, this.onTap});
 
   @override
   Widget build(BuildContext context) => Column(children: [
@@ -44,7 +48,7 @@ class _BodyView extends StatelessWidget {
           }
         },
         child: CustomPaint(size: Size(c.maxWidth, c.maxHeight),
-          painter: _BodyPainter(muscles: muscles, ranks: ranks, highlighted: highlighted,
+          painter: _BodyPainter(muscles: muscles, ranks: ranks, colors: colors, highlighted: highlighted,
             scale: scale, dx: dx)),
       );
     })),
@@ -62,10 +66,11 @@ class _Muscle {
 class _BodyPainter extends CustomPainter {
   final List<_Muscle> muscles;
   final Map<String, String> ranks;
+  final Map<String, Color>? colors;
   final String? highlighted;
   final double scale;
   final double dx;
-  _BodyPainter({required this.muscles, required this.ranks, this.highlighted,
+  _BodyPainter({required this.muscles, required this.ranks, this.colors, this.highlighted,
     required this.scale, required this.dx});
 
   static const _untrained = Color(0xFF2C2C46);
@@ -83,9 +88,14 @@ class _BodyPainter extends CustomPainter {
       ..style = PaintingStyle.stroke..strokeWidth = 1.6..color = AppTheme.background;
     for (final m in muscles) {
       final rank = ranks[m.code];
+      final color = colors?[m.code];
       final bounds = m.path.getBounds();
       final fill = Paint();
-      if (rank == null) {
+      if (colors != null) {
+        fill.shader = LinearGradient(
+          colors: [Color.lerp(color ?? _untrained, Colors.white, 0.18)!, color ?? _untrained],
+          begin: Alignment.topLeft, end: Alignment.bottomRight).createShader(bounds);
+      } else if (rank == null) {
         fill.color = _untrained;
       } else {
         fill.shader = RankInfo.of(rank).style.gradient.createShader(bounds);
@@ -103,7 +113,7 @@ class _BodyPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BodyPainter old) =>
-      old.ranks != ranks || old.highlighted != highlighted || old.scale != scale;
+      old.ranks != ranks || old.colors != colors || old.highlighted != highlighted || old.scale != scale;
 }
 
 // ---------------------------------------------------------------------------

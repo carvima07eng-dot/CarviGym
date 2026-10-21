@@ -67,7 +67,7 @@ public class ProgressService {
         return 200 * n + 50 * n * (n - 1);
     }
 
-    static LevelDTO levelOf(long totalXp) {
+    public static LevelDTO levelOf(long totalXp) {
         int level = 1;
         while (xpForLevel(level + 1) <= totalXp) level++;
         long base = xpForLevel(level);

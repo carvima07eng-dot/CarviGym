@@ -1,13 +1,16 @@
 package com.carvigym.api.stats.controller;
 
 import com.carvigym.api.stats.dto.*;
+import com.carvigym.api.stats.service.RecoveryService;
 import com.carvigym.api.stats.service.StatsService;
+import com.carvigym.api.stats.service.WrappedService;
 import com.carvigym.api.user.entity.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.YearMonth;
 import java.util.List;
 
 @RestController
@@ -16,6 +19,8 @@ import java.util.List;
 public class StatsController {
 
     private final StatsService statsService;
+    private final RecoveryService recoveryService;
+    private final WrappedService wrappedService;
 
     @GetMapping("/progression/{exerciseId}")
     public ResponseEntity<List<ProgressionDataDTO>> getProgression(
@@ -37,6 +42,20 @@ public class StatsController {
     @GetMapping("/personal-records")
     public ResponseEntity<List<PersonalRecordDTO>> getPersonalRecords(@AuthenticationPrincipal User user) {
         return ResponseEntity.ok(statsService.getPersonalRecords(user.getId()));
+    }
+
+    @GetMapping("/recovery")
+    public ResponseEntity<RecoveryDTO> getRecovery(@AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(recoveryService.getRecovery(user.getId()));
+    }
+
+    /** Monthly recap; defaults to the current month. */
+    @GetMapping("/wrapped")
+    public ResponseEntity<WrappedDTO> getWrapped(@AuthenticationPrincipal User user,
+                                                 @RequestParam(required = false) Integer year,
+                                                 @RequestParam(required = false) Integer month) {
+        YearMonth period = year != null && month != null ? YearMonth.of(year, month) : YearMonth.now();
+        return ResponseEntity.ok(wrappedService.getWrapped(user.getId(), period));
     }
 
     @GetMapping("/compare/{userId}")

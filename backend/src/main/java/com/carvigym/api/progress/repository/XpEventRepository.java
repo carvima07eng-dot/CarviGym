@@ -14,6 +14,12 @@ public interface XpEventRepository extends JpaRepository<XpEvent, Long> {
 
     List<XpEvent> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
 
+    @Query("SELECT COALESCE(SUM(e.amount), 0) FROM XpEvent e WHERE e.user.id = :userId " +
+            "AND e.createdAt >= :start AND e.createdAt < :end")
+    long sumByUserBetween(@Param("userId") Long userId,
+                          @Param("start") LocalDateTime start,
+                          @Param("end") LocalDateTime end);
+
     @Query("SELECT e.user.id, SUM(e.amount) FROM XpEvent e WHERE e.user.id IN :userIds " +
             "AND e.createdAt >= :start AND e.createdAt < :end GROUP BY e.user.id")
     List<Object[]> sumByUsersBetween(@Param("userIds") Collection<Long> userIds,

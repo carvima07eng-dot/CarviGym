@@ -152,6 +152,70 @@ class ApiFlowIntegrationTest {
     }
 
     @Test
+    void recoveryTracksTrainedMusclesAndSuggestsFreshOnes() throws Exception {
+        String token = register("recup").get("accessToken").asText();
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), token, null, 200)
+                .get(0).get("id").asLong();
+
+        long workoutId = call(post("/api/workouts"), token, Map.of("isLive", false), 201).get("id").asLong();
+        for (int i = 0; i < 8; i++) {
+            call(post("/api/workouts/" + workoutId + "/sets"), token,
+                    Map.of("exerciseId", benchId, "weight", 60, "reps", 10), 201);
+        }
+        call(put("/api/workouts/" + workoutId + "/finish"), token, null, 200);
+
+        JsonNode recovery = call(get("/api/stats/recovery"), token, null, 200);
+        assertThat(recovery.get("muscles").size()).isEqualTo(14);
+        for (JsonNode m : recovery.get("muscles")) {
+            if ("CHEST".equals(m.get("muscleGroup").asText())) {
+                assertThat(m.get("recovery").asInt()).isLessThan(5);
+                assertThat(m.get("status").asText()).isEqualTo("FATIGUED");
+                assertThat(m.get("recentSets").asInt()).isEqualTo(8);
+                assertThat(m.get("hoursUntilFresh").asInt()).isGreaterThan(48);
+            } else {
+                assertThat(m.get("recovery").asInt()).isEqualTo(100);
+            }
+        }
+
+        JsonNode suggestion = recovery.get("suggestion");
+        assertThat(suggestion.get("type").asText()).isNotIn("PUSH", "REST");
+        assertThat(suggestion.get("exercises").size()).isGreaterThanOrEqualTo(4);
+        for (JsonNode e : suggestion.get("exercises")) {
+            assertThat(suggestion.get("muscles").toString()).contains(e.get("muscleGroup").asText());
+        }
+    }
+
+    @Test
+    void wrappedSummarisesTheMonth() throws Exception {
+        String token = register("wrap").get("accessToken").asText();
+        String other = register("wrapdos").get("accessToken").asText();
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), token, null, 200)
+                .get(0).get("id").asLong();
+
+        finishWorkoutWithSet(token, benchId, 100, 5);
+        finishWorkoutWithSet(token, benchId, 100, 5);
+        finishWorkoutWithSet(other, benchId, 20, 5);
+
+        JsonNode wrapped = call(get("/api/stats/wrapped"), token, null, 200);
+        assertThat(wrapped.get("workouts").asInt()).isEqualTo(2);
+        assertThat(wrapped.get("sets").asInt()).isEqualTo(2);
+        assertThat(wrapped.get("reps").asInt()).isEqualTo(10);
+        assertThat(wrapped.get("volume").asDouble()).isEqualTo(1000.0);
+        assertThat(wrapped.get("topExerciseId").asLong()).isEqualTo(benchId);
+        assertThat(wrapped.get("topMuscles").get(0).get("muscleGroup").asText()).isEqualTo("CHEST");
+        assertThat(wrapped.get("volumePercentile").asInt()).isEqualTo(100);
+        assertThat(wrapped.get("xpEarned").asLong()).isPositive();
+        assertThat(wrapped.get("archetype").asText()).isEqualTo("Bestia de fuerza");
+        assertThat(wrapped.get("favoriteDay").asText()).isNotBlank();
+        assertThat(wrapped.get("monthLabel").asText()).isNotBlank();
+
+        JsonNode empty = call(get("/api/stats/wrapped").param("year", "2020").param("month", "1"), token, null, 200);
+        assertThat(empty.get("workouts").asInt()).isZero();
+        assertThat(empty.get("archetype").asText()).isEqualTo("En pausa");
+        assertThat(empty.get("monthLabel").asText()).isEqualTo("enero 2020");
+    }
+
+    @Test
     void chatMessagesAreSentAsTheAuthenticatedUser() throws Exception {
         JsonNode sender = register("marta");
         JsonNode receiver = register("pablo");

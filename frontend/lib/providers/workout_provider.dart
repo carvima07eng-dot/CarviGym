@@ -193,11 +193,12 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     return Map.fromEntries(entries);
   }
 
-  Future<void> start({Routine? routine}) async {
+  /// Starts a workout, optionally following a saved [routine] or an ad-hoc [plan].
+  Future<void> start({Routine? routine, List<PlannedExercise>? plan}) async {
     state = const AsyncValue.loading();
     try {
       final workout = await _workouts.startWorkout(isLive: true);
-      final plan = [
+      plan ??= [
         for (final e in routine?.exercises ?? const <RoutineExercise>[])
           PlannedExercise(exerciseId: e.exerciseId, name: e.exerciseName, muscleGroup: e.muscleGroup,
             targetSets: e.targetSets, targetReps: e.targetReps, targetWeight: e.targetWeight,

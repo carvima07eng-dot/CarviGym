@@ -8,12 +8,14 @@ import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/gamification.dart';
 import '../../models/progress.dart';
+import '../../models/recovery.dart';
 import '../../models/ranking.dart';
 import '../../models/user.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/gamification_provider.dart';
 import '../../providers/progress_provider.dart';
 import '../../providers/ranking_provider.dart';
+import '../../providers/stats_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
@@ -21,7 +23,10 @@ import '../../widgets/body_map.dart';
 import '../../widgets/common/server_settings.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/muscle_rank_sheet.dart';
+import '../../widgets/exercise_photo.dart';
 import '../../widgets/progress_widgets.dart';
+import '../../widgets/recovery_widgets.dart';
+import '../../widgets/technique_sheet.dart';
 import '../../widgets/symmetry_radar.dart';
 import '../../widgets/ui/ui.dart';
 
@@ -35,6 +40,7 @@ class DashboardScreen extends ConsumerWidget {
     ref.invalidate(myRanksProvider);
     ref.invalidate(challengesProvider);
     ref.invalidate(progressProvider);
+    ref.invalidate(recoveryProvider);
   }
 
   /// Once per closed week, celebrate a promotion or break the news of a demotion.
@@ -87,6 +93,7 @@ class DashboardScreen extends ConsumerWidget {
               const SizedBox(height: 16),
               const _QuickStats(),
               const SizedBox(height: 12),
+              const _SuggestionCard(),
               const _BodySection(),
               const _SymmetrySection(),
               const _ChallengeSection(),
@@ -304,26 +311,134 @@ class _QuickStats extends ConsumerWidget {
     ));
 }
 
-class _BodySection extends ConsumerWidget {
-  const _BodySection();
+/// What to train today, from the recovery of each muscle; one tap starts it.
+class _SuggestionCard extends ConsumerWidget {
+  const _SuggestionCard();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(recoveryProvider).valueOrNull?.suggestion;
+    if (s == null) return const SizedBox.shrink();
+    final active = ref.watch(activeWorkoutProvider).valueOrNull != null;
+    final color = recoveryColor(s.readiness);
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SectionHeader('Hoy te recomendamos'),
+      AppCard(
+        glow: s.isRest ? null : color,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(s.isRest ? 'RECUPERACIÓN' : 'ENTRENO SUGERIDO',
+                style: AppTheme.label.copyWith(color: color)),
+              const SizedBox(height: 2),
+              Text(s.title, style: AppTheme.display(34)),
+              const SizedBox(height: 2),
+              Text(s.reason, style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary, height: 1.35)),
+            ])),
+            const SizedBox(width: 12),
+            ProgressRing(value: s.readiness / 100, size: 64, stroke: 7,
+              gradient: LinearGradient(colors: [color, Color.lerp(color, Colors.white, 0.3)!]),
+              child: s.isRest
+                ? Icon(Icons.bedtime_rounded, color: color)
+                : Text('${s.readiness}', style: AppTheme.display(22))),
+          ]),
+          if (!s.isRest) ...[
+            const SizedBox(height: 14),
+            SizedBox(height: 96, child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: s.exercises.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (_, i) {
+                final e = s.exercises[i];
+                return Pressable(
+                  onTap: () => showTechniqueSheet(context, exerciseId: e.exerciseId, name: e.name,
+                    muscleGroup: e.muscleGroup, category: e.category),
+                  child: SizedBox(width: 76, child: Column(children: [
+                    ExercisePhoto(e.name, width: 64, height: 64, radius: 16, shade: false),
+                    const SizedBox(height: 6),
+                    Text('${e.sets}×${e.reps}', style: AppTheme.display(15, color: AppTheme.textSecondary)),
+                  ])),
+                ).animate().fadeIn(delay: (80 * i).ms).scale(begin: const Offset(0.9, 0.9));
+              },
+            )),
+            const SizedBox(height: 12),
+            GradientButton(
+              label: active ? 'Ya tienes un entreno en curso' : 'Empezar ${s.title.toLowerCase()}',
+              icon: Icons.play_arrow_rounded,
+              onPressed: active ? null : () {
+                AppTheme.impact();
+                ref.read(activeWorkoutProvider.notifier).start(plan: [
+                  for (final e in s.exercises)
+                    PlannedExercise(exerciseId: e.exerciseId, name: e.name, muscleGroup: e.muscleGroup,
+                      targetSets: e.sets, targetReps: '${e.reps}', restSeconds: e.restSeconds),
+                ]);
+                context.go('/workout');
+              }),
+          ],
+        ]),
+      ),
+    ]);
+  }
+}
+
+class _BodySection extends ConsumerStatefulWidget {
+  const _BodySection();
+
+  @override
+  ConsumerState<_BodySection> createState() => _BodySectionState();
+}
+
+class _BodySectionState extends ConsumerState<_BodySection> {
+  bool _recoveryMode = false;
+
+  @override
+  Widget build(BuildContext context) {
     final ranks = ref.watch(myRanksProvider).valueOrNull ?? const <UserRank>[];
     final byMuscle = {for (final r in ranks) r.muscleGroup: r};
     final best = ranks.isEmpty ? null
         : ranks.reduce((a, b) => a.rankPoints >= b.rankPoints ? a : b);
+    final recovery = ref.watch(recoveryProvider).valueOrNull;
+    final byRecovery = recovery?.byMuscle ?? const <String, MuscleRecovery>{};
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SectionHeader('Tu cuerpo', action: 'Ranking', onAction: () => context.go('/ranking')),
       AppCard(
-        padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
+        padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
         child: Column(children: [
-          BodyMap(height: 280,
-            ranks: {for (final r in ranks) r.muscleGroup: r.currentRank},
-            onMuscleTap: (m) => showMuscleRankSheet(context, m, byMuscle[m])),
+          SegmentedButton<bool>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: false, label: Text('Rangos'), icon: Icon(Icons.military_tech_rounded, size: 18)),
+              ButtonSegment(value: true, label: Text('Recuperación'), icon: Icon(Icons.healing_rounded, size: 18)),
+            ],
+            selected: {_recoveryMode},
+            onSelectionChanged: (v) { AppTheme.tap(); setState(() => _recoveryMode = v.first); },
+          ),
           const SizedBox(height: 14),
-          if (best == null)
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 350),
+            child: BodyMap(
+              key: ValueKey(_recoveryMode),
+              height: 280,
+              ranks: {for (final r in ranks) r.muscleGroup: r.currentRank},
+              colors: _recoveryMode
+                ? {for (final m in muscleNames.keys) m: recoveryColor(byRecovery[m]?.recovery ?? 100)}
+                : null,
+              onMuscleTap: (m) => _recoveryMode
+                ? showMuscleRecoverySheet(context, m, byRecovery[m])
+                : showMuscleRankSheet(context, m, byMuscle[m])),
+          ),
+          const SizedBox(height: 14),
+          if (_recoveryMode) ...[
+            const RecoveryLegend(),
+            if (recovery != null) ...[
+              const SizedBox(height: 10),
+              Text('Recuperación global: ${recovery.overall}%',
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+            ],
+          ]
+          else if (best == null)
             const Text('Toca un músculo para ver su rango. Entrena para iluminarlos.',
               textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, fontSize: 13))
           else Row(children: [

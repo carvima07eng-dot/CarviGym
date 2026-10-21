@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/recovery.dart';
 import '../models/stats.dart';
 import 'api_client.dart';
 
@@ -13,6 +14,11 @@ class StatsRepository {
   Future<List<ProgressionData>> getProgression(int exerciseId) async {
     final response = await _dio.get('/stats/progression/$exerciseId');
     return (response.data as List).map((e) => ProgressionData.fromJson(e)).toList();
+  }
+
+  Future<Recovery> getRecovery() async {
+    final response = await _dio.get('/stats/recovery');
+    return Recovery.fromJson(response.data);
   }
 
   Future<List<VolumeData>> getWeeklyVolume() async {

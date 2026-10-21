@@ -201,7 +201,8 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
         ..invalidate(muscleDistributionProvider)
         ..invalidate(workoutHistoryProvider)
         ..invalidate(progressProvider)
-        ..invalidate(leagueProvider);
+        ..invalidate(leagueProvider)
+        ..invalidate(recoveryProvider);
       if (mounted) context.go('/workout/summary', extra: result);
     } catch (e) {
       if (mounted) {
