@@ -3,6 +3,7 @@ package com.carvigym.api.config;
 import com.carvigym.api.auth.jwt.JwtProvider;
 import com.carvigym.api.friends.repository.FriendshipRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
@@ -19,6 +20,7 @@ import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 
 import java.util.Collections;
+import java.util.List;
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -27,6 +29,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final JwtProvider jwtProvider;
     private final FriendshipRepository friendshipRepository;
+
+    @Value("${cors.allowed-origins}")
+    private List<String> allowedOrigins;
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
@@ -37,8 +42,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        registry.addEndpoint("/ws").setAllowedOriginPatterns("*");
-        registry.addEndpoint("/ws-sockjs").setAllowedOriginPatterns("*").withSockJS();
+        String[] origins = allowedOrigins.toArray(String[]::new);
+        registry.addEndpoint("/ws").setAllowedOriginPatterns(origins);
+        registry.addEndpoint("/ws-sockjs").setAllowedOriginPatterns(origins).withSockJS();
     }
 
     @Override

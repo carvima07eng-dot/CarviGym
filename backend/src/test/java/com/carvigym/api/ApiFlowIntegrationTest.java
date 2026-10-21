@@ -372,6 +372,16 @@ class ApiFlowIntegrationTest {
     }
 
     @Test
+    void corsOnlyAcceptsLocalOrigins() throws Exception {
+        mvc.perform(options("/api/exercises").header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isOk());
+        mvc.perform(options("/api/exercises").header("Origin", "https://otra-web.com")
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void protectedEndpointsRequireToken() throws Exception {
         mvc.perform(get("/api/users/me")).andExpect(status().is4xxClientError());
         mvc.perform(get("/api/exercises")).andExpect(status().isOk());
