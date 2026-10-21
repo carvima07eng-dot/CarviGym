@@ -1,0 +1,285 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../../config/leagues.dart';
+import '../../config/theme.dart';
+import '../../models/progress.dart';
+import '../../providers/progress_provider.dart';
+import '../../repositories/api_client.dart';
+import '../../widgets/common/avatar_widget.dart';
+import '../../widgets/progress_widgets.dart';
+import '../../widgets/ui/ui.dart';
+
+String timeLeftLabel(DateTime? end) {
+  if (end == null) return '';
+  final left = end.difference(DateTime.now());
+  if (left.isNegative) return 'Cerrando la semana...';
+  if (left.inDays > 0) return 'Termina en ${left.inDays}d ${left.inHours % 24}h';
+  if (left.inHours > 0) return 'Termina en ${left.inHours}h ${left.inMinutes % 60}min';
+  return 'Termina en ${left.inMinutes} min';
+}
+
+class LeagueScreen extends ConsumerWidget {
+  const LeagueScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final table = ref.watch(leagueProvider);
+    final progress = ref.watch(progressProvider).valueOrNull;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Liga semanal')),
+      body: table.when(
+        loading: () => const SkeletonList(),
+        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(leagueProvider)),
+        data: (t) {
+          final style = leagueStyle(t.league);
+          return RefreshIndicator(
+            color: AppTheme.primary, backgroundColor: AppTheme.card,
+            onRefresh: () async {
+              ref.invalidate(leagueProvider);
+              ref.invalidate(progressProvider);
+            },
+            child: ListView(padding: const EdgeInsets.fromLTRB(20, 4, 20, 120), children: [
+              _LeagueHeader(table: t, style: style),
+              const SizedBox(height: 18),
+              _Ladder(current: t.league),
+              if (progress != null) ...[
+                const SizedBox(height: 18),
+                _LevelCard(progress: progress),
+              ],
+              SectionHeader('Clasificación', action: '${t.standings.length} atletas'),
+              if (t.standings.isEmpty)
+                const EmptyState(icon: Icons.groups_rounded, title: 'Liga vacía',
+                  message: 'Entrena para sumar XP y aparecer en la clasificación.')
+              else
+                ..._rows(context, t),
+              const SectionHeader('Cómo ganar XP'),
+              const _XpGuide(),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _rows(BuildContext context, LeagueTable t) {
+    final out = <Widget>[];
+    final n = t.standings.length;
+    for (final (i, s) in t.standings.indexed) {
+      if (i == 0 && t.promoteCount > 0) out.add(const _ZoneLabel('ZONA DE ASCENSO', AppTheme.success));
+      if (t.demoteCount > 0 && i == n - t.demoteCount) {
+        out.add(const _ZoneLabel('ZONA DE DESCENSO', AppTheme.error));
+      } else if (i == t.promoteCount && t.promoteCount > 0) {
+        out.add(const _ZoneLabel('ZONA SEGURA', AppTheme.textMuted));
+      }
+      out.add(_StandingRow(standing: s,
+        onTap: s.me ? null : () => context.push('/user/${s.userId}'))
+        .animate().fadeIn(delay: (60 * i).ms, duration: 300.ms).slideX(begin: 0.08));
+    }
+    return out;
+  }
+}
+
+class _LeagueHeader extends StatelessWidget {
+  final LeagueTable table;
+  final LeagueStyle style;
+  const _LeagueHeader({required this.table, required this.style});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          gradient: RadialGradient(center: const Alignment(0, -0.6), radius: 1.1, colors: [
+            style.colors.last.withValues(alpha: 0.55), AppTheme.card]),
+          border: Border.all(color: style.glow.withValues(alpha: 0.45)),
+          boxShadow: [BoxShadow(color: style.glow.withValues(alpha: 0.18), blurRadius: 30)]),
+        child: Column(children: [
+          LeagueEmblem(table.league, size: 92)
+            .animate().scale(duration: 700.ms, curve: Curves.elasticOut)
+            .then().shimmer(duration: 1400.ms, color: Colors.white.withValues(alpha: 0.5)),
+          const SizedBox(height: 14),
+          Text('LIGA ${style.label.toUpperCase()}', style: AppTheme.display(38)),
+          const SizedBox(height: 4),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.timer_outlined, size: 16, color: AppTheme.textSecondary),
+            const SizedBox(width: 6),
+            Text(timeLeftLabel(table.weekEndsAt), style: const TextStyle(color: AppTheme.textSecondary)),
+          ]),
+          const SizedBox(height: 14),
+          Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+            if (table.promoteCount > 0)
+              _pill(Icons.arrow_upward_rounded, 'Top ${table.promoteCount} suben', AppTheme.success),
+            if (table.demoteCount > 0)
+              _pill(Icons.arrow_downward_rounded, 'Últimos ${table.demoteCount} bajan', AppTheme.error),
+            if (table.league != 'BRONZE')
+              _pill(Icons.bedtime_rounded, 'Sin XP = bajas', AppTheme.warning),
+          ]),
+        ]),
+  );
+
+  Widget _pill(IconData icon, String text, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: color.withValues(alpha: 0.5))),
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, size: 14, color: color),
+      const SizedBox(width: 4),
+      Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+    ]),
+  );
+}
+
+/// Every league in a row, the current one large, the ones above still locked.
+class _Ladder extends StatelessWidget {
+  final String current;
+  const _Ladder({required this.current});
+
+  @override
+  Widget build(BuildContext context) {
+    final at = leagueIndex(current);
+    return SizedBox(height: 92, child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: leagues.length,
+      separatorBuilder: (_, __) => const SizedBox(width: 6),
+      itemBuilder: (_, i) {
+        final l = leagues[i];
+        final isCurrent = i == at;
+        return SizedBox(width: 64, child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+          LeagueEmblem(l.code, size: isCurrent ? 48 : 36, glow: isCurrent, locked: i > at),
+          const SizedBox(height: 6),
+          Text(l.label, style: TextStyle(fontSize: 11,
+            fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w500,
+            color: isCurrent ? AppTheme.textPrimary : AppTheme.textMuted)),
+        ]));
+      },
+    ));
+  }
+}
+
+class _LevelCard extends StatelessWidget {
+  final Progress progress;
+  const _LevelCard({required this.progress});
+
+  @override
+  Widget build(BuildContext context) {
+    final l = progress.level;
+    return AppCard(child: Row(children: [
+      LevelBadge(l.level, size: 56),
+      const SizedBox(width: 14),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Text('NIVEL ${l.level}', style: AppTheme.label.copyWith(color: AppTheme.accent)),
+          const Spacer(),
+          Text('${l.levelXp} / ${l.levelXpNeeded} XP',
+            style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ]),
+        const SizedBox(height: 8),
+        XpBar(l.fraction),
+        const SizedBox(height: 8),
+        Text('Esta semana: ${progress.weekXp} XP · ${l.totalXp} XP en total',
+          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+      ])),
+    ]));
+  }
+}
+
+class _ZoneLabel extends StatelessWidget {
+  final String text;
+  final Color color;
+  const _ZoneLabel(this.text, this.color);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(children: [
+      Expanded(child: Divider(color: color.withValues(alpha: 0.5))),
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Text(text, style: AppTheme.label.copyWith(color: color, fontSize: 10))),
+      Expanded(child: Divider(color: color.withValues(alpha: 0.5))),
+    ]),
+  );
+}
+
+class _StandingRow extends StatelessWidget {
+  final LeagueStanding standing;
+  final VoidCallback? onTap;
+  const _StandingRow({required this.standing, this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = standing;
+    final zoneColor = switch (s.zone) {
+      'PROMOTE' => AppTheme.success,
+      'DEMOTE' => AppTheme.error,
+      _ => AppTheme.textSecondary,
+    };
+    final medal = switch (s.position) {
+      1 => const [Color(0xFFFFE27A), Color(0xFFE09A00)],
+      2 => const [Color(0xFFEFF3F8), Color(0xFF8592A3)],
+      3 => const [Color(0xFFE6A774), Color(0xFF8A4B22)],
+      _ => null,
+    };
+    return AppCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      glow: s.me ? AppTheme.primary : null,
+      onTap: onTap,
+      child: Row(children: [
+        SizedBox(width: 30, child: medal != null
+          ? Container(width: 28, height: 28, alignment: Alignment.center,
+              decoration: BoxDecoration(shape: BoxShape.circle, gradient: LinearGradient(colors: medal)),
+              child: Text('${s.position}', style: const TextStyle(fontWeight: FontWeight.w800,
+                color: Color(0xFF1A1A2A))))
+          : Text('${s.position}', textAlign: TextAlign.center,
+              style: AppTheme.display(20, color: zoneColor))),
+        const SizedBox(width: 10),
+        AvatarWidget(imageUrl: s.profileImageUrl, name: s.name, radius: 20),
+        const SizedBox(width: 12),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(s.me ? '${s.name} (tú)' : s.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontWeight: FontWeight.w700, color: s.me ? AppTheme.accent : AppTheme.textPrimary)),
+          Text('Nivel ${s.level}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ])),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text('${s.weekXp}', style: AppTheme.display(22)),
+          Text('XP', style: AppTheme.label.copyWith(fontSize: 9)),
+        ]),
+        const SizedBox(width: 6),
+        Icon(switch (s.zone) {
+          'PROMOTE' => Icons.keyboard_double_arrow_up_rounded,
+          'DEMOTE' => Icons.keyboard_double_arrow_down_rounded,
+          _ => Icons.remove_rounded,
+        }, size: 18, color: zoneColor),
+      ]),
+    );
+  }
+}
+
+class _XpGuide extends StatelessWidget {
+  const _XpGuide();
+
+  static const _rules = [
+    (Icons.check_circle_rounded, 'Terminar un entreno', '+50'),
+    (Icons.repeat_rounded, 'Cada serie registrada', '+5'),
+    (Icons.stacked_bar_chart_rounded, 'Cada 100 kg de volumen', '+1'),
+    (Icons.emoji_events_rounded, 'Récord personal', '+40'),
+    (Icons.flag_rounded, 'Cumplir tu objetivo semanal', '+100'),
+    (Icons.workspace_premium_rounded, 'Desbloquear una insignia', '+100'),
+    (Icons.local_fire_department_rounded, 'Racha: multiplica todo', 'x2 máx.'),
+  ];
+
+  @override
+  Widget build(BuildContext context) => AppCard(child: Column(children: [
+    for (final (icon, text, xp) in _rules) Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(children: [
+        GradientIcon(icon, size: 20),
+        const SizedBox(width: 12),
+        Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+        Text(xp, style: AppTheme.display(18, color: AppTheme.accent)),
+      ]),
+    ),
+  ]));
+}

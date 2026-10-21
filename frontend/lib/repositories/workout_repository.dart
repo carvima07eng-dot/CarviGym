@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/progress.dart';
 import '../models/workout.dart';
 import '../models/workout_set.dart';
 import 'api_client.dart';
@@ -18,10 +19,12 @@ class WorkoutRepository {
     return Workout.fromJson(response.data);
   }
 
-  Future<Workout> finishWorkout(int id, {String? notes}) async {
+  /// The finished workout plus the XP it earned (null if the server predates XP).
+  Future<(Workout, XpAward?)> finishWorkout(int id, {String? notes}) async {
     final response = await _dio.put('/workouts/$id/finish',
         data: {if (notes != null) 'notes': notes});
-    return Workout.fromJson(response.data);
+    final xp = response.data['xpAward'];
+    return (Workout.fromJson(response.data), xp is Map<String, dynamic> ? XpAward.fromJson(xp) : null);
   }
 
   Future<WorkoutSet> addSet(int workoutId, WorkoutSetRequest request) async {

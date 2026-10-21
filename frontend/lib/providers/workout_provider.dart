@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'auth_provider.dart';
 import '../models/exercise.dart';
 import '../models/gamification.dart';
+import '../models/progress.dart';
 import '../models/ranking.dart';
 import '../models/routine.dart';
 import '../models/stats.dart';
@@ -128,8 +129,9 @@ class WorkoutResult {
   final List<RankChange> rankChanges;
   final List<Badge> newBadges;
   final int streak;
+  final XpAward? xp;
   const WorkoutResult({required this.workout, required this.records, required this.rankChanges,
-    required this.newBadges, required this.streak});
+    required this.newBadges, required this.streak, this.xp});
 }
 
 final activeWorkoutProvider =
@@ -151,7 +153,9 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
   Future<void> _loadActive() async {
     try {
       final active = await _workouts.getActiveWorkout();
-      state = AsyncValue.data(active == null ? null : await _buildSession(active, const []));
+      // The API only fills totalVolume once a workout is finished
+      state = AsyncValue.data(active == null ? null
+          : await _buildSession(_withSets(active, active.sets), const []));
     } catch (e, st) {
       state = AsyncValue.error(e, st);
     }
@@ -249,7 +253,7 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
 
   Future<WorkoutResult> finish() async {
     final s = session!;
-    final finished = await _workouts.finishWorkout(s.workout.id);
+    final (finished, xp) = await _workouts.finishWorkout(s.workout.id);
     final ranking = _ref.read(rankingRepositoryProvider);
     final gamification = _ref.read(gamificationRepositoryProvider);
     final after = await Future.wait([
@@ -286,7 +290,7 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
 
     return WorkoutResult(
       workout: finished, records: records, rankChanges: changes, newBadges: newBadges,
-      streak: (after[2] as Streak?)?.currentStreak ?? 0);
+      streak: (after[2] as Streak?)?.currentStreak ?? 0, xp: xp);
   }
 
   Workout _withSets(Workout w, List<WorkoutSet> sets) => Workout(

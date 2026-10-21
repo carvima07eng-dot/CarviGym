@@ -26,6 +26,12 @@ public interface WorkoutRepository extends JpaRepository<Workout, Long> {
     @Query("SELECT COUNT(w) FROM Workout w WHERE w.user.id = :userId AND w.finishedAt IS NOT NULL")
     long countCompletedByUserId(@Param("userId") Long userId);
 
+    @Query("SELECT COUNT(w) FROM Workout w WHERE w.user.id = :userId " +
+            "AND w.finishedAt >= :start AND w.finishedAt < :end")
+    long countFinishedBetween(@Param("userId") Long userId,
+                              @Param("start") LocalDateTime start,
+                              @Param("end") LocalDateTime end);
+
     @Query("SELECT w FROM Workout w WHERE w.user.id = :userId AND w.finishedAt IS NOT NULL ORDER BY w.startedAt DESC")
     Page<Workout> findCompletedByUserId(@Param("userId") Long userId, Pageable pageable);
 }

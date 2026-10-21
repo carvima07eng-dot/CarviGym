@@ -5,11 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../models/progress.dart';
 import '../../providers/social_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
 import '../../widgets/exercise_photo.dart';
+import '../../widgets/progress_widgets.dart';
 import '../../widgets/ui/aurora_background.dart';
 import '../../widgets/ui/ui.dart';
 
@@ -41,6 +43,7 @@ class _WorkoutSummaryScreenState extends ConsumerState<WorkoutSummaryScreen> {
   String get _headline {
     final r = widget.result;
     if (r.rankChanges.any((c) => c.from != null && c.from != c.to)) return '¡Has subido de rango!';
+    if (r.xp?.leveledUp ?? false) return '¡Nivel ${r.xp!.levelAfter}!';
     if (r.records.isNotEmpty) return '¡Nuevo récord personal!';
     if (r.streak >= 3) return '¡Racha de ${r.streak} días!';
     return '¡Entreno completado!';
@@ -103,6 +106,10 @@ class _WorkoutSummaryScreenState extends ConsumerState<WorkoutSummaryScreen> {
               const SizedBox(width: 10),
               _stat(Icons.repeat_rounded, 'SERIES', w.sets.length.toDouble(), ''),
             ]).animate().fadeIn(delay: 350.ms),
+            if (r.xp != null) ...[
+              const SizedBox(height: 16),
+              _XpCard(award: r.xp!).animate().fadeIn(delay: 420.ms).slideY(begin: 0.1),
+            ],
             if (upgrades.isNotEmpty) ...[
               const SectionHeader('Rangos'),
               for (final (i, c) in upgrades.indexed)
@@ -190,6 +197,73 @@ class _WorkoutSummaryScreenState extends ConsumerState<WorkoutSummaryScreen> {
       Text(label, style: AppTheme.label.copyWith(fontSize: 10)),
     ]),
   ));
+}
+
+class _XpCard extends StatelessWidget {
+  final XpAward award;
+  const _XpCard({required this.award});
+
+  @override
+  Widget build(BuildContext context) {
+    final level = award.level;
+    // Where the bar starts: empty after a level-up, otherwise where it was before this workout.
+    final from = award.leveledUp || level.levelXpNeeded == 0
+        ? 0.0 : ((level.levelXp - award.total) / level.levelXpNeeded).clamp(0.0, 1.0);
+    return AppCard(
+      glow: AppTheme.primary,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          const GradientIcon(Icons.bolt_rounded, size: 34),
+          const SizedBox(width: 6),
+          AnimatedCount(award.total.toDouble(), style: AppTheme.display(46)),
+          const SizedBox(width: 6),
+          Padding(padding: const EdgeInsets.only(bottom: 8),
+            child: Text('XP', style: AppTheme.display(22, color: AppTheme.accent))),
+          const Spacer(),
+          if (award.multiplier > 1) Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(gradient: AppTheme.fireGradient, borderRadius: BorderRadius.circular(12)),
+            child: Text('x${award.multiplier.toStringAsFixed(1)}',
+              style: const TextStyle(fontWeight: FontWeight.w800))),
+        ]),
+        const SizedBox(height: 10),
+        for (final (i, item) in award.items.indexed)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Expanded(child: Text(item.label, style: const TextStyle(color: AppTheme.textSecondary))),
+              Text('+${item.amount}', style: const TextStyle(fontWeight: FontWeight.w800, color: AppTheme.success)),
+            ]),
+          ).animate().fadeIn(delay: (600 + 110 * i).ms).slideX(begin: 0.1),
+        const Divider(height: 24, color: AppTheme.border),
+        Row(children: [
+          LevelBadge(award.levelAfter, size: 48),
+          const SizedBox(width: 12),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Text('NIVEL ${award.levelAfter}', style: AppTheme.label.copyWith(color: AppTheme.accent)),
+              const Spacer(),
+              Text('${level.levelXp}/${level.levelXpNeeded} XP',
+                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+            ]),
+            const SizedBox(height: 8),
+            XpBar(level.fraction, from: from),
+          ])),
+        ]),
+        if (award.leveledUp) ...[
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: BoxDecoration(gradient: AppTheme.brandGradient, borderRadius: BorderRadius.circular(16)),
+            child: Text('¡NIVEL ${award.levelAfter} DESBLOQUEADO!', textAlign: TextAlign.center,
+              style: AppTheme.display(24)),
+          ).animate().scale(delay: 1300.ms, duration: 700.ms, curve: Curves.elasticOut)
+            .then().shimmer(duration: 1500.ms, color: Colors.white.withValues(alpha: 0.5)),
+        ],
+      ]),
+    );
+  }
 }
 
 class _RankUpCard extends StatelessWidget {

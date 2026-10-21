@@ -6,6 +6,7 @@ import '../providers/workout_provider.dart';
 import '../screens/home/dashboard_screen.dart';
 import '../screens/onboarding/setup_screen.dart';
 import '../screens/onboarding/welcome_screen.dart';
+import '../screens/progress/league_screen.dart';
 import '../screens/social/compare_screen.dart';
 import '../screens/workout/workout_summary_screen.dart';
 import 'app_prefs.dart';
@@ -74,6 +75,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/history', builder: (_, __) => const WorkoutHistoryScreen()),
           GoRoute(path: '/exercises', builder: (_, __) => const ExerciseListScreen()),
           GoRoute(path: '/ranking', builder: (_, __) => const RankingScreen()),
+          GoRoute(path: '/league', builder: (_, __) => const LeagueScreen()),
           GoRoute(path: '/stats', builder: (_, __) => const StatsScreen()),
           GoRoute(path: '/badges', builder: (_, __) => const BadgesScreen()),
           GoRoute(path: '/challenges', builder: (_, __) => const ChallengesScreen()),

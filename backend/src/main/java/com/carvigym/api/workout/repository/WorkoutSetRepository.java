@@ -49,6 +49,24 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
             "WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId")
     Double findBest1RMByUserAndExercise(@Param("userId") Long userId, @Param("exerciseId") Long exerciseId);
 
+    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "AND ws.exercise.id = :exerciseId AND ws.workout.id <> :workoutId")
+    Double findBest1RMByUserAndExerciseExcludingWorkout(@Param("userId") Long userId,
+                                                       @Param("exerciseId") Long exerciseId,
+                                                       @Param("workoutId") Long workoutId);
+
+    @Query("SELECT ws FROM WorkoutSet ws JOIN FETCH ws.exercise " +
+            "WHERE ws.workout.user.id = :userId AND ws.completedAt >= :since")
+    List<WorkoutSet> findByUserSince(@Param("userId") Long userId, @Param("since") LocalDateTime since);
+
+    @Query("SELECT ws.exercise.muscleGroup, MAX(ws.completedAt) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId GROUP BY ws.exercise.muscleGroup")
+    List<Object[]> findLastTrainedByMuscle(@Param("userId") Long userId);
+
+    @Query("SELECT ws.exercise.id, COUNT(ws) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "GROUP BY ws.exercise.id")
+    List<Object[]> countSetsByExercise(@Param("userId") Long userId);
+
     @Query("SELECT MAX(ws.weight) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId")
     Double findMaxWeightByUser(@Param("userId") Long userId);
 

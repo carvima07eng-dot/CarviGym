@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../config/app_prefs.dart';
+import '../../config/leagues.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/gamification.dart';
+import '../../models/progress.dart';
 import '../../models/ranking.dart';
 import '../../models/user.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/gamification_provider.dart';
+import '../../providers/progress_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../providers/workout_provider.dart';
@@ -16,6 +21,7 @@ import '../../widgets/body_map.dart';
 import '../../widgets/common/server_settings.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/muscle_rank_sheet.dart';
+import '../../widgets/progress_widgets.dart';
 import '../../widgets/symmetry_radar.dart';
 import '../../widgets/ui/ui.dart';
 
@@ -28,6 +34,19 @@ class DashboardScreen extends ConsumerWidget {
     ref.invalidate(streakProvider);
     ref.invalidate(myRanksProvider);
     ref.invalidate(challengesProvider);
+    ref.invalidate(progressProvider);
+  }
+
+  /// Once per closed week, celebrate a promotion or break the news of a demotion.
+  Future<void> _maybeShowLeagueResult(BuildContext context, WidgetRef ref, Progress p) async {
+    final userId = ref.read(currentUserIdProvider);
+    final week = p.lastResultWeek;
+    if (userId == null || week == null || (p.lastResult != 'PROMOTED' && p.lastResult != 'DEMOTED')) return;
+    if (await AppPrefs.leagueResultSeen(userId) == week) return;
+    await AppPrefs.markLeagueResultSeen(userId, week);
+    if (!context.mounted) return;
+    if (p.lastResult == 'PROMOTED') AppTheme.celebrate();
+    await showDialog<void>(context: context, builder: (_) => LeagueResultDialog(progress: p));
   }
 
   @override
@@ -35,6 +54,10 @@ class DashboardScreen extends ConsumerWidget {
     ref.listen(myProfileProvider, (_, next) {
       final p = next.valueOrNull;
       if (p != null && !p.onboardingCompleted) context.go('/setup');
+    });
+    ref.listen(progressProvider, (_, next) {
+      final p = next.valueOrNull;
+      if (p != null) _maybeShowLeagueResult(context, ref, p);
     });
 
     final profile = ref.watch(myProfileProvider);
@@ -57,7 +80,9 @@ class DashboardScreen extends ConsumerWidget {
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
             children: [
               _Header(user: user),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
+              const _ProgressStrip(),
+              const SizedBox(height: 16),
               _WeeklyHero(user: user),
               const SizedBox(height: 16),
               const _QuickStats(),
@@ -114,6 +139,83 @@ class _Header extends ConsumerWidget {
         ),
       ),
     ]);
+  }
+}
+
+/// Level, XP bar and league position at a glance; opens the league table.
+class _ProgressStrip extends ConsumerWidget {
+  const _ProgressStrip();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = ref.watch(progressProvider).valueOrNull;
+    if (p == null) return const Skeleton(height: 84, radius: 22);
+    final style = leagueStyle(p.league);
+    return AppCard(
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      onTap: () => context.go('/league'),
+      child: Row(children: [
+        LevelBadge(p.level.level, size: 54),
+        const SizedBox(width: 14),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Text('NIVEL ${p.level.level}', style: AppTheme.label.copyWith(color: AppTheme.accent)),
+            const Spacer(),
+            Text('${p.level.levelXp}/${p.level.levelXpNeeded} XP',
+              style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
+          ]),
+          const SizedBox(height: 7),
+          XpBar(p.level.fraction, height: 9),
+          const SizedBox(height: 7),
+          Text(p.leaguePosition > 0
+              ? 'Liga ${style.label} · #${p.leaguePosition} de ${p.leagueSize} · ${p.weekXp} XP esta semana'
+              : 'Liga ${style.label} · entrena para entrar en la clasificación',
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ])),
+        const SizedBox(width: 12),
+        LeagueEmblem(p.league, size: 40),
+      ]),
+    );
+  }
+}
+
+class LeagueResultDialog extends StatelessWidget {
+  final Progress progress;
+  const LeagueResultDialog({super.key, required this.progress});
+
+  @override
+  Widget build(BuildContext context) {
+    final promoted = progress.lastResult == 'PROMOTED';
+    final style = leagueStyle(progress.league);
+    return Dialog(
+      backgroundColor: AppTheme.card,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28),
+        side: BorderSide(color: style.glow.withValues(alpha: 0.5))),
+      child: Padding(padding: const EdgeInsets.fromLTRB(24, 28, 24, 20), child: Column(
+        mainAxisSize: MainAxisSize.min, children: [
+          Text(promoted ? '¡ASCENSO!' : 'SEMANA CERRADA',
+            style: AppTheme.label.copyWith(color: promoted ? AppTheme.success : AppTheme.warning)),
+          const SizedBox(height: 18),
+          LeagueEmblem(progress.league, size: 104)
+            .animate().scale(duration: 900.ms, curve: Curves.elasticOut)
+            .then().shimmer(duration: 1200.ms, color: Colors.white.withValues(alpha: 0.6)),
+          const SizedBox(height: 18),
+          Text(promoted ? 'Subes a Liga ${style.label}' : 'Bajas a Liga ${style.label}',
+            textAlign: TextAlign.center, style: AppTheme.display(32)),
+          const SizedBox(height: 8),
+          Text(
+            progress.lastResultPosition != null
+              ? 'Terminaste en el puesto #${progress.lastResultPosition} la semana pasada.'
+                '${promoted ? ' ¡A por la siguiente!' : ' Esta semana se recupera.'}'
+              : '',
+            textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.textSecondary)),
+          const SizedBox(height: 22),
+          GradientButton(label: promoted ? '¡Vamos!' : 'A recuperarla',
+            icon: Icons.bolt_rounded, onPressed: () => Navigator.pop(context)),
+        ])),
+    );
   }
 }
 

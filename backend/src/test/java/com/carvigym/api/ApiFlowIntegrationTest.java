@@ -36,7 +36,7 @@ class ApiFlowIntegrationTest {
         if (token != null) request.header("Authorization", "Bearer " + token);
         if (body != null) request.contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body));
         String response = mvc.perform(request).andExpect(status().is(expectedStatus))
-                .andReturn().getResponse().getContentAsString();
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         return response.isEmpty() ? null : json.readTree(response);
     }
 
@@ -106,6 +106,49 @@ class ApiFlowIntegrationTest {
                 assertThat(c.get("myProgress").asDouble()).isEqualTo(1.0);
             }
         }
+    }
+
+    private JsonNode finishWorkoutWithSet(String token, long exerciseId, double weight, int reps) throws Exception {
+        long workoutId = call(post("/api/workouts"), token, Map.of("isLive", false), 201).get("id").asLong();
+        call(post("/api/workouts/" + workoutId + "/sets"), token,
+                Map.of("exerciseId", exerciseId, "weight", weight, "reps", reps), 201);
+        return call(put("/api/workouts/" + workoutId + "/finish"), token, null, 200).get("xpAward");
+    }
+
+    @Test
+    void finishingWorkoutsEarnsXpAndRanksTheWeeklyLeague() throws Exception {
+        String leader = register("xpuno").get("accessToken").asText();
+        String rival = register("xpdos").get("accessToken").asText();
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), leader, null, 200)
+                .get(0).get("id").asLong();
+
+        JsonNode first = finishWorkoutWithSet(leader, benchId, 100, 5);
+        int itemsSum = 0;
+        for (JsonNode item : first.get("items")) itemsSum += item.get("amount").asInt();
+        assertThat(first.get("total").asInt()).isEqualTo(itemsSum).isGreaterThan(0);
+        assertThat(first.get("items").get(0).get("label").asText()).isEqualTo("Entreno completado");
+
+        JsonNode second = finishWorkoutWithSet(leader, benchId, 110, 5);
+        assertThat(second.get("items").findValuesAsText("label")).contains("Récord personal");
+        assertThat(second.get("levelAfter").asInt()).isGreaterThanOrEqualTo(second.get("levelBefore").asInt());
+
+        finishWorkoutWithSet(rival, benchId, 40, 5);
+
+        long earned = first.get("total").asLong() + second.get("total").asLong();
+        JsonNode me = call(get("/api/progress/me"), leader, null, 200);
+        assertThat(me.get("level").get("totalXp").asLong()).isEqualTo(earned);
+        assertThat(me.get("weekXp").asLong()).isEqualTo(earned);
+        assertThat(me.get("league").asText()).isEqualTo("BRONZE");
+        assertThat(me.get("leaguePosition").asInt()).isEqualTo(1);
+        assertThat(me.get("recentEvents").size()).isEqualTo(2);
+
+        JsonNode league = call(get("/api/progress/league"), rival, null, 200);
+        JsonNode standings = league.get("standings");
+        assertThat(standings.size()).isEqualTo(2);
+        assertThat(standings.get(0).get("username").asText()).isEqualTo("xpuno");
+        assertThat(standings.get(0).get("zone").asText()).isEqualTo("PROMOTE");
+        assertThat(standings.get(1).get("me").asBoolean()).isTrue();
+        assertThat(standings.get(1).get("zone").asText()).isEqualTo("SAFE");
     }
 
     @Test

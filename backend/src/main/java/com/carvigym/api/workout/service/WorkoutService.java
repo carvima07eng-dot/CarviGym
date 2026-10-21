@@ -10,6 +10,8 @@ import com.carvigym.api.gamification.service.BadgeService;
 import com.carvigym.api.gamification.service.ChallengeService;
 import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.live.service.LiveWorkoutService;
+import com.carvigym.api.progress.dto.XpAwardDTO;
+import com.carvigym.api.progress.service.ProgressService;
 import com.carvigym.api.ranking.service.RankingService;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.workout.dto.*;
@@ -41,6 +43,7 @@ public class WorkoutService {
     private final BadgeService badgeService;
     private final ChallengeService challengeService;
     private final RankingService rankingService;
+    private final ProgressService progressService;
 
     @Transactional
     public WorkoutDTO startWorkout(User user, WorkoutCreateRequest request) {
@@ -94,12 +97,16 @@ public class WorkoutService {
         }
 
         // After streak and ranks so rank/streak badges see this workout's results
-        badgeService.checkAndAwardBadges(user.getId());
+        int newBadges = badgeService.checkAndAwardBadges(user.getId()).size();
         challengeService.updateProgressForWorkout(user.getId(), workout);
+        // After the streak update so this workout already counts towards the multiplier
+        XpAwardDTO xpAward = progressService.awardWorkout(workout, newBadges);
 
         liveWorkoutService.broadcastWorkoutFinished(workout);
 
-        return toDTO(workout);
+        WorkoutDTO dto = toDTO(workout);
+        dto.setXpAward(xpAward);
+        return dto;
     }
 
     @Transactional

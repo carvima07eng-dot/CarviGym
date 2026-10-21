@@ -10,6 +10,7 @@ import '../../config/theme.dart';
 import '../../models/routine.dart';
 import '../../models/workout_set.dart';
 import '../../providers/gamification_provider.dart';
+import '../../providers/progress_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/routine_provider.dart';
 import '../../providers/stats_provider.dart';
@@ -198,7 +199,9 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
         ..invalidate(personalRecordsProvider)
         ..invalidate(weeklyVolumeProvider)
         ..invalidate(muscleDistributionProvider)
-        ..invalidate(workoutHistoryProvider);
+        ..invalidate(workoutHistoryProvider)
+        ..invalidate(progressProvider)
+        ..invalidate(leagueProvider);
       if (mounted) context.go('/workout/summary', extra: result);
     } catch (e) {
       if (mounted) {
