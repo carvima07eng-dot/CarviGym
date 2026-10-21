@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timeago/timeago.dart' as timeago;
 
 /// Renders the new screens at phone size with canned data; layout overflows fail the test.
 
@@ -23,14 +24,33 @@ class _FakeCoachRepository extends CoachRepository {
   _FakeCoachRepository(this.messages) : super(Dio());
 
   @override
-  Future<List<CoachMessage>> getMessages() async => messages;
+  Future<List<CoachMessage>> getMessages({int? conversationId}) async => messages;
 }
 
-class _OfflineClearCoachRepository extends _FakeCoachRepository {
-  _OfflineClearCoachRepository(super.messages);
+/// Two saved chats; deleting fails as if the server were offline.
+class _HistoryCoachRepository extends CoachRepository {
+  _HistoryCoachRepository() : super(Dio());
+
+  static const _chats = {
+    1: [CoachMessage(conversationId: 1, role: 'user', content: '¿Qué entreno hoy?'),
+        CoachMessage(conversationId: 1, role: 'assistant', content: 'Hoy toca **pierna**.')],
+    2: [CoachMessage(conversationId: 2, role: 'user', content: '¿Qué ceno después de entrenar?'),
+        CoachMessage(conversationId: 2, role: 'assistant', content: 'Proteína y algo de arroz.')],
+  };
 
   @override
-  Future<void> clear() async => throw DioException(requestOptions: RequestOptions(path: '/coach/messages'));
+  Future<List<CoachConversation>> getConversations() async => [
+    CoachConversation(id: 1, title: '¿Qué entreno hoy?', updatedAt: DateTime.now()),
+    CoachConversation(id: 2, title: '¿Qué ceno después de entrenar?',
+      updatedAt: DateTime.now().subtract(const Duration(days: 2))),
+  ];
+
+  @override
+  Future<List<CoachMessage>> getMessages({int? conversationId}) async => _chats[conversationId ?? 1]!;
+
+  @override
+  Future<void> deleteConversation(int id) async =>
+    throw DioException(requestOptions: RequestOptions(path: '/coach/conversations/$id'));
 }
 
 Wrapped _wrapped({int workouts = 9}) => Wrapped.fromJson({
@@ -85,7 +105,10 @@ Future<void> _finish(WidgetTester tester) async {
 }
 
 void main() {
-  setUpAll(_loadFonts);
+  setUpAll(() async {
+    await _loadFonts();
+    timeago.setLocaleMessages('es', timeago.EsMessages());
+  });
 
   testWidgets('Wrapped walks through every story without layout errors', (tester) async {
     await _pumpPhone(tester, const WrappedScreen(year: 2026, month: 10), [
@@ -146,22 +169,48 @@ void main() {
     await _finish(tester);
   });
 
-  testWidgets('Coach keeps the conversation and warns when it cannot be cleared', (tester) async {
+  testWidgets('Coach keeps every chat: new conversation, history and reopening an old one', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
-      coachRepositoryProvider.overrideWithValue(_OfflineClearCoachRepository(const [
-        CoachMessage(role: 'user', content: '¿Qué entreno hoy?'),
-      ])),
+      coachRepositoryProvider.overrideWithValue(_HistoryCoachRepository()),
     ]);
+    expect(find.textContaining('pierna', findRichText: true), findsOneWidget);
+
     await tester.tap(find.byTooltip('Nueva conversación'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Tu entrenador personal'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Conversaciones guardadas'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.text('Borrar'));
+    expect(find.text('Conversaciones'), findsOneWidget);
+    expect(find.text('hace 2 días'), findsOneWidget);
+
+    await tester.tap(find.text('¿Qué ceno después de entrenar?'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('No se pudo conectar con el servidor'), findsOneWidget);
-    expect(find.text('¿Qué entreno hoy?'), findsOneWidget);
+    expect(find.textContaining('arroz', findRichText: true), findsOneWidget);
+    await _finish(tester);
+  });
+
+  testWidgets('Coach warns when a saved chat cannot be deleted', (tester) async {
+    await _pumpPhone(tester, const CoachScreen(), [
+      coachStatusProvider.overrideWith((ref) async =>
+        const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
+      coachRepositoryProvider.overrideWithValue(_HistoryCoachRepository()),
+    ]);
+    await tester.tap(find.byTooltip('Conversaciones guardadas'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byTooltip('Borrar').first);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Borrar'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('No se pudo borrar la conversación. Inténtalo de nuevo.'), findsOneWidget);
+    expect(find.text('¿Qué ceno después de entrenar?'), findsOneWidget);
     await _finish(tester);
   });
 

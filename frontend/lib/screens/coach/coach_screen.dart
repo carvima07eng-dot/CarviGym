@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:timeago/timeago.dart' as timeago;
 import '../../config/theme.dart';
 import '../../models/coach.dart';
 import '../../providers/coach_provider.dart';
@@ -49,16 +50,18 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
     }
   });
 
-  Future<void> _confirmClear() async {
-    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Nueva conversación'),
-      content: const Text('Se borrará el historial con el coach.'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
-      ],
-    ));
-    if (ok == true) await ref.read(coachChatProvider.notifier).clear();
+  void _newConversation() {
+    AppTheme.tap();
+    _input.clear();
+    ref.read(coachChatProvider.notifier).newConversation();
+  }
+
+  Future<void> _showHistory() async {
+    final picked = await showModalBottomSheet<int>(
+      context: context, isScrollControlled: true, useRootNavigator: true,
+      builder: (_) => const _HistorySheet(),
+    );
+    if (picked != null) ref.read(coachChatProvider.notifier).load(picked);
   }
 
   @override
@@ -93,9 +96,13 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
             icon: const Icon(Icons.auto_awesome_rounded),
             onPressed: () => showCoachRoutineSheet(context)),
           if (configured) IconButton(
+            tooltip: 'Conversaciones guardadas',
+            icon: const Icon(Icons.history_rounded),
+            onPressed: _showHistory),
+          if (configured) IconButton(
             tooltip: 'Nueva conversación',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _confirmClear),
+            icon: const Icon(Icons.add_comment_outlined),
+            onPressed: _newConversation),
         ],
       ),
       body: status.when(
@@ -165,6 +172,72 @@ class _Welcome extends StatelessWidget {
       icon: const Icon(Icons.auto_awesome_rounded),
       label: const Text('Crear una rutina con IA'))),
   ]);
+}
+
+/// The saved chats; tapping one returns its id, and each can be deleted.
+class _HistorySheet extends ConsumerWidget {
+  const _HistorySheet();
+
+  Future<void> _delete(BuildContext context, WidgetRef ref, CoachConversation c) async {
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Borrar conversación'),
+      content: Text('Se borrará "${c.title}" y sus mensajes.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
+      ],
+    ));
+    if (ok != true) return;
+    if (await ref.read(coachChatProvider.notifier).deleteConversation(c.id)) {
+      ref.invalidate(coachConversationsProvider);
+    } else if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo borrar la conversación. Inténtalo de nuevo.')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final conversations = ref.watch(coachConversationsProvider);
+    final current = ref.watch(coachChatProvider).valueOrNull?.conversationId;
+    return SafeArea(child: ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.75),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          child: Text('Conversaciones', style: AppTheme.display(30))),
+        Flexible(child: conversations.when(
+          loading: () => const Padding(padding: EdgeInsets.all(32),
+            child: Center(child: CircularProgressIndicator())),
+          error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(coachConversationsProvider)),
+          data: (list) => list.isEmpty
+            ? const Padding(padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
+                child: Text('Aún no tienes conversaciones guardadas. Pregunta algo al coach y aparecerá aquí.',
+                  style: TextStyle(color: AppTheme.textSecondary, height: 1.4)))
+            : ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.only(bottom: 12),
+                itemCount: list.length,
+                itemBuilder: (_, i) {
+                  final c = list[i];
+                  return ListTile(
+                    selected: c.id == current,
+                    leading: const Icon(Icons.chat_bubble_outline_rounded),
+                    title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: c.updatedAt == null ? null
+                      : Text(timeago.format(c.updatedAt!, locale: 'es'),
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+                    trailing: IconButton(
+                      tooltip: 'Borrar',
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      onPressed: () => _delete(context, ref, c)),
+                    onTap: () => Navigator.pop(context, c.id),
+                  );
+                },
+              ),
+        )),
+      ]),
+    ));
+  }
 }
 
 class _NotConfigured extends ConsumerStatefulWidget {

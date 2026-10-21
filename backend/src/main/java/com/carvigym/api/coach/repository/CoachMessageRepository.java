@@ -12,7 +12,11 @@ import java.util.List;
 public interface CoachMessageRepository extends JpaRepository<CoachMessage, Long> {
 
     /** Newest first; callers reverse for chronological order. */
-    List<CoachMessage> findByUserIdOrderByCreatedAtDescIdDesc(Long userId, Pageable pageable);
+    List<CoachMessage> findByConversationIdOrderByCreatedAtDescIdDesc(Long conversationId, Pageable pageable);
+
+    @Modifying
+    @Query("DELETE FROM CoachMessage m WHERE m.conversation.id = :conversationId")
+    void deleteByConversationId(@Param("conversationId") Long conversationId);
 
     @Modifying
     @Query("DELETE FROM CoachMessage m WHERE m.user.id = :userId")

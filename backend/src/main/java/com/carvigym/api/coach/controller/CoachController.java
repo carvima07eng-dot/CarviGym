@@ -1,6 +1,7 @@
 package com.carvigym.api.coach.controller;
 
 import com.carvigym.api.coach.dto.CoachAskRequest;
+import com.carvigym.api.coach.dto.CoachConversationDTO;
 import com.carvigym.api.coach.dto.CoachKeyRequest;
 import com.carvigym.api.coach.dto.CoachMessageDTO;
 import com.carvigym.api.coach.dto.CoachRoutineRequest;
@@ -48,15 +49,28 @@ public class CoachController {
         return ResponseEntity.ok(coachService.status());
     }
 
+    @GetMapping("/conversations")
+    public ResponseEntity<List<CoachConversationDTO>> getConversations(@AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(coachService.conversations(user.getId()));
+    }
+
+    @DeleteMapping("/conversations/{id}")
+    public ResponseEntity<Void> deleteConversation(@AuthenticationPrincipal User user, @PathVariable Long id) {
+        coachService.deleteConversation(user.getId(), id);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Messages of one saved chat; without conversationId, of the most recent one. */
     @GetMapping("/messages")
-    public ResponseEntity<List<CoachMessageDTO>> getMessages(@AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(coachService.history(user.getId()));
+    public ResponseEntity<List<CoachMessageDTO>> getMessages(@AuthenticationPrincipal User user,
+                                                             @RequestParam(required = false) Long conversationId) {
+        return ResponseEntity.ok(coachService.history(user.getId(), conversationId));
     }
 
     @PostMapping("/messages")
     public ResponseEntity<CoachMessageDTO> ask(@AuthenticationPrincipal User user,
                                                @Valid @RequestBody CoachAskRequest request) {
-        return ResponseEntity.ok(coachService.ask(user, request.getContent()));
+        return ResponseEntity.ok(coachService.ask(user, request.getContent(), request.getConversationId()));
     }
 
     @DeleteMapping("/messages")

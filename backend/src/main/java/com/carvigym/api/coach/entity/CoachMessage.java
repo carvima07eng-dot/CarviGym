@@ -7,7 +7,10 @@ import lombok.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "coach_messages", indexes = @Index(columnList = "user_id, createdAt"))
+@Table(name = "coach_messages", indexes = {
+        @Index(columnList = "user_id, createdAt"),
+        @Index(columnList = "conversation_id, createdAt")
+})
 @Getter
 @Setter
 @NoArgsConstructor
@@ -22,6 +25,10 @@ public class CoachMessage {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "conversation_id", nullable = false)
+    private CoachConversation conversation;
 
     /** "user" or "assistant", as the chat API names them. */
     @Column(nullable = false, length = 10)

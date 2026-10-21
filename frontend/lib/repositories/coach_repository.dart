@@ -24,17 +24,27 @@ class CoachRepository {
     return CoachStatus.fromJson(response.data);
   }
 
-  Future<List<CoachMessage>> getMessages() async {
-    final response = await _dio.get('/coach/messages');
+  /// Saved chats, most recently used first.
+  Future<List<CoachConversation>> getConversations() async {
+    final response = await _dio.get('/coach/conversations');
+    return (response.data as List).map((e) => CoachConversation.fromJson(e)).toList();
+  }
+
+  /// Messages of one chat; without an id, of the most recent one.
+  Future<List<CoachMessage>> getMessages({int? conversationId}) async {
+    final response = await _dio.get('/coach/messages',
+      queryParameters: conversationId == null ? null : {'conversationId': conversationId});
     return (response.data as List).map((e) => CoachMessage.fromJson(e)).toList();
   }
 
-  Future<CoachMessage> ask(String content) async {
-    final response = await _dio.post('/coach/messages', data: {'content': content}, options: _slow);
+  /// Without a conversationId the server starts a new chat; the answer says which one.
+  Future<CoachMessage> ask(String content, {int? conversationId}) async {
+    final response = await _dio.post('/coach/messages',
+      data: {'content': content, if (conversationId != null) 'conversationId': conversationId}, options: _slow);
     return CoachMessage.fromJson(response.data);
   }
 
-  Future<void> clear() => _dio.delete('/coach/messages');
+  Future<void> deleteConversation(int id) => _dio.delete('/coach/conversations/$id');
 
   Future<Routine> generateRoutine(String goal) async {
     final response = await _dio.post('/coach/routine', data: {'goal': goal}, options: _slow);

@@ -121,7 +121,9 @@ class CoachIntegrationTest {
         assertThat(messages.get(0).get("content").asText()).contains("Coachee", "RECUPERACIÓN AHORA");
         assertThat(messages.get(messages.size() - 1).get("content").asText()).isEqualTo("¿Qué entreno hoy?");
 
-        call(post("/api/coach/messages"), token, Map.of("content", "¿Y mañana?"), 200);
+        long conversationId = reply.get("conversationId").asLong();
+        call(post("/api/coach/messages"), token,
+                Map.of("content", "¿Y mañana?", "conversationId", conversationId), 200);
         assertThat(requests.get(1).get("messages").size()).as("system + 2 earlier turns + new question").isEqualTo(4);
 
         JsonNode history = call(get("/api/coach/messages"), token, null, 200);
@@ -131,6 +133,43 @@ class CoachIntegrationTest {
 
         call(delete("/api/coach/messages"), token, null, 204);
         assertThat(call(get("/api/coach/messages"), token, null, 200).size()).isZero();
+        assertThat(call(get("/api/coach/conversations"), token, null, 200).size()).isZero();
+    }
+
+    @Test
+    void everyChatIsSavedApartAndOnlyItsOwnerSeesIt() throws Exception {
+        String token = register("charlas");
+        requests.clear();
+
+        JsonNode first = call(post("/api/coach/messages"), token, Map.of("content", "¿Qué entreno hoy?"), 200);
+        JsonNode second = call(post("/api/coach/messages"), token,
+                Map.of("content", "Dame   una dieta\npara ganar músculo sin pasar hambre todo el día, por favor y gracias"), 200);
+        long firstId = first.get("conversationId").asLong();
+        long secondId = second.get("conversationId").asLong();
+        assertThat(secondId).as("no conversationId starts a new chat").isNotEqualTo(firstId);
+        assertThat(requests.get(1).get("messages").size()).as("a new chat sends no earlier turns").isEqualTo(2);
+
+        call(post("/api/coach/messages"), token, Map.of("content", "¿Y mañana?", "conversationId", firstId), 200);
+
+        JsonNode list = call(get("/api/coach/conversations"), token, null, 200);
+        assertThat(list.size()).isEqualTo(2);
+        assertThat(list.get(0).get("id").asLong()).as("the chat just used comes first").isEqualTo(firstId);
+        assertThat(list.get(0).get("title").asText()).isEqualTo("¿Qué entreno hoy?");
+        String longTitle = list.get(1).get("title").asText();
+        assertThat(longTitle).startsWith("Dame una dieta para ganar músculo").endsWith("…").hasSizeLessThanOrEqualTo(60);
+
+        assertThat(call(get("/api/coach/messages?conversationId=" + firstId), token, null, 200).size()).isEqualTo(4);
+        assertThat(call(get("/api/coach/messages?conversationId=" + secondId), token, null, 200).size()).isEqualTo(2);
+
+        String other = register("cotilla");
+        call(get("/api/coach/messages?conversationId=" + firstId), other, null, 404);
+        call(post("/api/coach/messages"), other, Map.of("content", "Hola", "conversationId", firstId), 404);
+        call(delete("/api/coach/conversations/" + firstId), other, null, 404);
+
+        call(delete("/api/coach/conversations/" + secondId), token, null, 204);
+        JsonNode remaining = call(get("/api/coach/conversations"), token, null, 200);
+        assertThat(remaining.size()).isEqualTo(1);
+        assertThat(remaining.get(0).get("id").asLong()).isEqualTo(firstId);
     }
 
     @Test

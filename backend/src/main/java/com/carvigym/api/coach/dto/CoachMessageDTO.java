@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 public class CoachMessageDTO {
     private Long id;
+    private Long conversationId;
     private String role;
     private String content;
     private LocalDateTime createdAt;

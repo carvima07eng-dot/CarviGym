@@ -11,8 +11,23 @@ class CoachStatus {
   );
 }
 
+/// One saved chat with the coach.
+class CoachConversation {
+  final int id;
+  final String title;
+  final DateTime? updatedAt;
+  const CoachConversation({required this.id, required this.title, this.updatedAt});
+
+  factory CoachConversation.fromJson(Map<String, dynamic> json) => CoachConversation(
+    id: json['id'],
+    title: json['title'] ?? '',
+    updatedAt: json['updatedAt'] != null ? DateTime.tryParse(json['updatedAt']) : null,
+  );
+}
+
 class CoachMessage {
   final int? id;
+  final int? conversationId;
   /// "user" or "assistant".
   final String role;
   final String content;
@@ -20,12 +35,14 @@ class CoachMessage {
   /// Set on a question whose answer failed, so it can be retried.
   final bool failed;
 
-  const CoachMessage({this.id, required this.role, required this.content, this.createdAt, this.failed = false});
+  const CoachMessage({this.id, this.conversationId, required this.role, required this.content, this.createdAt,
+    this.failed = false});
 
   bool get fromUser => role == 'user';
 
   factory CoachMessage.fromJson(Map<String, dynamic> json) => CoachMessage(
     id: json['id'],
+    conversationId: json['conversationId'],
     role: json['role'] ?? 'assistant',
     content: json['content'] ?? '',
     createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt']) : null,

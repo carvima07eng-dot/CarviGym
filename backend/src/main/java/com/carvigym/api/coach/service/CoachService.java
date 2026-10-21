@@ -3,10 +3,14 @@ package com.carvigym.api.coach.service;
 import com.carvigym.api.coach.CoachUnavailableException;
 import com.carvigym.api.coach.client.AiChatClient;
 import com.carvigym.api.coach.client.AiChatClient.ChatMessage;
+import com.carvigym.api.coach.dto.CoachConversationDTO;
 import com.carvigym.api.coach.dto.CoachMessageDTO;
 import com.carvigym.api.coach.dto.CoachStatusDTO;
+import com.carvigym.api.coach.entity.CoachConversation;
 import com.carvigym.api.coach.entity.CoachMessage;
+import com.carvigym.api.coach.repository.CoachConversationRepository;
 import com.carvigym.api.coach.repository.CoachMessageRepository;
+import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.routine.dto.RoutineCreateRequest;
@@ -35,6 +39,7 @@ public class CoachService {
     static final int HISTORY_SENT = 20;
     static final int HISTORY_SHOWN = 100;
     static final int MAX_REPLY_CHARS = 8000;
+    static final int MAX_TITLE_CHARS = 60;
 
     static final String INSTRUCTIONS = """
             Eres el Coach de CarviGym, un entrenador personal experto en fuerza, hipertrofia y hábitos saludables.
@@ -64,6 +69,7 @@ public class CoachService {
     private final AiChatClient client;
     private final CoachContextBuilder contextBuilder;
     private final CoachMessageRepository messageRepository;
+    private final CoachConversationRepository conversationRepository;
     private final ExerciseRepository exerciseRepository;
     private final RoutineService routineService;
     private final ObjectMapper json;
@@ -77,20 +83,37 @@ public class CoachService {
     }
 
     @Transactional(readOnly = true)
-    public List<CoachMessageDTO> history(Long userId) {
-        List<CoachMessage> newest = messageRepository.findByUserIdOrderByCreatedAtDescIdDesc(
-                userId, PageRequest.of(0, HISTORY_SHOWN));
+    public List<CoachConversationDTO> conversations(Long userId) {
+        return conversationRepository.findByUserIdOrderByUpdatedAtDescIdDesc(userId).stream()
+                .map(c -> new CoachConversationDTO(c.getId(), c.getTitle(), c.getCreatedAt(), c.getUpdatedAt()))
+                .toList();
+    }
+
+    /** The messages of one saved chat, or of the most recent one when no id is given. */
+    @Transactional(readOnly = true)
+    public List<CoachMessageDTO> history(Long userId, Long conversationId) {
+        Optional<CoachConversation> conversation = conversationId != null
+                ? Optional.of(owned(userId, conversationId))
+                : conversationRepository.findFirstByUserIdOrderByUpdatedAtDescIdDesc(userId);
+        if (conversation.isEmpty()) return List.of();
+        List<CoachMessage> newest = messageRepository.findByConversationIdOrderByCreatedAtDescIdDesc(
+                conversation.get().getId(), PageRequest.of(0, HISTORY_SHOWN));
         List<CoachMessageDTO> out = newest.stream().map(CoachService::toDTO).collect(Collectors.toList());
         Collections.reverse(out);
         return out;
     }
 
-    /** Answers the question; both turns are stored only once the AI has replied. */
-    public CoachMessageDTO ask(User user, String question) {
+    /**
+     * Answers the question within the given chat, or starts a new one titled after it. Both turns, and
+     * a new chat, are stored only once the AI has replied.
+     */
+    public CoachMessageDTO ask(User user, String question, Long conversationId) {
         if (!client.isConfigured()) throw new CoachUnavailableException(AiChatClient.NOT_CONFIGURED);
 
-        List<CoachMessage> recent = new ArrayList<>(messageRepository.findByUserIdOrderByCreatedAtDescIdDesc(
-                user.getId(), PageRequest.of(0, HISTORY_SENT)));
+        CoachConversation conversation = conversationId != null ? owned(user.getId(), conversationId) : null;
+        List<CoachMessage> recent = conversation == null ? new ArrayList<>()
+                : new ArrayList<>(messageRepository.findByConversationIdOrderByCreatedAtDescIdDesc(
+                        conversation.getId(), PageRequest.of(0, HISTORY_SENT)));
         Collections.reverse(recent);
         // The conversation sent to the model has to start with the user
         while (!recent.isEmpty() && !"user".equals(recent.get(0).getRole())) recent.remove(0);
@@ -104,16 +127,41 @@ public class CoachService {
         if (reply.length() > MAX_REPLY_CHARS) reply = reply.substring(0, MAX_REPLY_CHARS);
 
         LocalDateTime now = LocalDateTime.now();
-        messageRepository.save(CoachMessage.builder().user(user).role("user")
+        if (conversation == null) {
+            conversation = CoachConversation.builder().user(user).title(title(question)).createdAt(now).build();
+        }
+        conversation.setUpdatedAt(now);
+        conversation = conversationRepository.save(conversation);
+        messageRepository.save(CoachMessage.builder().user(user).conversation(conversation).role("user")
                 .content(question.trim()).createdAt(now).build());
-        CoachMessage answer = messageRepository.save(CoachMessage.builder().user(user).role("assistant")
-                .content(reply).createdAt(now.plusNanos(1000)).build());
+        CoachMessage answer = messageRepository.save(CoachMessage.builder().user(user).conversation(conversation)
+                .role("assistant").content(reply).createdAt(now.plusNanos(1000)).build());
         return toDTO(answer);
     }
 
     @Transactional
+    public void deleteConversation(Long userId, Long conversationId) {
+        CoachConversation conversation = owned(userId, conversationId);
+        messageRepository.deleteByConversationId(conversation.getId());
+        conversationRepository.delete(conversation);
+    }
+
+    /** Deletes every saved chat of the user. */
+    @Transactional
     public void clear(Long userId) {
         messageRepository.deleteByUserId(userId);
+        conversationRepository.deleteByUserId(userId);
+    }
+
+    private CoachConversation owned(Long userId, Long conversationId) {
+        return conversationRepository.findByIdAndUserId(conversationId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Conversación no encontrada"));
+    }
+
+    /** The first question on one line, cut to fit the chat list. */
+    static String title(String question) {
+        String line = question.trim().replaceAll("\\s+", " ");
+        return line.length() <= MAX_TITLE_CHARS ? line : line.substring(0, MAX_TITLE_CHARS - 1).trim() + "…";
     }
 
     /** Asks the AI for a routine built only from catalogue exercises and saves it to the user's routines. */
@@ -190,6 +238,6 @@ public class CoachService {
     }
 
     private static CoachMessageDTO toDTO(CoachMessage m) {
-        return new CoachMessageDTO(m.getId(), m.getRole(), m.getContent(), m.getCreatedAt());
+        return new CoachMessageDTO(m.getId(), m.getConversation().getId(), m.getRole(), m.getContent(), m.getCreatedAt());
     }
 }
