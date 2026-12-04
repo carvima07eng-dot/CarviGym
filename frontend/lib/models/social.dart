@@ -22,19 +22,25 @@ class Post {
     required this.createdAt,
   });
 
+  String get authorName => (authorDisplayName != null && authorDisplayName!.trim().isNotEmpty)
+      ? authorDisplayName! : authorUsername;
+
   factory Post.fromJson(Map<String, dynamic> json) => Post(
-    id: json['id'], authorId: json['authorId'],
-    authorUsername: json['authorUsername'] ?? '',
-    authorDisplayName: json['authorDisplayName'],
-    authorProfileImageUrl: json['authorProfileImageUrl'],
-    postType: json['postType'] ?? 'GENERAL', content: json['content'],
-    imageUrl: json['imageUrl'], referenceId: json['referenceId'],
-    visibility: json['visibility'] ?? 'PUBLIC',
-    likesCount: json['likesCount'] ?? 0,
-    commentsCount: json['commentsCount'] ?? 0,
-    likedByMe: json['likedByMe'] ?? false,
-    createdAt: json['createdAt'] ?? '',
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        authorId: (json['authorId'] as num?)?.toInt() ?? 0,
+        authorUsername: json['authorUsername']?.toString() ?? '',
+        authorDisplayName: json['authorDisplayName']?.toString(),
+        authorProfileImageUrl: json['authorProfileImageUrl']?.toString(),
+        postType: json['postType']?.toString() ?? 'GENERAL',
+        content: json['content']?.toString(),
+        imageUrl: json['imageUrl']?.toString(),
+        referenceId: (json['referenceId'] as num?)?.toInt(),
+        visibility: json['visibility']?.toString() ?? 'PUBLIC',
+        likesCount: (json['likesCount'] as num?)?.toInt() ?? 0,
+        commentsCount: (json['commentsCount'] as num?)?.toInt() ?? 0,
+        likedByMe: json['likedByMe'] as bool? ?? false,
+        createdAt: json['createdAt']?.toString() ?? '',
+      );
 }
 
 class Comment {
@@ -46,15 +52,26 @@ class Comment {
   final String content;
   final String createdAt;
 
-  Comment({required this.id, required this.authorId, required this.authorUsername,
-    this.authorDisplayName, this.authorProfileImageUrl,
-    required this.content, required this.createdAt});
+  Comment({
+    required this.id,
+    required this.authorId,
+    required this.authorUsername,
+    this.authorDisplayName,
+    this.authorProfileImageUrl,
+    required this.content,
+    required this.createdAt,
+  });
+
+  String get authorName => (authorDisplayName != null && authorDisplayName!.trim().isNotEmpty)
+      ? authorDisplayName! : authorUsername;
 
   factory Comment.fromJson(Map<String, dynamic> json) => Comment(
-    id: json['id'], authorId: json['authorId'],
-    authorUsername: json['authorUsername'] ?? '',
-    authorDisplayName: json['authorDisplayName'],
-    authorProfileImageUrl: json['authorProfileImageUrl'],
-    content: json['content'], createdAt: json['createdAt'] ?? '',
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        authorId: (json['authorId'] as num?)?.toInt() ?? 0,
+        authorUsername: json['authorUsername']?.toString() ?? '',
+        authorDisplayName: json['authorDisplayName']?.toString(),
+        authorProfileImageUrl: json['authorProfileImageUrl']?.toString(),
+        content: json['content']?.toString() ?? '',
+        createdAt: json['createdAt']?.toString() ?? '',
+      );
 }

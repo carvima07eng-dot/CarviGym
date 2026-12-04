@@ -22,9 +22,10 @@ public class CommentController {
     @GetMapping("/posts/{id}/comments")
     public ResponseEntity<PagedResponse<CommentDTO>> getComments(
             @PathVariable Long id,
+            @AuthenticationPrincipal User user,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return ResponseEntity.ok(commentService.getComments(id, page, size));
+        return ResponseEntity.ok(commentService.getComments(id, user.getId(), page, size));
     }
 
     @PostMapping("/posts/{id}/comments")

@@ -5,6 +5,12 @@ spring:
     username: sa
     password:
     driver-class-name: org.h2.Driver
+  flyway:
+    # Allow upgrading existing desktop databases even if an earlier local build had extra migrations
+    out-of-order: true
+    ignore-migration-patterns:
+      - "*:missing"
+      - "*:future"
 
 upload:
   dir: ${user.home}/.carvigym/uploads
@@ -12,3 +18,5 @@ upload:
 carvigym:
   discovery:
     enabled: true
+  coach:
+    allow-local-key-write: true

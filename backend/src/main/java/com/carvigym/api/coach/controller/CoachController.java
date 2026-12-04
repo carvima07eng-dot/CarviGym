@@ -6,6 +6,8 @@ import com.carvigym.api.coach.dto.CoachKeyRequest;
 import com.carvigym.api.coach.dto.CoachMessageDTO;
 import com.carvigym.api.coach.dto.CoachRoutineRequest;
 import com.carvigym.api.coach.dto.CoachStatusDTO;
+import com.carvigym.api.coach.dto.SpotterChatRequest;
+import com.carvigym.api.coach.dto.SpotterChatResponse;
 import com.carvigym.api.coach.service.CoachService;
 import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.routine.dto.RoutineDTO;
@@ -13,6 +15,7 @@ import com.carvigym.api.user.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -27,7 +30,14 @@ import java.util.List;
 @RequiredArgsConstructor
 public class CoachController {
 
+    private static final List<String> PROXY_HEADERS = List.of(
+            "X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"
+    );
+
     private final CoachService coachService;
+
+    @Value("${carvigym.coach.allow-local-key-write:false}")
+    private boolean allowLocalKeyWrite;
 
     @GetMapping("/status")
     public ResponseEntity<CoachStatusDTO> getStatus() {
@@ -35,18 +45,31 @@ public class CoachController {
     }
 
     /**
-     * Stores the AI key on the server's own disk. Only the PC running the server may do it, so a
-     * phone on the same network cannot replace the key.
+     * Stores the AI key on the server's own disk ONLY when explicitly enabled in local desktop mode
+     * and invoked directly from loopback without any reverse-proxy headers.
      */
     @PutMapping("/key")
     public ResponseEntity<CoachStatusDTO> saveKey(@Valid @RequestBody CoachKeyRequest request,
-                                                  HttpServletRequest http) throws UnknownHostException {
-        if (!InetAddress.getByName(http.getRemoteAddr()).isLoopbackAddress()) {
-            throw new ForbiddenException("La clave solo se puede guardar desde el PC del servidor. "
-                    + "Si el servidor va en Docker, ponla en GROQ_API_KEY del archivo .env y reinícialo.");
+                                                  HttpServletRequest http) {
+        if (!allowLocalKeyWrite || !isDirectLocalRequest(http)) {
+            throw new ForbiddenException(
+                    "La clave de IA solo se puede actualizar en modo local directamente desde el equipo servidor.");
         }
         coachService.saveKey(request.getKey());
         return ResponseEntity.ok(coachService.status());
+    }
+
+    private static boolean isDirectLocalRequest(HttpServletRequest http) {
+        for (String header : PROXY_HEADERS) {
+            if (http.getHeader(header) != null) {
+                return false;
+            }
+        }
+        try {
+            return InetAddress.getByName(http.getRemoteAddr()).isLoopbackAddress();
+        } catch (UnknownHostException e) {
+            return false;
+        }
     }
 
     @GetMapping("/conversations")
@@ -60,7 +83,6 @@ public class CoachController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Messages of one saved chat; without conversationId, of the most recent one. */
     @GetMapping("/messages")
     public ResponseEntity<List<CoachMessageDTO>> getMessages(@AuthenticationPrincipal User user,
                                                              @RequestParam(required = false) Long conversationId) {
@@ -83,5 +105,11 @@ public class CoachController {
     public ResponseEntity<RoutineDTO> generateRoutine(@AuthenticationPrincipal User user,
                                                       @Valid @RequestBody CoachRoutineRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(coachService.generateRoutine(user, request.getGoal()));
+    }
+
+    @PostMapping("/spotter-chat")
+    public ResponseEntity<SpotterChatResponse> spotterChat(@AuthenticationPrincipal User user,
+                                                           @Valid @RequestBody SpotterChatRequest request) {
+        return ResponseEntity.ok(coachService.spotterChat(user, request));
     }
 }

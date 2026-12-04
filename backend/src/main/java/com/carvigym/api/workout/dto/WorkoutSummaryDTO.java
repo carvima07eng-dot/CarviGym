@@ -19,4 +19,5 @@ public class WorkoutSummaryDTO {
     private Double totalVolume;
     private int totalSets;
     private int exerciseCount;
+    private Long routineId;
 }

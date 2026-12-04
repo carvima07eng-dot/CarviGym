@@ -20,6 +20,76 @@ jobs:
           cache: maven
       - run: ./mvnw -B test
 
+  backend-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: carvigym
+          POSTGRES_USER: carvigym
+          POSTGRES_PASSWORD: carvigym_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U carvigym -d carvigym"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Package backend
+        run: ./mvnw -B package -DskipTests
+      - name: Verify PostgreSQL 16 Flyway migrations, Hibernate validate & live API smoke test
+        env:
+          SPRING_PROFILES_ACTIVE: default
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/carvigym
+          SPRING_DATASOURCE_USERNAME: carvigym
+          SPRING_DATASOURCE_PASSWORD: carvigym_ci_password
+          SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+          JWT_SECRET: ci-postgres-validation-secret-key-at-least-32-chars
+        run: |
+          set -euo pipefail
+          JAR=$(ls -t target/carvigym-api-*.jar | grep -v '\.original$' | head -n 1)
+          java -XX:TieredStopAtLevel=1 -Xmx512m -jar "$JAR" --spring.profiles.active=default > /tmp/carvigym-pg.log 2>&1 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true' EXIT
+          READY=0
+          for i in $(seq 1 60); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "Backend exited unexpectedly during PostgreSQL startup:"
+              cat /tmp/carvigym-pg.log
+              exit 1
+            fi
+            if curl -fsS http://localhost:8080/api/health >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for backend on PostgreSQL:"
+            cat /tmp/carvigym-pg.log
+            exit 1
+          fi
+          echo "PostgreSQL 16 Flyway migrations + Hibernate validate succeeded!"
+          # Smoke-test seeded catalog & transactional auth/workout queries against PostgreSQL 16
+          curl -fsS http://localhost:8080/api/exercises | grep -q '"id"'
+          TOKEN=$(curl -fsS -X POST http://localhost:8080/api/auth/register \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"pg_ci_user","email":"pg_ci@carvigym.test","password":"Password123!","displayName":"PG CI"}' \
+            | python3 -c "import sys, json; print(json.load(sys.stdin)['accessToken'])")
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/workouts >/dev/null
+          echo "PostgreSQL 16 live API smoke test passed!"
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -32,4 +102,19 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - run: flutter analyze
       - run: flutter test
+
+  frontend-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build web --release

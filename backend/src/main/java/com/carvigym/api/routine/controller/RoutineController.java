@@ -33,8 +33,9 @@ public class RoutineController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<RoutineDTO> getRoutine(@PathVariable Long id) {
-        return ResponseEntity.ok(routineService.getRoutine(id));
+    public ResponseEntity<RoutineDTO> getRoutine(@PathVariable Long id,
+                                                 @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(routineService.getRoutine(id, user));
     }
 
     @PutMapping("/{id}")

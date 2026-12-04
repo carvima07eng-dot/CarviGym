@@ -8,6 +8,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.SocketException;
@@ -31,6 +32,7 @@ public class LanDiscoveryResponder {
     private int serverPort;
 
     private volatile DatagramSocket socket;
+    private volatile boolean stopping = false;
 
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
@@ -45,25 +47,32 @@ public class LanDiscoveryResponder {
             log.info("Descubrimiento LAN escuchando en UDP {}", discoveryPort);
             byte[] buffer = new byte[64];
             byte[] reply = ("CARVIGYM:" + serverPort).getBytes(StandardCharsets.UTF_8);
-            while (!s.isClosed()) {
+            while (!stopping && !s.isClosed()) {
                 DatagramPacket probe = new DatagramPacket(buffer, buffer.length);
                 s.receive(probe);
                 String text = new String(probe.getData(), 0, probe.getLength(), StandardCharsets.UTF_8).trim();
                 if (PROBE.equals(text)) {
-                    s.send(new DatagramPacket(reply, reply.length, probe.getAddress(), probe.getPort()));
+                    try {
+                        s.send(new DatagramPacket(reply, reply.length, probe.getAddress(), probe.getPort()));
+                    } catch (IOException sendEx) {
+                        log.debug("No se pudo responder a sonda LAN {}: {}", probe.getAddress(), sendEx.getMessage());
+                    }
                 }
             }
         } catch (SocketException e) {
-            if (socket != null && !socket.isClosed()) {
-                log.warn("Descubrimiento LAN no disponible: {}", e.getMessage());
+            if (!stopping) {
+                log.warn("Descubrimiento LAN no disponible en UDP {}: {}", discoveryPort, e.getMessage());
             }
         } catch (Exception e) {
-            log.warn("Descubrimiento LAN detenido: {}", e.getMessage());
+            if (!stopping) {
+                log.warn("Descubrimiento LAN detenido: {}", e.getMessage());
+            }
         }
     }
 
     @PreDestroy
     public void stop() {
+        stopping = true;
         DatagramSocket s = socket;
         if (s != null) s.close();
     }

@@ -34,4 +34,8 @@ public class ChallengeParticipant {
 
     @Column(nullable = false)
     private LocalDateTime joinedAt;
+
+    @Builder.Default
+    @Column(name = "reward_claimed", nullable = false)
+    private Boolean rewardClaimed = false;
 }

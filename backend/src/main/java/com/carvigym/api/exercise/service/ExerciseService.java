@@ -1,6 +1,7 @@
 package com.carvigym.api.exercise.service;
 
 import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.exercise.dto.ExerciseCreateRequest;
 import com.carvigym.api.exercise.dto.ExerciseDTO;
@@ -22,29 +23,41 @@ public class ExerciseService {
 
     private final ExerciseRepository exerciseRepository;
 
+    @Transactional(readOnly = true)
     public List<ExerciseDTO> getAllExercises(String search, MuscleGroup muscleGroup, Long userId) {
+        String normalizedSearch = search != null && !search.isBlank() ? search.trim() : null;
         Page<Exercise> exercises = exerciseRepository.findExercises(
-                search, muscleGroup, userId, PageRequest.of(0, 200));
+                normalizedSearch, muscleGroup, userId, PageRequest.of(0, 500));
         return exercises.map(this::toDTO).getContent();
     }
 
-    public ExerciseDTO getExercise(Long id) {
+    @Transactional(readOnly = true)
+    public ExerciseDTO getExercise(Long id, Long userId) {
         Exercise exercise = exerciseRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
+        if (!Boolean.TRUE.equals(exercise.getIsDefault())) {
+            boolean isOwner = userId != null
+                    && exercise.getCreatedBy() != null
+                    && exercise.getCreatedBy().getId().equals(userId);
+            if (!isOwner) {
+                throw new ForbiddenException("No tienes acceso a este ejercicio");
+            }
+        }
         return toDTO(exercise);
     }
 
     @Transactional
     public ExerciseDTO createExercise(ExerciseCreateRequest request, User user) {
-        if (exerciseRepository.existsByNameIgnoreCase(request.getName())) {
+        String name = request.getName().trim();
+        if (exerciseRepository.existsByNameIgnoreCase(name)) {
             throw new BadRequestException("Ya existe un ejercicio con ese nombre");
         }
 
         Exercise exercise = Exercise.builder()
-                .name(request.getName())
+                .name(name)
                 .muscleGroup(request.getMuscleGroup())
                 .category(request.getCategory())
-                .description(request.getDescription())
+                .description(request.getDescription() != null ? request.getDescription().trim() : null)
                 .isDefault(false)
                 .createdBy(user)
                 .build();

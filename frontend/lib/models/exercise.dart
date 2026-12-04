@@ -13,9 +13,12 @@ class Exercise {
   });
 
   factory Exercise.fromJson(Map<String, dynamic> json) => Exercise(
-    id: json['id'], name: json['name'],
-    muscleGroup: json['muscleGroup'], category: json['category'],
-    description: json['description'], imageUrl: json['imageUrl'],
-    isDefault: json['isDefault'] ?? true,
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        name: json['name']?.toString() ?? '',
+        muscleGroup: json['muscleGroup']?.toString() ?? '',
+        category: json['category']?.toString() ?? '',
+        description: json['description']?.toString(),
+        imageUrl: json['imageUrl']?.toString(),
+        isDefault: json['isDefault'] as bool? ?? true,
+      );
 }

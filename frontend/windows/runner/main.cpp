@@ -25,8 +25,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(100, 40);
-  Win32Window::Size size(460, 900);
+  // Origin (0, 0) centers the desktop window on the active monitor and clamps
+  // cleanly to its work area so smaller laptops (e.g. 1366x768) never overflow.
+  Win32Window::Point origin(0, 0);
+  Win32Window::Size size(1280, 820);
   if (!window.Create(L"CarviGym", origin, size)) {
     return EXIT_FAILURE;
   }

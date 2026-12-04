@@ -12,14 +12,7 @@ class AvatarWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (imageUrl != null && imageUrl!.isNotEmpty) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundImage: CachedNetworkImageProvider(ApiConfig.resolveImageUrl(imageUrl!)),
-        backgroundColor: AppTheme.surface,
-      );
-    }
-    return CircleAvatar(
+    final fallback = CircleAvatar(
       radius: radius,
       backgroundColor: AppTheme.primary,
       child: Text(
@@ -27,5 +20,18 @@ class AvatarWidget extends StatelessWidget {
         style: TextStyle(fontSize: radius * 0.8, color: Colors.white, fontWeight: FontWeight.bold),
       ),
     );
+    if (imageUrl != null && imageUrl!.isNotEmpty) {
+      return ClipOval(
+        child: CachedNetworkImage(
+          imageUrl: ApiConfig.resolveImageUrl(imageUrl!),
+          width: radius * 2,
+          height: radius * 2,
+          fit: BoxFit.cover,
+          placeholder: (_, __) => fallback,
+          errorWidget: (_, __, ___) => fallback,
+        ),
+      );
+    }
+    return fallback;
   }
 }

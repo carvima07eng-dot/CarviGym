@@ -8,6 +8,7 @@ import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Entity
@@ -76,4 +77,12 @@ public class User {
     private Boolean isOnline = false;
 
     private LocalDateTime lastSeen;
+
+    private LocalDate deloadShieldUntil;
+
+    private LocalDate deloadShieldLastUsed;
+
+    @Builder.Default
+    @Column(name = "is_demo", nullable = false)
+    private Boolean isDemo = false;
 }

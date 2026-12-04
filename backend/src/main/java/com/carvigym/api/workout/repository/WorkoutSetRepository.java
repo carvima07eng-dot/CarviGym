@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
@@ -14,31 +15,50 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
     List<WorkoutSet> findByWorkoutIdOrderBySetNumber(Long workoutId);
 
     @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup")
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.exercise.muscleGroup = :muscleGroup")
     Double findBest1RMByUserAndMuscleGroup(@Param("userId") Long userId,
                                             @Param("muscleGroup") MuscleGroup muscleGroup);
 
     @Query("SELECT COALESCE(SUM(ws.weight * ws.reps), 0) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.exercise.muscleGroup = :muscleGroup " +
             "AND ws.completedAt >= :start AND ws.completedAt < :end")
     Double findMonthlyVolumeByUserAndMuscleGroup(@Param("userId") Long userId,
                                                    @Param("muscleGroup") MuscleGroup muscleGroup,
                                                    @Param("start") LocalDateTime start,
                                                    @Param("end") LocalDateTime end);
 
+    @Query("SELECT ws.exercise.muscleGroup, COALESCE(SUM(ws.weight * ws.reps), 0) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.completedAt >= :start AND ws.completedAt < :end " +
+            "GROUP BY ws.exercise.muscleGroup")
+    List<Object[]> findVolumeByMuscleGroupBetween(@Param("userId") Long userId,
+                                                  @Param("start") LocalDateTime start,
+                                                  @Param("end") LocalDateTime end);
+
+    @Query("SELECT ws.completedAt, (ws.weight * ws.reps) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.completedAt >= :start AND ws.completedAt < :end")
+    List<Object[]> findCompletedSetVolumesBetween(@Param("userId") Long userId,
+                                                  @Param("start") LocalDateTime start,
+                                                  @Param("end") LocalDateTime end);
+
     @Query("SELECT COUNT(DISTINCT CAST(ws.completedAt AS date)) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId AND ws.exercise.muscleGroup = :muscleGroup " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.exercise.muscleGroup = :muscleGroup " +
             "AND ws.completedAt >= :start AND ws.completedAt < :end")
     int countDistinctDaysByUserAndMuscleGroup(@Param("userId") Long userId,
                                                @Param("muscleGroup") MuscleGroup muscleGroup,
                                                @Param("start") LocalDateTime start,
                                                @Param("end") LocalDateTime end);
 
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.exercise.muscleGroup = :muscleGroup")
+    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL AND ws.exercise.muscleGroup = :muscleGroup")
     Double findGlobalBest1RMByMuscleGroup(@Param("muscleGroup") MuscleGroup muscleGroup);
 
     @Query("SELECT MAX(sub.vol) FROM (SELECT SUM(ws.weight * ws.reps) as vol FROM WorkoutSet ws " +
-            "WHERE ws.exercise.muscleGroup = :muscleGroup " +
+            "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL AND ws.exercise.muscleGroup = :muscleGroup " +
             "AND ws.completedAt >= :start AND ws.completedAt < :end " +
             "GROUP BY ws.workout.user.id) sub")
     Double findGlobalMaxMonthlyVolumeByMuscleGroup(@Param("muscleGroup") MuscleGroup muscleGroup,
@@ -46,45 +66,74 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                      @Param("end") LocalDateTime end);
 
     @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId")
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL AND ws.exercise.id = :exerciseId")
     Double findBest1RMByUserAndExercise(@Param("userId") Long userId, @Param("exerciseId") Long exerciseId);
 
     @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.exercise.id = :exerciseId AND ws.workout.id <> :workoutId")
     Double findBest1RMByUserAndExerciseExcludingWorkout(@Param("userId") Long userId,
                                                        @Param("exerciseId") Long exerciseId,
                                                        @Param("workoutId") Long workoutId);
 
+    @Query("SELECT ws.exercise.id, MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.exercise.id IN :exerciseIds AND ws.workout.id <> :workoutId " +
+            "GROUP BY ws.exercise.id")
+    List<Object[]> findBest1RMByUserAndExercisesExcludingWorkout(@Param("userId") Long userId,
+                                                                 @Param("exerciseIds") Collection<Long> exerciseIds,
+                                                                 @Param("workoutId") Long workoutId);
+
     @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.exercise.id = :exerciseId AND ws.completedAt < :before")
     Double findBest1RMByUserAndExerciseBefore(@Param("userId") Long userId,
                                               @Param("exerciseId") Long exerciseId,
                                               @Param("before") LocalDateTime before);
 
+    @Query("SELECT ws.exercise.id, MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.exercise.id IN :exerciseIds AND ws.completedAt < :before " +
+            "GROUP BY ws.exercise.id")
+    List<Object[]> findBest1RMByUserAndExercisesBefore(@Param("userId") Long userId,
+                                                       @Param("exerciseIds") Collection<Long> exerciseIds,
+                                                       @Param("before") LocalDateTime before);
+
     @Query("SELECT ws FROM WorkoutSet ws JOIN FETCH ws.exercise " +
-            "WHERE ws.workout.user.id = :userId AND ws.completedAt >= :since")
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL AND ws.completedAt >= :since")
     List<WorkoutSet> findByUserSince(@Param("userId") Long userId, @Param("since") LocalDateTime since);
 
     @Query("SELECT ws.exercise.muscleGroup, MAX(ws.completedAt) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId GROUP BY ws.exercise.muscleGroup")
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL GROUP BY ws.exercise.muscleGroup")
     List<Object[]> findLastTrainedByMuscle(@Param("userId") Long userId);
 
-    @Query("SELECT ws.exercise.id, COUNT(ws) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+    @Query("SELECT ws.exercise.id, COUNT(ws) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "GROUP BY ws.exercise.id")
     List<Object[]> countSetsByExercise(@Param("userId") Long userId);
 
-    @Query("SELECT MAX(ws.weight) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId")
+    @Query("SELECT MAX(ws.weight) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL")
     Double findMaxWeightByUser(@Param("userId") Long userId);
 
-    @Query("SELECT ws.exercise.id, ws.exercise.name, ws.exercise.muscleGroup, " +
-            "MAX(ws.estimated1RM), MAX(ws.weight), MAX(ws.reps) FROM WorkoutSet ws " +
-            "WHERE ws.workout.user.id = :userId " +
-            "GROUP BY ws.exercise.id, ws.exercise.name, ws.exercise.muscleGroup " +
-            "ORDER BY MAX(ws.estimated1RM) DESC")
-    List<Object[]> findPersonalRecordsByUser(@Param("userId") Long userId);
+    @Query("SELECT ws FROM WorkoutSet ws JOIN FETCH ws.exercise " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
+            "ORDER BY ws.estimated1RM DESC NULLS LAST, ws.verified DESC, ws.weight DESC, ws.reps DESC")
+    List<WorkoutSet> findFinishedSetsOrderedByBest1RM(@Param("userId") Long userId);
 
-    @Query("SELECT ws FROM WorkoutSet ws WHERE ws.workout.user.id = :userId AND ws.exercise.id = :exerciseId " +
+    @Query("SELECT ws FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "AND ws.workout.finishedAt IS NOT NULL AND ws.exercise.id = :exerciseId " +
             "ORDER BY ws.completedAt ASC")
     List<WorkoutSet> findByUserAndExerciseOrderByDate(@Param("userId") Long userId,
                                                        @Param("exerciseId") Long exerciseId);
+
+    @Query("SELECT ws.workout.user.id, AVG(ws.formScore), COUNT(ws) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id IN :userIds AND ws.workout.finishedAt IS NOT NULL " +
+            "AND ws.formScore IS NOT NULL AND ws.completedAt >= :since GROUP BY ws.workout.user.id")
+    List<Object[]> summarizeFormScoresByUsersSince(@Param("userIds") Collection<Long> userIds,
+                                                   @Param("since") LocalDateTime since);
+
+    @Query("SELECT COUNT(ws) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+            "AND ws.workout.finishedAt IS NOT NULL AND ws.verified = true")
+    long countVerifiedSetsByUser(@Param("userId") Long userId);
 }

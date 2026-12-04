@@ -9,24 +9,39 @@ class LeagueEmblem extends StatelessWidget {
   final double size;
   final bool glow;
   final bool locked;
-  const LeagueEmblem(this.league, {super.key, this.size = 56, this.glow = true, this.locked = false});
+  const LeagueEmblem(
+    this.league, {
+    super.key,
+    this.size = 56,
+    this.glow = true,
+    this.locked = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final style = leagueStyle(league);
     final colors = locked ? const [AppTheme.cardHigh, AppTheme.surface] : style.colors;
     return SizedBox(
-      width: size, height: size * 1.12,
+      width: size,
+      height: size * 1.12,
       child: DecoratedBox(
-        decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: glow && !locked
-          ? [BoxShadow(color: style.glow.withValues(alpha: 0.45), blurRadius: size * 0.5)]
-          : null),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          boxShadow: glow && !locked
+              ? [BoxShadow(color: style.glow.withValues(alpha: 0.45), blurRadius: size * 0.5)]
+              : null,
+        ),
         child: CustomPaint(
           painter: _ShieldPainter(colors),
           child: Padding(
             padding: EdgeInsets.only(bottom: size * 0.12),
-            child: Center(child: Icon(locked ? Icons.lock_rounded : style.icon,
-              size: size * 0.42, color: locked ? AppTheme.textMuted : Colors.white)),
+            child: Center(
+              child: Icon(
+                locked ? Icons.lock_rounded : style.icon,
+                size: size * 0.42,
+                color: locked ? AppTheme.textMuted : Colors.white,
+              ),
+            ),
           ),
         ),
       ),
@@ -56,20 +71,34 @@ class _ShieldPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final outer = Offset.zero & size;
-    canvas.drawPath(_shield(outer), Paint()
-      ..shader = LinearGradient(colors: colors, begin: Alignment.topLeft, end: Alignment.bottomRight)
-          .createShader(outer));
+    canvas.drawPath(
+      _shield(outer),
+      Paint()
+        ..shader = LinearGradient(
+          colors: colors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ).createShader(outer),
+    );
     final inner = outer.deflate(size.width * 0.1);
-    canvas.drawPath(_shield(inner), Paint()
-      ..shader = LinearGradient(
+    canvas.drawPath(
+      _shield(inner),
+      Paint()
+        ..shader = LinearGradient(
           colors: [colors.last.withValues(alpha: 0.95), colors.first.withValues(alpha: 0.8)],
-          begin: Alignment.topLeft, end: Alignment.bottomRight)
-          .createShader(inner));
-    canvas.drawPath(_shield(inner), Paint()
-      ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ).createShader(inner),
+    );
+    canvas.drawPath(
+      _shield(inner),
+      Paint()
+        ..shader = LinearGradient(
           colors: [Colors.white.withValues(alpha: 0.32), Colors.transparent],
-          begin: Alignment.topLeft, end: Alignment.center)
-          .createShader(inner));
+          begin: Alignment.topLeft,
+          end: Alignment.center,
+        ).createShader(inner),
+    );
   }
 
   @override
@@ -83,20 +112,27 @@ class LevelBadge extends StatelessWidget {
   const LevelBadge(this.level, {super.key, this.size = 52});
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size, height: size,
-    padding: EdgeInsets.all(size * 0.06),
-    decoration: BoxDecoration(shape: BoxShape.circle, gradient: AppTheme.brandGradient,
-      boxShadow: [BoxShadow(color: AppTheme.primary.withValues(alpha: 0.45), blurRadius: size * 0.4)]),
-    child: Container(
-      decoration: const BoxDecoration(shape: BoxShape.circle, color: AppTheme.surface),
-      alignment: Alignment.center,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text('NIV', style: AppTheme.label.copyWith(fontSize: size * 0.15, height: 1)),
-        Text('$level', style: AppTheme.display(size * 0.42).copyWith(height: 1)),
-      ]),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Container(
+      width: size,
+      height: size,
+      padding: EdgeInsets.all(size * 0.06),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: brand.brandGradient,
+        boxShadow: [BoxShadow(color: brand.primary.withValues(alpha: 0.45), blurRadius: size * 0.4)],
+      ),
+      child: Container(
+        decoration: const BoxDecoration(shape: BoxShape.circle, color: AppTheme.surface),
+        alignment: Alignment.center,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('NIV', style: AppTheme.label.copyWith(fontSize: size * 0.15, height: 1)),
+          Text('$level', style: AppTheme.display(size * 0.42).copyWith(height: 1)),
+        ]),
+      ),
+    );
+  }
 }
 
 /// Animated XP bar with a moving sheen.
@@ -107,21 +143,38 @@ class XpBar extends StatelessWidget {
   const XpBar(this.fraction, {super.key, this.from = 0, this.height = 10});
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(height),
-    child: Container(
-      height: height, color: AppTheme.cardHigh,
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: from, end: fraction.clamp(0.0, 1.0)),
-        duration: const Duration(milliseconds: 1200), curve: Curves.easeOutCubic,
-        builder: (_, v, __) => FractionallySizedBox(
-          alignment: Alignment.centerLeft, widthFactor: v,
-          child: Container(decoration: BoxDecoration(gradient: AppTheme.brandGradient,
-              borderRadius: BorderRadius.circular(height)))
-            .animate(onPlay: (c) => c.repeat())
-            .shimmer(duration: 2200.ms, delay: 800.ms, color: Colors.white.withValues(alpha: 0.45)),
-        ),
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(height),
+      child: SizedBox(
+        width: double.infinity,
+        height: height,
+        child: Stack(fit: StackFit.expand, children: [
+          const ColoredBox(color: AppTheme.cardHigh),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: from.clamp(0.0, 1.0), end: fraction.clamp(0.0, 1.0)),
+            duration: const Duration(milliseconds: 1200),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, __) => FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: v,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: brand.brandGradient,
+                  borderRadius: BorderRadius.circular(height),
+                ),
+              )
+                  .animate(onPlay: (c) => c.repeat())
+                  .shimmer(
+                    duration: 2200.ms,
+                    delay: 800.ms,
+                    color: Colors.white.withValues(alpha: 0.45),
+                  ),
+            ),
+          ),
+        ]),
       ),
-    ),
-  );
+    );
+  }
 }

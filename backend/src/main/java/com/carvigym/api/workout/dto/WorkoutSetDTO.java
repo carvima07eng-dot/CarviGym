@@ -21,5 +21,9 @@ public class WorkoutSetDTO {
     private Integer reps;
     private Integer rpe;
     private Double estimated1RM;
+    private Integer formScore;
+    private Boolean verified;
+    private Double avgVelocity;
+    private String formFeedback;
     private LocalDateTime completedAt;
 }

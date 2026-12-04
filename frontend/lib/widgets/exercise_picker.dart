@@ -53,7 +53,8 @@ class _ExercisePickerState extends ConsumerState<_ExercisePicker> {
         const SizedBox(height: 8),
         Expanded(child: all.when(
           loading: () => const SkeletonList(),
-          error: (_, __) => const ErrorState('No se pudieron cargar los ejercicios'),
+          error: (_, __) => ErrorState('No se pudieron cargar los ejercicios',
+            onRetry: () => ref.invalidate(allExercisesProvider)),
           data: (list) {
             final filtered = list.where((e) =>
               !widget.exclude.contains(e.id) &&
@@ -63,7 +64,8 @@ class _ExercisePickerState extends ConsumerState<_ExercisePicker> {
               return const EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados');
             }
             return ListView.builder(
-              controller: scroll, padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+              controller: scroll,
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 24 + MediaQuery.viewInsetsOf(context).bottom),
               itemCount: filtered.length,
               itemBuilder: (_, i) {
                 final e = filtered[i];

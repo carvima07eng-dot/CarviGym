@@ -53,6 +53,19 @@ public class WorkoutSet {
 
     private Double estimated1RM;
 
+    @Min(0)
+    @Max(100)
+    private Integer formScore;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private Boolean verified = false;
+
+    private Double avgVelocity;
+
+    @Column(length = 500)
+    private String formFeedback;
+
     @Column(nullable = false)
     private LocalDateTime completedAt;
 }

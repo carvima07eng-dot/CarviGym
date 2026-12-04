@@ -25,4 +25,7 @@ public interface XpEventRepository extends JpaRepository<XpEvent, Long> {
     List<Object[]> sumByUsersBetween(@Param("userIds") Collection<Long> userIds,
                                      @Param("start") LocalDateTime start,
                                      @Param("end") LocalDateTime end);
+
+    boolean existsByUserIdAndDescriptionContainingAndCreatedAtGreaterThanEqual(
+            Long userId, String fragment, LocalDateTime since);
 }

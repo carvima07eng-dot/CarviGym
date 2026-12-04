@@ -73,6 +73,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               decoration: InputDecoration(
                 hintText: 'Contraseña', prefixIcon: const Icon(Icons.lock_outline_rounded),
                 suffixIcon: IconButton(
+                  tooltip: _obscure ? 'Mostrar contraseña' : 'Ocultar contraseña',
                   icon: Icon(_obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded),
                   onPressed: () => setState(() => _obscure = !_obscure),
                 ),

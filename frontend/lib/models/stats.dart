@@ -4,13 +4,19 @@ class ProgressionData {
   final int reps;
   final double estimated1RM;
 
-  ProgressionData({required this.date, required this.weight,
-    required this.reps, required this.estimated1RM});
+  ProgressionData({
+    required this.date,
+    required this.weight,
+    required this.reps,
+    required this.estimated1RM,
+  });
 
   factory ProgressionData.fromJson(Map<String, dynamic> json) => ProgressionData(
-    date: json['date'] ?? '', weight: (json['weight'] ?? 0).toDouble(),
-    reps: json['reps'] ?? 0, estimated1RM: (json['estimated1RM'] ?? 0).toDouble(),
-  );
+        date: json['date']?.toString() ?? '',
+        weight: (json['weight'] as num?)?.toDouble() ?? 0.0,
+        reps: (json['reps'] as num?)?.toInt() ?? 0,
+        estimated1RM: (json['estimated1RM'] as num?)?.toDouble() ?? 0.0,
+      );
 }
 
 class VolumeData {
@@ -20,9 +26,9 @@ class VolumeData {
   VolumeData({required this.weekLabel, required this.totalVolume});
 
   factory VolumeData.fromJson(Map<String, dynamic> json) => VolumeData(
-    weekLabel: json['weekLabel'] ?? '',
-    totalVolume: (json['totalVolume'] ?? 0).toDouble(),
-  );
+        weekLabel: json['weekLabel']?.toString() ?? '',
+        totalVolume: (json['totalVolume'] as num?)?.toDouble() ?? 0.0,
+      );
 }
 
 class MuscleDistribution {
@@ -30,13 +36,17 @@ class MuscleDistribution {
   final double volume;
   final double percentage;
 
-  MuscleDistribution({required this.muscleGroup, required this.volume, required this.percentage});
+  MuscleDistribution({
+    required this.muscleGroup,
+    required this.volume,
+    required this.percentage,
+  });
 
   factory MuscleDistribution.fromJson(Map<String, dynamic> json) => MuscleDistribution(
-    muscleGroup: json['muscleGroup'],
-    volume: (json['volume'] ?? 0).toDouble(),
-    percentage: (json['percentage'] ?? 0).toDouble(),
-  );
+        muscleGroup: json['muscleGroup']?.toString() ?? '',
+        volume: (json['volume'] as num?)?.toDouble() ?? 0.0,
+        percentage: (json['percentage'] as num?)?.toDouble() ?? 0.0,
+      );
 }
 
 class PersonalRecord {
@@ -46,16 +56,28 @@ class PersonalRecord {
   final double best1RM;
   final double maxWeight;
   final int maxReps;
+  final bool verified;
+  final int? bestFormScore;
 
-  PersonalRecord({required this.exerciseId, required this.exerciseName,
-    required this.muscleGroup, required this.best1RM,
-    required this.maxWeight, required this.maxReps});
+  PersonalRecord({
+    required this.exerciseId,
+    required this.exerciseName,
+    required this.muscleGroup,
+    required this.best1RM,
+    required this.maxWeight,
+    required this.maxReps,
+    this.verified = false,
+    this.bestFormScore,
+  });
 
   factory PersonalRecord.fromJson(Map<String, dynamic> json) => PersonalRecord(
-    exerciseId: json['exerciseId'], exerciseName: json['exerciseName'],
-    muscleGroup: json['muscleGroup'] ?? '',
-    best1RM: (json['best1RM'] ?? 0).toDouble(),
-    maxWeight: (json['maxWeight'] ?? 0).toDouble(),
-    maxReps: json['maxReps'] ?? 0,
-  );
+        exerciseId: (json['exerciseId'] as num?)?.toInt() ?? 0,
+        exerciseName: json['exerciseName']?.toString() ?? '',
+        muscleGroup: json['muscleGroup']?.toString() ?? '',
+        best1RM: (json['best1RM'] as num?)?.toDouble() ?? 0.0,
+        maxWeight: (json['maxWeight'] as num?)?.toDouble() ?? 0.0,
+        maxReps: (json['maxReps'] as num?)?.toInt() ?? 0,
+        verified: json['verified'] as bool? ?? false,
+        bestFormScore: (json['bestFormScore'] as num?)?.toInt(),
+      );
 }

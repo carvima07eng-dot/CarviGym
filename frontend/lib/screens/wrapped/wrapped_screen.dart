@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -94,13 +95,22 @@ class _Stories extends ConsumerStatefulWidget {
 }
 
 class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderStateMixin {
-  late final List<WidgetBuilder> _slides = _buildSlides();
+  late List<WidgetBuilder> _slides = _buildSlides();
   late final AnimationController _timer = AnimationController(vsync: this, duration: const Duration(seconds: 6))
     ..addStatusListener((s) { if (s == AnimationStatus.completed) _next(); })
     ..forward();
   int _index = 0;
   bool _shared = false;
   bool _sharing = false;
+
+  @override
+  void didUpdateWidget(covariant _Stories oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.wrapped != oldWidget.wrapped) {
+      _slides = _buildSlides();
+      if (_index >= _slides.length) _index = _slides.length - 1;
+    }
+  }
 
   @override
   void dispose() { _timer.dispose(); super.dispose(); }
@@ -123,9 +133,10 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
       await ref.read(socialRepositoryProvider).createPost(content:
         'Mi ${w.monthLabel} en CarviGym Wrapped: ${w.workouts} entrenos · ${_weight(w.volume)} levantados · '
         '${w.records.length} ${w.records.length == 1 ? 'récord' : 'récords'} · Perfil: ${w.archetype}.');
+      if (!mounted) return;
       ref.invalidate(feedProvider(0));
       AppTheme.celebrate();
-      if (mounted) setState(() => _shared = true);
+      setState(() => _shared = true);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
     }
@@ -144,44 +155,58 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
   }
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onTapUp: (d) {
-      final width = MediaQuery.sizeOf(context).width;
-      d.localPosition.dx < width * 0.3 ? _go(_index - 1) : _next();
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _go(_index - 1),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): _next,
+      const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
     },
-    onLongPressStart: (_) => _timer.stop(),
-    onLongPressEnd: (_) => _timer.forward(),
-    child: Stack(children: [
-      Positioned.fill(child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 450),
-        transitionBuilder: (child, anim) => FadeTransition(opacity: anim,
-          child: ScaleTransition(scale: Tween(begin: 1.04, end: 1.0).animate(anim), child: child)),
-        child: KeyedSubtree(key: ValueKey(_index), child: Builder(builder: _slides[_index])),
-      )),
-      SafeArea(child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
-        child: Column(children: [
-          Row(children: [
-            for (var i = 0; i < _slides.length; i++)
-              Expanded(child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: ClipRRect(borderRadius: BorderRadius.circular(2), child: SizedBox(height: 3,
-                  child: AnimatedBuilder(animation: _timer, builder: (_, __) => LinearProgressIndicator(
-                    value: i < _index ? 1 : i == _index ? _timer.value : 0,
-                    backgroundColor: Colors.white24, color: Colors.white)))),
-              )),
-            const SizedBox(width: 8),
-          ]),
-          Row(children: [
-            const SizedBox(width: 4),
-            Text('CARVIGYM WRAPPED', style: AppTheme.label.copyWith(color: Colors.white70)),
-            const Spacer(),
-            IconButton(onPressed: widget.onClose, icon: const Icon(Icons.close_rounded, color: Colors.white)),
-          ]),
+    child: Focus(
+      autofocus: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) {
+          final width = MediaQuery.sizeOf(context).width;
+          d.localPosition.dx < width * 0.3 ? _go(_index - 1) : _next();
+        },
+        onLongPressStart: (_) => _timer.stop(),
+        onLongPressEnd: (_) => _timer.forward(),
+        child: Stack(children: [
+          Positioned.fill(child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 450),
+            transitionBuilder: (child, anim) => FadeTransition(opacity: anim,
+              child: ScaleTransition(scale: Tween(begin: 1.04, end: 1.0).animate(anim), child: child)),
+            child: KeyedSubtree(key: ValueKey(_index), child: Builder(builder: _slides[_index])),
+          )),
+          SafeArea(child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
+            child: Column(children: [
+              Row(children: [
+                for (var i = 0; i < _slides.length; i++)
+                  Expanded(child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: ClipRRect(borderRadius: BorderRadius.circular(2), child: SizedBox(height: 3,
+                      child: AnimatedBuilder(animation: _timer, builder: (_, __) => LinearProgressIndicator(
+                        value: i < _index ? 1 : i == _index ? _timer.value : 0,
+                        backgroundColor: Colors.white24, color: Colors.white)))),
+                  )),
+                const SizedBox(width: 8),
+              ]),
+              Row(children: [
+                const SizedBox(width: 4),
+                Text('CARVIGYM WRAPPED', style: AppTheme.label.copyWith(color: Colors.white70)),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Cerrar',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                ),
+              ]),
+            ]),
+          )),
         ]),
-      )),
-    ]),
+      ),
+    ),
   );
 
   // ------------------------------------------------------------------ slides
@@ -207,8 +232,10 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
     return _Frame(colors: const [Color(0xFF0B1E4A), Color(0xFF00A3FF)], child: Column(
       mainAxisAlignment: MainAxisAlignment.center, children: [
         const _Kicker('Este mes entrenaste'),
-        AnimatedCount(w.workouts.toDouble(), style: AppTheme.display(150))
-          .animate().scale(begin: const Offset(0.5, 0.5), curve: Curves.easeOutBack, duration: 700.ms),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: AnimatedCount(w.workouts.toDouble(), style: AppTheme.display(150)),
+        ).animate().scale(begin: const Offset(0.5, 0.5), curve: Curves.easeOutBack, duration: 700.ms),
         Text(w.workouts == 1 ? 'VEZ' : 'VECES', style: AppTheme.display(36)),
         const SizedBox(height: 30),
         Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: [
@@ -284,7 +311,7 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
             const SizedBox(height: 6),
             ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(height: 14,
               child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: m.sets / max),
+                tween: Tween(begin: 0, end: max > 0 ? (m.sets / max).clamp(0.0, 1.0) : 0.0),
                 duration: Duration(milliseconds: 900 + 150 * i), curve: Curves.easeOutCubic,
                 builder: (_, v, __) => Stack(children: [
                   Container(color: Colors.white12),
@@ -358,8 +385,10 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
     return _Frame(colors: const [Color(0xFF2B0A3D), Color(0xFFFF4D8D)], child: Column(
       mainAxisAlignment: MainAxisAlignment.center, children: [
         const _Kicker('Moviste más volumen que el'),
-        AnimatedCount(w.volumePercentile.toDouble(), suffix: '%', style: AppTheme.display(140))
-          .animate().scale(begin: const Offset(0.5, 0.5), curve: Curves.easeOutBack, duration: 700.ms),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: AnimatedCount(w.volumePercentile.toDouble(), suffix: '%', style: AppTheme.display(140)),
+        ).animate().scale(begin: const Offset(0.5, 0.5), curve: Curves.easeOutBack, duration: 700.ms),
         const Text('de los atletas de CarviGym este mes', textAlign: TextAlign.center,
           style: TextStyle(fontSize: 18, color: Colors.white70)),
         const SizedBox(height: 40),

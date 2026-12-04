@@ -35,9 +35,10 @@ public class ChatController {
 
     @PostMapping("/messages/{userId}")
     public ResponseEntity<ChatMessageDTO> sendMessage(@AuthenticationPrincipal User user,
-            @PathVariable Long userId, @RequestBody Map<String, String> body) {
+            @PathVariable Long userId, @RequestBody(required = false) Map<String, String> body) {
+        String content = body != null ? body.get("content") : null;
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(chatService.sendMessage(user.getId(), userId, body.get("content")));
+                .body(chatService.sendMessage(user.getId(), userId, content));
     }
 
     @PutMapping("/messages/{userId}/read")

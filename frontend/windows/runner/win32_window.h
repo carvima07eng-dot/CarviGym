@@ -52,6 +52,9 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // Sets the minimum logical window size enforced via WM_GETMINMAXINFO.
+  void SetMinSize(const Size& min_size);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -91,6 +94,9 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+
+  // Minimum logical window size (DPI-scaled in WM_GETMINMAXINFO).
+  Size min_size_{400, 680};
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

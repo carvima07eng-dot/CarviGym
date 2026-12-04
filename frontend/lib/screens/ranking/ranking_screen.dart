@@ -4,8 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../models/boss.dart';
 import '../../models/ranking.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/boss_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../widgets/body_map.dart';
@@ -26,58 +28,83 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
   @override
   void dispose() { _tabs.dispose(); super.dispose(); }
 
+  void _openLeaderboard(String muscle) {
+    setState(() => _muscle = muscle);
+    _tabs.animateTo(1);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: const Text('Ranking'),
+      actions: [
+        IconButton(
+          tooltip: 'Boss Fight Semanal',
+          icon: const Icon(Icons.whatshot_rounded, color: AppTheme.fire),
+          onPressed: () => context.push('/boss'),
+        ),
+      ],
       bottom: TabBar(controller: _tabs, tabs: const [Tab(text: 'Mis rangos'), Tab(text: 'Clasificación')]),
     ),
-    body: TabBarView(controller: _tabs, children: [_MyRanks(), _leaderboard()]),
+    body: TabBarView(
+      controller: _tabs,
+      children: [
+        _MyRanks(onViewLeaderboard: _openLeaderboard),
+        _leaderboard(),
+      ],
+    ),
   );
 
   Widget _leaderboard() {
     final lb = ref.watch(leaderboardProvider(_muscle));
     final myId = ref.watch(authStateProvider).valueOrNull?.userId;
-    return Column(children: [
-      SizedBox(height: 52, child: ListView(
-        scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-        children: [for (final m in muscleNames.keys) Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: ChoiceChip(label: Text(muscleName(m)), selected: _muscle == m,
-            onSelected: (_) { AppTheme.tap(); setState(() => _muscle = m); }),
-        )],
-      )),
-      Expanded(child: lb.when(
-        loading: () => const SkeletonList(),
-        error: (e, _) => ErrorState(apiErrorMessage(e),
-          onRetry: () => ref.invalidate(leaderboardProvider(_muscle))),
-        data: (list) {
-          if (list.isEmpty) {
-            return EmptyState(icon: Icons.leaderboard_rounded, title: 'Nadie en ${muscleName(_muscle)} aún',
-              message: 'Entrena este músculo y sé el primero de la clasificación.');
-          }
-          final podium = list.take(3).toList();
-          final rest = list.skip(3).toList();
-          return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(leaderboardProvider(_muscle)),
-            child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 120), children: [
-              _Podium(entries: podium, myId: myId),
-              const SizedBox(height: 12),
-              for (final (i, e) in rest.indexed)
-                _LeaderRow(entry: e, isMe: e.userId == myId)
-                  .animate().fadeIn(delay: (40 * i).ms).slideX(begin: 0.08),
-            ]),
-          );
-        },
-      )),
-    ]);
+    return ResponsiveContainer(
+      maxWidth: 1080,
+      child: Column(children: [
+        SizedBox(height: 58, child: ListView(
+          scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          children: [for (final m in muscleNames.keys) Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(label: Text(muscleName(m)), selected: _muscle == m,
+              onSelected: (_) { AppTheme.tap(); setState(() => _muscle = m); }),
+          )],
+        )),
+        Expanded(child: lb.when(
+          loading: () => const SkeletonList(),
+          error: (e, _) => ErrorState(apiErrorMessage(e),
+            onRetry: () => ref.invalidate(leaderboardProvider(_muscle))),
+          data: (list) {
+            if (list.isEmpty) {
+              return EmptyState(icon: Icons.leaderboard_rounded, title: 'Nadie en ${muscleName(_muscle)} aún',
+                message: 'Entrena este músculo y sé el primero de la clasificación.');
+            }
+            final podium = list.take(3).toList();
+            final rest = list.skip(3).toList();
+            return RefreshIndicator(
+              onRefresh: () => ref.refresh(leaderboardProvider(_muscle).future),
+              child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 120), children: [
+                _Podium(entries: podium, myId: myId),
+                const SizedBox(height: 12),
+                for (final (i, e) in rest.indexed)
+                  _LeaderRow(entry: e, isMe: e.userId == myId)
+                    .animate().fadeIn(delay: (40 * i.clamp(0, 8)).ms).slideX(begin: 0.08),
+              ]),
+            );
+          },
+        )),
+      ]),
+    );
   }
 }
 
 class _MyRanks extends ConsumerWidget {
+  final ValueChanged<String> onViewLeaderboard;
+  const _MyRanks({required this.onViewLeaderboard});
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ranks = ref.watch(myRanksProvider);
+    final boss = ref.watch(currentBossProvider).valueOrNull;
     return ranks.when(
       loading: () => const SkeletonList(),
       error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myRanksProvider)),
@@ -86,27 +113,155 @@ class _MyRanks extends ConsumerWidget {
         final ordered = [...muscleNames.keys]..sort((a, b) =>
             (byMuscle[b]?.rankPoints ?? -1).compareTo(byMuscle[a]?.rankPoints ?? -1));
         return RefreshIndicator(
-          onRefresh: () async => ref.invalidate(myRanksProvider),
-          child: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 120), children: [
-            AppCard(padding: const EdgeInsets.fromLTRB(8, 16, 8, 12), child: Column(children: [
-              BodyMap(height: 300, ranks: {for (final r in list) r.muscleGroup: r.currentRank},
-                onMuscleTap: (m) => showMuscleRankSheet(context, m, byMuscle[m])),
-              const SizedBox(height: 12),
-              const _TierLegend(),
-            ])),
-            if (list.isEmpty)
-              AppCard(onTap: () => context.go('/workout'), child: const Row(children: [
-                IconBadge(Icons.bolt_rounded),
-                SizedBox(width: 14),
-                Expanded(child: Text('Completa tu primer entrenamiento para desbloquear tus rangos.')),
+          onRefresh: () async {
+            await Future.wait([
+              ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
+              ref.refresh(currentBossProvider.future).then<void>((_) {}, onError: (_) {}),
+            ]);
+          },
+          child: ResponsiveContainer(
+            maxWidth: 1080,
+            child: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 120), children: [
+              _BossRaidBanner(boss: boss),
+              AppCard(padding: const EdgeInsets.fromLTRB(8, 16, 8, 12), child: Column(children: [
+                BodyMap(height: 300, ranks: {for (final r in list) r.muscleGroup: r.currentRank},
+                  onMuscleTap: (m) => showMuscleRankSheet(context, m, byMuscle[m],
+                    onViewLeaderboard: () => onViewLeaderboard(m))),
+                const SizedBox(height: 12),
+                const _TierLegend(),
               ])),
-            for (final (i, m) in ordered.indexed)
-              _MuscleRankTile(muscle: m, rank: byMuscle[m],
-                onTap: () => showMuscleRankSheet(context, m, byMuscle[m]))
-                .animate().fadeIn(delay: (30 * i).ms).slideY(begin: 0.1),
-          ]),
+              if (list.isEmpty)
+                AppCard(onTap: () => context.go('/workout'), child: const Row(children: [
+                  IconBadge(Icons.bolt_rounded),
+                  SizedBox(width: 14),
+                  Expanded(child: Text('Completa tu primer entrenamiento para desbloquear tus rangos.')),
+                ])),
+              for (final (i, m) in ordered.indexed)
+                _MuscleRankTile(muscle: m, rank: byMuscle[m],
+                  onTap: () => showMuscleRankSheet(context, m, byMuscle[m],
+                    onViewLeaderboard: () => onViewLeaderboard(m)))
+                  .animate().fadeIn(delay: (30 * i.clamp(0, 8)).ms).slideY(begin: 0.1),
+            ]),
+          ),
         );
       },
+    );
+  }
+}
+
+class _BossRaidBanner extends StatelessWidget {
+  final BossFight? boss;
+  const _BossRaidBanner({required this.boss});
+
+  @override
+  Widget build(BuildContext context) {
+    final b = boss;
+    final defeated = b?.defeated ?? false;
+    final accent = defeated ? AppTheme.success : AppTheme.fire;
+
+    return AppCard(
+      onTap: () => context.push('/boss'),
+      glow: accent,
+      padding: const EdgeInsets.all(16),
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          accent.withValues(alpha: 0.24),
+          AppTheme.card,
+          AppTheme.hot.withValues(alpha: 0.16),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: defeated ? AppTheme.successGradient : AppTheme.fireGradient,
+                boxShadow: [
+                  BoxShadow(color: accent.withValues(alpha: 0.45), blurRadius: 16),
+                ],
+              ),
+              child: Icon(
+                defeated ? Icons.emoji_events_rounded : Icons.whatshot_rounded,
+                color: Colors.white,
+                size: 24,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        defeated ? 'BOSS DERROTADO ✓' : 'BOSS RAID SEMANAL',
+                        style: AppTheme.label.copyWith(color: accent, fontSize: 10),
+                      ),
+                      if (b != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.warning.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: AppTheme.warning.withValues(alpha: 0.5)),
+                          ),
+                          child: Text(
+                            '+${b.rewardXp} XP',
+                            style: const TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.warning,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    b != null ? b.name : 'Boss Fight Semanal',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                  ),
+                  Text(
+                    b != null
+                        ? (defeated
+                            ? '¡Comunidad victoriosa! ${b.totalContributors} atacantes'
+                            : '${b.hpPercent.toStringAsFixed(0)}% HP restante · ${b.totalContributors} atacantes')
+                        : 'Raid cooperativo · Golpea al Boss con tus entrenos',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(Icons.chevron_right_rounded, color: accent),
+          ]),
+          if (b != null) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: b.hpFraction,
+                minHeight: 7,
+                backgroundColor: AppTheme.surface,
+                valueColor: AlwaysStoppedAnimation(accent),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -142,9 +297,13 @@ class _MuscleRankTile extends StatelessWidget {
         const SizedBox(width: 14),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Expanded(child: Text(muscleName(muscle), style: const TextStyle(fontWeight: FontWeight.w700))),
-            if (r != null) Text(RankInfo.of(r.currentRank).label, style: TextStyle(
-              color: RankInfo.of(r.currentRank).style.main, fontSize: 12, fontWeight: FontWeight.w700)),
+            Expanded(child: Text(muscleName(muscle), maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700))),
+            if (r != null) ...[
+              const SizedBox(width: 8),
+              Text(RankInfo.of(r.currentRank).label, style: TextStyle(
+                color: RankInfo.of(r.currentRank).style.main, fontSize: 12, fontWeight: FontWeight.w700)),
+            ],
           ]),
           const SizedBox(height: 8),
           if (r == null)
@@ -164,11 +323,14 @@ class _Podium extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     LeaderboardEntry? at(int i) => i < entries.length ? entries[i] : null;
-    return SizedBox(height: 230, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-      Expanded(child: _PodiumSpot(entry: at(1), place: 2, height: 90, isMe: at(1)?.userId == myId)),
-      Expanded(child: _PodiumSpot(entry: at(0), place: 1, height: 125, isMe: at(0)?.userId == myId)),
-      Expanded(child: _PodiumSpot(entry: at(2), place: 3, height: 70, isMe: at(2)?.userId == myId)),
-    ]));
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(child: _PodiumSpot(entry: at(1), place: 2, height: 84, isMe: at(1)?.userId == myId)),
+        Expanded(child: _PodiumSpot(entry: at(0), place: 1, height: 112, isMe: at(0)?.userId == myId)),
+        Expanded(child: _PodiumSpot(entry: at(2), place: 3, height: 64, isMe: at(2)?.userId == myId)),
+      ]),
+    );
   }
 }
 
@@ -190,20 +352,21 @@ class _PodiumSpot extends StatelessWidget {
     final e = entry;
     final colors = _colors[place]!;
     return GestureDetector(
-      onTap: e == null || isMe ? null : () => context.go('/user/${e.userId}'),
-      child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+      onTap: e == null || isMe ? null : () => context.push('/user/${e.userId}'),
+      child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.end, children: [
       if (e != null) ...[
         if (place == 1) const Icon(Icons.emoji_events_rounded, color: AppTheme.warning, size: 26)
           .animate(onPlay: (c) => c.repeat(reverse: true)).moveY(end: -4, duration: 800.ms),
         Container(
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(shape: BoxShape.circle, gradient: LinearGradient(colors: colors)),
-          child: AvatarWidget(imageUrl: e.profileImageUrl, name: e.displayName ?? e.username,
+          child: AvatarWidget(imageUrl: e.profileImageUrl, name: e.name,
             radius: place == 1 ? 30 : 24)),
         const SizedBox(height: 6),
-        Text(isMe ? 'Tú' : (e.displayName ?? e.username), maxLines: 1, overflow: TextOverflow.ellipsis,
+        Text(isMe ? 'Tú' : e.name, maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-        Text('${e.rankPoints} pts', style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+        Text('${e.rankPoints} pts', maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
         const SizedBox(height: 6),
       ],
       Container(
@@ -230,13 +393,18 @@ class _LeaderRow extends StatelessWidget {
     glow: isMe ? AppTheme.primary : null,
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     margin: const EdgeInsets.only(bottom: 8),
-    onTap: isMe ? null : () => context.go('/user/${entry.userId}'),
+    onTap: isMe ? null : () => context.push('/user/${entry.userId}'),
     child: Row(children: [
-      SizedBox(width: 30, child: Text('${entry.position}', style: AppTheme.display(20, color: AppTheme.textMuted))),
-      AvatarWidget(imageUrl: entry.profileImageUrl, name: entry.displayName ?? entry.username, radius: 18),
+      ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 30),
+        child: Text('${entry.position}', style: AppTheme.display(20, color: AppTheme.textMuted)),
+      ),
+      const SizedBox(width: 4),
+      AvatarWidget(imageUrl: entry.profileImageUrl, name: entry.name, radius: 18),
       const SizedBox(width: 12),
-      Expanded(child: Text(isMe ? 'Tú' : (entry.displayName ?? entry.username),
+      Expanded(child: Text(isMe ? 'Tú' : entry.name, maxLines: 1, overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600))),
+      const SizedBox(width: 8),
       RankEmblem(entry.currentRank, size: 30, glow: false),
       const SizedBox(width: 10),
       Text('${entry.rankPoints}', style: AppTheme.display(20)),

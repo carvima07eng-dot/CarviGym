@@ -34,7 +34,7 @@ class SocialRepository {
     final formData = FormData.fromMap({
       'data': MultipartFile.fromString(jsonEncode(data),
           contentType: DioMediaType('application', 'json')),
-      'image': MultipartFile.fromBytes(await image.readAsBytes(), filename: image.name),
+      'image': await multipartImageFromXFile(image),
     });
     final response = await _dio.post('/social/posts', data: formData);
     return Post.fromJson(response.data);

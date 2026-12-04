@@ -25,12 +25,10 @@ public class DataSeeder implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        if (exerciseRepository.count() > 0) {
-            log.info("La base de datos ya contiene ejercicios. Saltando seed.");
-            return;
-        }
+        java.util.Set<String> existingNames = exerciseRepository.findByIsDefaultTrue().stream()
+                .map(Exercise::getName)
+                .collect(java.util.stream.Collectors.toSet());
 
-        log.info("Sembrando ejercicios por defecto...");
         List<Exercise> exercises = new ArrayList<>();
 
         // CHEST
@@ -122,13 +120,25 @@ public class DataSeeder implements CommandLineRunner {
         exercises.add(exercise("Jalón Agarre Cerrado", LATS, COMPOUND, "Jalón al pecho con agarre cerrado supino"));
         exercises.add(exercise("Pulldown con Cuerda", LATS, ISOLATION, "Pulldown con cuerda brazos rectos"));
 
+        // CORE
+        exercises.add(exercise("Plancha Lateral", CORE, ISOLATION, "Plancha lateral isométrica para oblicuos y estabilidad lumbar"));
+        exercises.add(exercise("Dead Bug", CORE, ISOLATION, "Control anti-extensión de core en decúbito supino"));
+        exercises.add(exercise("Pallof Press", CORE, ISOLATION, "Press anti-rotación en polea para estabilidad del core"));
+        exercises.add(exercise("Bird Dog", CORE, ISOLATION, "Estabilidad lumbo-pélvica alterna en cuadrupedia"));
+        exercises.add(exercise("Hollow Body Hold", CORE, ISOLATION, "Contracción isométrica de cadena anterior y core profundo"));
+
         // FOREARMS
         exercises.add(exercise("Curl de Muñeca", FOREARMS, ISOLATION, "Curl de muñeca con barra sentado"));
         exercises.add(exercise("Curl Inverso de Muñeca", FOREARMS, ISOLATION, "Curl inverso de muñeca con barra"));
         exercises.add(exercise("Farmer Walk", FOREARMS, COMPOUND, "Farmer walk con mancuernas pesadas"));
 
-        exerciseRepository.saveAll(exercises);
-        log.info("Se sembraron {} ejercicios por defecto.", exercises.size());
+        List<Exercise> missing = exercises.stream()
+                .filter(e -> !existingNames.contains(e.getName()))
+                .toList();
+        if (!missing.isEmpty()) {
+            exerciseRepository.saveAll(missing);
+            log.info("Se sembraron {} ejercicios por defecto.", missing.size());
+        }
     }
 
     private Exercise exercise(String name, MuscleGroup muscleGroup, ExerciseCategory category, String description) {

@@ -5,6 +5,7 @@ import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/ranking.dart';
 import '../../models/user.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
@@ -12,8 +13,12 @@ import '../../repositories/ranking_repository.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/ui/ui.dart';
 
-final _opponentRanksProvider = FutureProvider.family<List<UserRank>, int>(
-    (ref, userId) => ref.read(rankingRepositoryProvider).compareRanks(userId));
+final _opponentRanksProvider =
+    FutureProvider.autoDispose.family<List<UserRank>, int>((ref, userId) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return const [];
+  return ref.read(rankingRepositoryProvider).compareRanks(userId);
+});
 
 /// Head-to-head, muscle by muscle, with a crown for whoever is ahead.
 class CompareScreen extends ConsumerWidget {
@@ -36,7 +41,12 @@ class CompareScreen extends ConsumerWidget {
         (final m, final o, final r1, final r2)
             when m.hasError || o.hasError || r1.hasError || r2.hasError =>
           ErrorState(apiErrorMessage(m.error ?? o.error ?? r1.error ?? r2.error!),
-            onRetry: () => ref.invalidate(_opponentRanksProvider(userId))),
+            onRetry: () {
+              ref.invalidate(myProfileProvider);
+              ref.invalidate(userProfileProvider(userId));
+              ref.invalidate(myRanksProvider);
+              ref.invalidate(_opponentRanksProvider(userId));
+            }),
         _ => const SkeletonList(count: 6),
       },
     );
@@ -118,10 +128,13 @@ class _MuscleRow extends StatelessWidget {
       padding: const EdgeInsets.all(14),
       child: Column(children: [
         Row(children: [
-          _side(mine, pa, pa > pb, alignEnd: false),
-          Expanded(child: Text(muscleName(muscle), textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.w700))),
-          _side(theirs, pb, pb > pa, alignEnd: true),
+          Expanded(flex: 5, child: _side(mine, pa, pa > pb, alignEnd: false)),
+          Expanded(flex: 4, child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(muscleName(muscle), textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          )),
+          Expanded(flex: 5, child: _side(theirs, pb, pb > pa, alignEnd: true)),
         ]),
         const SizedBox(height: 10),
         ClipRRect(borderRadius: BorderRadius.circular(6), child: SizedBox(height: 6, child: Row(children: [
@@ -136,20 +149,22 @@ class _MuscleRow extends StatelessWidget {
 
   Widget _side(UserRank? r, int points, bool winner, {required bool alignEnd}) {
     final children = [
-      r == null ? const RankEmblem('BRONZE_1', size: 34, locked: true) : RankEmblem(r.currentRank, size: 34, glow: winner),
-      const SizedBox(width: 8),
-      Column(crossAxisAlignment: alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start, children: [
+      r == null ? const RankEmblem('BRONZE_1', size: 32, locked: true) : RankEmblem(r.currentRank, size: 32, glow: winner),
+      const SizedBox(width: 6),
+      Flexible(child: Column(crossAxisAlignment: alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start, children: [
         Row(mainAxisSize: MainAxisSize.min, children: [
           if (winner && alignEnd) const Icon(Icons.emoji_events_rounded, size: 14, color: AppTheme.warning),
-          Text('$points', style: AppTheme.display(20)),
+          Flexible(child: Text('$points', maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTheme.display(18))),
           if (winner && !alignEnd) const Icon(Icons.emoji_events_rounded, size: 14, color: AppTheme.warning),
         ]),
         Text(r == null ? '—' : RankInfo.of(r.currentRank).label,
+          maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 10, color: AppTheme.textSecondary)),
-      ]),
+      ])),
     ];
-    return SizedBox(width: 110, child: Row(
+    return Row(
       mainAxisAlignment: alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
-      children: alignEnd ? children.reversed.toList() : children));
+      children: alignEnd ? children.reversed.toList() : children,
+    );
   }
 }

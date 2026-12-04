@@ -9,22 +9,41 @@ class Workout {
   final bool isLive;
   final int? durationMinutes;
   final double totalVolume;
+  final int? routineId;
+  final String? routineName;
   final List<WorkoutSet> sets;
 
   Workout({
-    required this.id, required this.userId, this.startedAt, this.finishedAt,
-    this.notes, this.isLive = false, this.durationMinutes,
-    this.totalVolume = 0, this.sets = const [],
+    required this.id,
+    required this.userId,
+    this.startedAt,
+    this.finishedAt,
+    this.notes,
+    this.isLive = false,
+    this.durationMinutes,
+    this.totalVolume = 0,
+    this.routineId,
+    this.routineName,
+    this.sets = const [],
   });
 
   factory Workout.fromJson(Map<String, dynamic> json) => Workout(
-    id: json['id'], userId: json['userId'],
-    startedAt: json['startedAt'], finishedAt: json['finishedAt'],
-    notes: json['notes'], isLive: json['isLive'] ?? false,
-    durationMinutes: json['durationMinutes'],
-    totalVolume: (json['totalVolume'] ?? 0).toDouble(),
-    sets: (json['sets'] as List?)?.map((s) => WorkoutSet.fromJson(s)).toList() ?? [],
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        startedAt: json['startedAt']?.toString(),
+        finishedAt: json['finishedAt']?.toString(),
+        notes: json['notes']?.toString(),
+        isLive: json['isLive'] as bool? ?? false,
+        durationMinutes: (json['durationMinutes'] as num?)?.toInt(),
+        totalVolume: (json['totalVolume'] as num?)?.toDouble() ?? 0.0,
+        routineId: (json['routineId'] as num?)?.toInt(),
+        routineName: json['routineName']?.toString(),
+        sets: (json['sets'] as List?)
+                ?.whereType<Map>()
+                .map((s) => WorkoutSet.fromJson(Map<String, dynamic>.from(s)))
+                .toList() ??
+            const [],
+      );
 }
 
 class WorkoutSummary {
@@ -35,17 +54,30 @@ class WorkoutSummary {
   final double totalVolume;
   final int totalSets;
   final int exerciseCount;
+  final int? routineId;
+  final String? routineName;
 
   WorkoutSummary({
-    required this.id, this.startedAt, this.finishedAt,
-    this.durationMinutes, this.totalVolume = 0,
-    this.totalSets = 0, this.exerciseCount = 0,
+    required this.id,
+    this.startedAt,
+    this.finishedAt,
+    this.durationMinutes,
+    this.totalVolume = 0,
+    this.totalSets = 0,
+    this.exerciseCount = 0,
+    this.routineId,
+    this.routineName,
   });
 
   factory WorkoutSummary.fromJson(Map<String, dynamic> json) => WorkoutSummary(
-    id: json['id'], startedAt: json['startedAt'], finishedAt: json['finishedAt'],
-    durationMinutes: json['durationMinutes'],
-    totalVolume: (json['totalVolume'] ?? 0).toDouble(),
-    totalSets: json['totalSets'] ?? 0, exerciseCount: json['exerciseCount'] ?? 0,
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        startedAt: json['startedAt']?.toString(),
+        finishedAt: json['finishedAt']?.toString(),
+        durationMinutes: (json['durationMinutes'] as num?)?.toInt(),
+        totalVolume: (json['totalVolume'] as num?)?.toDouble() ?? 0.0,
+        totalSets: (json['totalSets'] as num?)?.toInt() ?? 0,
+        exerciseCount: (json['exerciseCount'] as num?)?.toInt() ?? 0,
+        routineId: (json['routineId'] as num?)?.toInt(),
+        routineName: json['routineName']?.toString(),
+      );
 }

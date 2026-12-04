@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Data
@@ -28,4 +29,5 @@ public class UserProfileDTO {
     private String experienceLevel;
     private Integer weeklyGoal;
     private Boolean onboardingCompleted;
+    private LocalDate deloadShieldUntil;
 }

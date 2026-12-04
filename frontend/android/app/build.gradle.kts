@@ -1,7 +1,23 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasReleaseKeystore = if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+    val storePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+    val alias = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+    val storePass = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+    val keyPass = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+    storePath.isNotEmpty() && alias.isNotEmpty() && storePass.isNotEmpty() && keyPass.isNotEmpty()
+} else {
+    false
 }
 
 android {
@@ -16,23 +32,39 @@ android {
 
     defaultConfig {
         applicationId = "com.carvigym.app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                val storePath = keystoreProperties.getProperty("storeFile").trim()
+                val resolvedStore = file(storePath).takeIf { it.exists() }
+                    ?: rootProject.file(storePath).takeIf { it.exists() }
+                    ?: file(storePath)
+                keyAlias = keystoreProperties.getProperty("keyAlias").trim()
+                keyPassword = keystoreProperties.getProperty("keyPassword").trim()
+                storeFile = resolvedStore
+                storePassword = keystoreProperties.getProperty("storePassword").trim()
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use release keystore from android/key.properties when present; fall back to debug only when absent.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }

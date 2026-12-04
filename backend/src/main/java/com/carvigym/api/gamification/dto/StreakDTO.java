@@ -16,4 +16,5 @@ public class StreakDTO {
     private Integer longestStreak;
     private LocalDate lastWorkoutDate;
     private Double multiplier;
+    private boolean frozenByWellness;
 }

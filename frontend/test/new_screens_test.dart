@@ -1,23 +1,69 @@
 import 'dart:io';
 import 'package:carvigym/config/theme.dart';
+import 'package:carvigym/models/auth.dart';
+import 'package:carvigym/models/boss.dart';
 import 'package:carvigym/models/coach.dart';
+import 'package:carvigym/models/gamification.dart';
 import 'package:carvigym/models/progress.dart';
+import 'package:carvigym/models/ranking.dart';
+import 'package:carvigym/models/recovery.dart';
+import 'package:carvigym/models/stats.dart';
+import 'package:carvigym/models/user.dart';
 import 'package:carvigym/models/wrapped.dart';
+import 'package:carvigym/providers/auth_provider.dart';
+import 'package:carvigym/providers/boss_provider.dart';
 import 'package:carvigym/providers/coach_provider.dart';
+import 'package:carvigym/providers/gamification_provider.dart';
 import 'package:carvigym/providers/progress_provider.dart';
+import 'package:carvigym/providers/ranking_provider.dart';
 import 'package:carvigym/providers/stats_provider.dart';
+import 'package:carvigym/providers/user_provider.dart';
+import 'package:carvigym/repositories/auth_repository.dart';
 import 'package:carvigym/repositories/coach_repository.dart';
+import 'package:carvigym/screens/auth/login_screen.dart';
+import 'package:carvigym/screens/boss/boss_fight_screen.dart';
 import 'package:carvigym/screens/coach/coach_screen.dart';
+import 'package:carvigym/screens/form_coach/form_scanner_screen.dart';
+import 'package:carvigym/screens/profile/athlete_card_screen.dart';
 import 'package:carvigym/screens/progress/league_screen.dart';
+import 'package:carvigym/screens/ranking/ranking_screen.dart';
+import 'package:carvigym/screens/stats/stats_screen.dart';
 import 'package:carvigym/screens/wrapped/wrapped_screen.dart';
+import 'package:carvigym/widgets/progress_widgets.dart';
+import 'package:carvigym/widgets/ui/pressable.dart';
+import 'package:carvigym/widgets/workout/plate_calculator_sheet.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timeago/timeago.dart' as timeago;
 
 /// Renders the new screens at phone size with canned data; layout overflows fail the test.
+
+class _FakeAuthRepository extends AuthRepository {
+  final bool failLogin;
+  _FakeAuthRepository({this.failLogin = false}) : super(Dio(), const FlutterSecureStorage());
+
+  @override
+  Future<String?> getToken() async => null;
+
+  @override
+  Future<AuthResponse> login(LoginRequest request) async {
+    if (failLogin) {
+      throw DioException(
+        requestOptions: RequestOptions(path: '/auth/login'),
+        response: Response(
+          requestOptions: RequestOptions(path: '/auth/login'),
+          statusCode: 401,
+          data: {'error': 'Credenciales inválidas'},
+        ),
+      );
+    }
+    return AuthResponse(accessToken: 'a', refreshToken: 'r', userId: 1, username: 'ana');
+  }
+}
 
 class _FakeCoachRepository extends CoachRepository {
   final List<CoachMessage> messages;
@@ -154,6 +200,7 @@ void main() {
 
   testWidgets('Coach renders a conversation with markdown bullets and bold', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
+      currentUserIdProvider.overrideWithValue(1),
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
       coachRepositoryProvider.overrideWithValue(_FakeCoachRepository(const [
@@ -171,6 +218,7 @@ void main() {
 
   testWidgets('Coach keeps every chat: new conversation, history and reopening an old one', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
+      currentUserIdProvider.overrideWithValue(1),
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
       coachRepositoryProvider.overrideWithValue(_HistoryCoachRepository()),
@@ -196,6 +244,7 @@ void main() {
 
   testWidgets('Coach warns when a saved chat cannot be deleted', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
+      currentUserIdProvider.overrideWithValue(1),
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
       coachRepositoryProvider.overrideWithValue(_HistoryCoachRepository()),
@@ -216,6 +265,7 @@ void main() {
 
   testWidgets('Coach welcome offers suggested questions', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
+      currentUserIdProvider.overrideWithValue(1),
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: true, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
       coachRepositoryProvider.overrideWithValue(_FakeCoachRepository(const [])),
@@ -250,6 +300,239 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('Atleta con nombre largo 3 (tú)'), findsOneWidget);
     expect(find.text('ZONA DE DESCENSO'), findsOneWidget);
+    await _finish(tester);
+  });
+
+  testWidgets('Ranking podium renders 3 athletes on phone width without vertical overflow', (tester) async {
+    final entries = [
+      LeaderboardEntry(position: 1, userId: 1, username: 'ana', displayName: 'Ana Campeona',
+        currentRank: 'ELITE', rankPoints: 5800, best1RM: 150),
+      LeaderboardEntry(position: 2, userId: 2, username: 'luis', displayName: 'Luis Segundo',
+        currentRank: 'DIAMOND', rankPoints: 4400, best1RM: 130),
+      LeaderboardEntry(position: 3, userId: 3, username: 'eva', displayName: 'Eva Tercera',
+        currentRank: 'PLATINUM_2', rankPoints: 2600, best1RM: 115),
+    ];
+    await _pumpPhone(tester, const RankingScreen(), [
+      authRepositoryProvider.overrideWithValue(_FakeAuthRepository()),
+      myRanksProvider.overrideWith((ref) async => const []),
+      leaderboardProvider.overrideWith((ref, muscle) async => entries),
+    ]);
+
+    await tester.tap(find.text('Clasificación'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(find.text('Ana Campeona'), findsOneWidget);
+    expect(find.text('5800 pts'), findsOneWidget);
+    expect(find.text('Luis Segundo'), findsOneWidget);
+    expect(find.text('Eva Tercera'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('RichMessage handles unmatched bold markers and double-digit list items', (tester) async {
+    await _pumpPhone(tester, const Scaffold(body: Padding(
+      padding: EdgeInsets.all(16),
+      child: RichMessage('Precio **sin cerrar y **negrita** ok\n10. Décimo paso'),
+    )), const []);
+
+    expect(find.text('10.'), findsOneWidget);
+    expect(find.textContaining('Décimo paso', findRichText: true), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('XpBar expands to available width and Pressable exposes button semantics', (tester) async {
+    var tapped = false;
+    await _pumpPhone(tester, Scaffold(body: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(children: [
+        const XpBar(0.6),
+        const SizedBox(height: 16),
+        Pressable(onTap: () => tapped = true, child: const Text('Acción')),
+      ]),
+    )), const []);
+
+    final barSize = tester.getSize(find.byType(XpBar));
+    expect(barSize.width, greaterThan(200));
+
+    await tester.tap(find.text('Acción'));
+    await tester.pump();
+    expect(tapped, isTrue);
+    await _finish(tester);
+  });
+
+  testWidgets('StatsScreen renders ErrorState cards on phone width without RenderFlex overflow', (tester) async {
+    await _pumpPhone(tester, const StatsScreen(), [
+      weeklyVolumeProvider.overrideWith((ref) => Future.error('offline')),
+      muscleDistributionProvider.overrideWith((ref) => Future.error('offline')),
+      personalRecordsProvider.overrideWith((ref) => Future.error('offline')),
+      weeklySummaryProvider.overrideWith((ref) => Future.error('offline')),
+    ]);
+
+    expect(find.text('Algo ha fallado'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('LoginScreen keeps form mounted and displays error SnackBar on failed login', (tester) async {
+    await _pumpPhone(tester, const LoginScreen(), [
+      authRepositoryProvider.overrideWithValue(_FakeAuthRepository(failLogin: true)),
+    ]);
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'ana');
+    await tester.enterText(find.byType(TextFormField).at(1), 'wrongpass');
+    await tester.tap(find.text('Iniciar sesión'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Credenciales inválidas'), findsOneWidget);
+    expect(find.text('ana'), findsOneWidget);
+    await _finish(tester);
+  });
+
+  testWidgets('FormScannerScreen runs simulator HUD and counts reps without layout overflow', (tester) async {
+    await _pumpPhone(
+      tester,
+      const FormScannerScreen(
+        args: FormScannerArgs(exerciseName: 'Sentadilla con barra', startInSimulator: true),
+      ),
+      const [],
+    );
+    await tester.pump(const Duration(seconds: 3));
+
+    expect(find.text('Sentadilla con barra'), findsOneWidget);
+    expect(find.text('REPS'), findsOneWidget);
+    expect(find.text('TÉCNICA'), findsOneWidget);
+    expect(find.text('VBT / RIR'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('BossFightScreen renders Boss arena, HP bar and leaderboard on phone width', (tester) async {
+    final boss = BossFight.fromJson({
+      'id': 1,
+      'weekStart': '2026-11-23',
+      'name': 'Titán de Hierro',
+      'title': 'El Coloso del Press',
+      'theme': 'FIRE',
+      'maxHp': 50000,
+      'currentHp': 28500,
+      'hpPercent': 57.0,
+      'defeated': false,
+      'rewardXp': 250,
+      'totalContributors': 3,
+      'myDamage': 6400,
+      'leaderboard': [
+        {
+          'userId': 1,
+          'username': 'ana',
+          'displayName': 'Ana Titan',
+          'totalDamage': 6400,
+          'hits': 2,
+          'criticalHits': 1,
+          'sharePercent': 42.0,
+          'me': true,
+        },
+      ],
+      'recentHits': [
+        {
+          'id': 1,
+          'bossId': 1,
+          'bossName': 'Titán de Hierro',
+          'bossCurrentHp': 28500,
+          'bossMaxHp': 50000,
+          'bossDefeated': false,
+          'justDefeated': false,
+          'userId': 1,
+          'username': 'ana',
+          'damage': 3200,
+          'critical': true,
+          'verifiedBonus': true,
+          'headline': '¡CRÍTICO + TÉCNICA! Ana Titan infligió -3200 HP',
+        },
+      ],
+    });
+    await _pumpPhone(tester, const BossFightScreen(), [
+      authRepositoryProvider.overrideWithValue(_FakeAuthRepository()),
+      currentBossProvider.overrideWith((ref) async => boss),
+      bossHistoryProvider.overrideWith((ref) async => [boss]),
+    ]);
+
+    expect(find.text('TITÁN DE HIERRO'), findsOneWidget);
+    expect(find.text('57.0%'), findsOneWidget);
+    expect(find.text('Ana Titan (Tú)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('AthleteCardScreen renders 3D holographic card and handles drag tilt', (tester) async {
+    await _pumpPhone(tester, const AthleteCardScreen(), [
+      myProfileProvider.overrideWith((ref) async => UserProfile(
+            id: 1,
+            username: 'ana',
+            displayName: 'Ana Strong',
+            createdAt: '2026-01-01',
+            totalWorkouts: 42,
+            fitnessGoal: 'STRENGTH',
+            weeklyGoal: 4,
+            onboardingCompleted: true,
+          )),
+      myRanksProvider.overrideWith((ref) async => [
+            UserRank(muscleGroup: 'CHEST', currentRank: 'GOLD_2', rankPoints: 1400, best1RM: 90, totalVolume: 12000),
+          ]),
+      personalRecordsProvider.overrideWith((ref) async => [
+            PersonalRecord(
+              exerciseId: 1,
+              exerciseName: 'Press Banca',
+              muscleGroup: 'CHEST',
+              best1RM: 110,
+              maxWeight: 95,
+              maxReps: 5,
+              verified: true,
+              bestFormScore: 94,
+            ),
+          ]),
+      progressProvider.overrideWith((ref) async => Progress.fromJson({
+            'level': {'level': 8, 'totalXp': 5200, 'levelXp': 400, 'levelXpNeeded': 900},
+            'weekXp': 720,
+            'league': 'GOLD',
+            'leaguePosition': 2,
+            'leagueSize': 8,
+          })),
+      streakProvider.overrideWith((ref) async => Streak.fromJson({
+            'currentStreak': 5,
+            'longestStreak': 12,
+            'multiplier': 1.1,
+          })),
+      recoveryProvider.overrideWith((ref) async => const Recovery(overall: 85, muscles: [])),
+    ]);
+
+    expect(find.text('ANA STRONG'), findsOneWidget);
+    expect(find.text('TITÁN DE FUERZA'), findsOneWidget);
+    expect(find.text('1 PRs VERIFICADOS'), findsOneWidget);
+    await tester.drag(find.text('ANA STRONG'), const Offset(40, -25));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
+
+  testWidgets('PlateCalculatorSheet renders barbell plates and adjusts weight cleanly', (tester) async {
+    await _pumpPhone(
+      tester,
+      const Scaffold(body: PlateCalculatorSheet(initialWeight: 100)),
+      const [],
+    );
+
+    expect(find.text('Calculadora visual de discos'), findsOneWidget);
+    expect(find.text('100 kg'), findsOneWidget);
+    expect(find.text('1× 25 kg / lado'), findsOneWidget);
+    expect(find.text('1× 15 kg / lado'), findsOneWidget);
+
+    await tester.tap(find.text('+10'));
+    await tester.pump();
+    expect(find.text('110 kg'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await _finish(tester);
   });
 }

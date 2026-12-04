@@ -7,33 +7,48 @@ import static org.junit.jupiter.api.Assertions.*;
 class RankCalculatorTest {
 
     @Test
-    void calculateRankPoints_perfectStats_returnsMax() {
+    void calculateRankPoints_perfectStats_returnsMaxAndElite() {
         int points = RankCalculator.calculateRankPoints(200, 200, 50000, 50000, 12);
-        // (1000*0.5) + (1000*0.3) + (1000*0.2) = 1000
-        assertEquals(1000, points);
+        assertEquals(6000, points);
+        assertEquals(Rank.ELITE, RankCalculator.getRankFromPoints(points));
     }
 
     @Test
-    void calculateRankPoints_halfStats() {
+    void calculateRankPoints_halfStats_reachesGold() {
         int points = RankCalculator.calculateRankPoints(100, 200, 25000, 50000, 6);
-        // (500*0.5) + (500*0.3) + (500*0.2) = 500
-        assertEquals(500, points);
+        // combined = 0.5 -> 0.5^2 * 6000 = 1500 (GOLD_2)
+        assertEquals(1500, points);
+        assertEquals(Rank.GOLD_2, RankCalculator.getRankFromPoints(points));
     }
 
     @Test
-    void calculateRankPoints_zeroP99_returnsZero() {
+    void calculateRankPoints_highStats_reachPlatinumAndDiamond() {
+        int platPoints = RankCalculator.calculateRankPoints(150, 200, 37500, 50000, 9);
+        assertEquals(3375, platPoints);
+        assertEquals(Rank.PLATINUM_3, RankCalculator.getRankFromPoints(platPoints));
+
+        int diamondPoints = RankCalculator.calculateRankPoints(170, 200, 42500, 50000, 11);
+        assertEquals(Rank.DIAMOND, RankCalculator.getRankFromPoints(diamondPoints));
+    }
+
+    @Test
+    void calculateRankPoints_zeroP99_usesConsistencyOnly() {
         int points = RankCalculator.calculateRankPoints(100, 0, 5000, 0, 5);
-        // (0) + (0) + (min(5/12*1000,1000)*0.2) = 83
-        int expected = (int) (Math.min((5 / 12.0) * 1000, 1000) * 0.2);
+        double combined = (5.0 / 12.0) * 0.2;
+        int expected = (int) Math.round(combined * combined * RankCalculator.MAX_RANK_POINTS);
         assertEquals(expected, points);
     }
 
     @Test
-    void calculateRankPoints_consistencyCappedAt1000() {
+    void calculateRankPoints_consistencyCappedAtMax() {
         int points = RankCalculator.calculateRankPoints(200, 200, 50000, 50000, 30);
-        // consistency = min(30/12*1000, 1000) = 1000
-        // same as perfect
-        assertEquals(1000, points);
+        assertEquals(6000, points);
+    }
+
+    @Test
+    void calculateRankPoints_negativeInputsAreClampedToZero() {
+        int points = RankCalculator.calculateRankPoints(-10, 200, -100, 50000, -3);
+        assertEquals(0, points);
     }
 
     @Test

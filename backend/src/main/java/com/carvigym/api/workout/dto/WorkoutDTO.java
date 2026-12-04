@@ -1,5 +1,6 @@
 package com.carvigym.api.workout.dto;
 
+import com.carvigym.api.boss.dto.BossHitDTO;
 import com.carvigym.api.progress.dto.XpAwardDTO;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,7 +23,10 @@ public class WorkoutDTO {
     private Boolean isLive;
     private Integer durationMinutes;
     private Double totalVolume;
+    private Long routineId;
     private List<WorkoutSetDTO> sets;
     /** Only filled in the response to finishing the workout. */
     private XpAwardDTO xpAward;
+    /** Only filled in the response to finishing the workout. */
+    private BossHitDTO bossHit;
 }

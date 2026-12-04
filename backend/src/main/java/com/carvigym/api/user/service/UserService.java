@@ -2,6 +2,7 @@ package com.carvigym.api.user.service;
 
 import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.common.util.PaginationUtils;
 import com.carvigym.api.social.repository.FollowRepository;
 import com.carvigym.api.upload.service.FileStorageService;
 import com.carvigym.api.user.dto.UpdateProfileRequest;
@@ -9,12 +10,14 @@ import com.carvigym.api.user.dto.UserProfileDTO;
 import com.carvigym.api.user.dto.UserSummaryDTO;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import com.carvigym.api.wellness.service.WellnessService;
 import com.carvigym.api.workout.repository.WorkoutRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -25,11 +28,14 @@ public class UserService {
     private final WorkoutRepository workoutRepository;
     private final FileStorageService fileStorageService;
     private final FollowRepository followRepository;
+    private final WellnessService wellnessService;
 
+    @Transactional(readOnly = true)
     public UserProfileDTO getProfile(Long userId) {
         return getProfile(userId, userId);
     }
 
+    @Transactional(readOnly = true)
     public UserProfileDTO getProfile(Long userId, Long viewerId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
@@ -42,11 +48,13 @@ public class UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
 
         if (request.getDisplayName() != null) {
-            user.setDisplayName(request.getDisplayName());
+            user.setDisplayName(request.getDisplayName().trim());
         }
         if (request.getBio() != null) {
-            user.setBio(request.getBio());
+            user.setBio(request.getBio().trim());
         }
+        boolean goalChanged = request.getFitnessGoal() != null
+                && !request.getFitnessGoal().equals(user.getFitnessGoal());
         if (request.getFitnessGoal() != null) {
             user.setFitnessGoal(request.getFitnessGoal());
         }
@@ -61,6 +69,9 @@ public class UserService {
         }
 
         user = userRepository.save(user);
+        if (goalChanged) {
+            wellnessService.recalculateTodayTargetsIfPresent(user);
+        }
         return toProfileDTO(user, userId);
     }
 
@@ -69,19 +80,45 @@ public class UserService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
 
-        if (user.getProfileImageUrl() != null) {
-            fileStorageService.deleteFile(user.getProfileImageUrl());
-        }
-
+        String previousAvatar = user.getProfileImageUrl();
         String imageUrl = fileStorageService.storeFile(file, "avatars");
         user.setProfileImageUrl(imageUrl);
         user = userRepository.save(user);
 
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    if (previousAvatar != null) {
+                        fileStorageService.deleteFile(previousAvatar);
+                    }
+                }
+
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        fileStorageService.deleteFile(imageUrl);
+                    }
+                }
+            });
+        } else if (previousAvatar != null) {
+            fileStorageService.deleteFile(previousAvatar);
+        }
+
         return toProfileDTO(user, userId);
     }
 
+    @Transactional(readOnly = true)
     public PagedResponse<UserSummaryDTO> searchUsers(String query, int page, int size) {
-        Page<User> users = userRepository.searchUsers(query, PageRequest.of(page, size));
+        var pageable = PaginationUtils.of(page, size);
+        if (query == null || query.isBlank()) {
+            return new PagedResponse<>(java.util.List.of(), pageable.getPageNumber(), pageable.getPageSize(), 0, 0, true);
+        }
+        String escaped = query.trim()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+        Page<User> users = userRepository.searchUsers(escaped, pageable);
         return new PagedResponse<>(
                 users.map(this::toSummaryDTO).getContent(),
                 users.getNumber(),
@@ -114,6 +151,7 @@ public class UserService {
                 .experienceLevel(user.getExperienceLevel())
                 .weeklyGoal(user.getWeeklyGoal())
                 .onboardingCompleted(user.getOnboardingCompleted())
+                .deloadShieldUntil(user.getDeloadShieldUntil())
                 .build();
     }
 

@@ -47,8 +47,10 @@ public class GamificationController {
     }
 
     @GetMapping("/challenges/{id}/leaderboard")
-    public ResponseEntity<List<ChallengeLeaderboardDTO>> getChallengeLeaderboard(@PathVariable Long id) {
-        return ResponseEntity.ok(challengeService.getChallengeLeaderboard(id));
+    public ResponseEntity<List<ChallengeLeaderboardDTO>> getChallengeLeaderboard(
+            @PathVariable Long id,
+            @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(challengeService.getChallengeLeaderboard(id, user.getId()));
     }
 
     @PostMapping("/challenges/{id}/join")

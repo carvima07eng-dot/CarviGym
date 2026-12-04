@@ -1,6 +1,7 @@
 package com.carvigym.api.friends.service;
 
 import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.friends.dto.ReminderCreateRequest;
 import com.carvigym.api.friends.dto.ReminderDTO;
@@ -38,6 +39,7 @@ public class ReminderService {
         return toDTO(reminder);
     }
 
+    @Transactional(readOnly = true)
     public List<ReminderDTO> getReminders(Long userId) {
         return reminderRepository.findByReceiverIdOrderByCreatedAtDesc(userId)
                 .stream().map(this::toDTO).collect(Collectors.toList());
@@ -48,7 +50,7 @@ public class ReminderService {
         Reminder reminder = reminderRepository.findById(reminderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Recordatorio no encontrado"));
         if (!reminder.getReceiver().getId().equals(userId))
-            throw new BadRequestException("No puedes marcar este recordatorio");
+            throw new ForbiddenException("No puedes marcar este recordatorio");
         reminder.setIsRead(true);
         reminderRepository.save(reminder);
     }

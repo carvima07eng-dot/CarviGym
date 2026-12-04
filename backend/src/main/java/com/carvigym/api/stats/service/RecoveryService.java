@@ -1,15 +1,21 @@
 package com.carvigym.api.stats.service;
 
+import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.entity.ExerciseCategory;
 import com.carvigym.api.exercise.entity.MuscleGroup;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
+import com.carvigym.api.stats.dto.BiomechanicsDTO;
 import com.carvigym.api.stats.dto.MuscleRecoveryDTO;
 import com.carvigym.api.stats.dto.RecoveryDTO;
 import com.carvigym.api.stats.dto.SuggestedExerciseDTO;
 import com.carvigym.api.stats.dto.WorkoutSuggestionDTO;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import com.carvigym.api.wellness.entity.DailyWellnessLog;
+import com.carvigym.api.wellness.repository.DailyWellnessLogRepository;
+import com.carvigym.api.wellness.service.WellnessService;
 import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
@@ -17,7 +23,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -36,6 +44,16 @@ public class RecoveryService {
     /** Below this much fatigue a muscle counts as fresh. */
     static final double FRESH_FATIGUE = 15;
     static final int WINDOW_HOURS = 120;
+    static final int BIOMECHANICS_WINDOW_DAYS = 14;
+    static final int DELOAD_SHIELD_DAYS = 7;
+    static final int DELOAD_COOLDOWN_DAYS = 21;
+
+    private static final Set<MuscleGroup> PUSH_MUSCLES = EnumSet.of(CHEST, SHOULDERS, TRICEPS);
+    private static final Set<MuscleGroup> PULL_MUSCLES = EnumSet.of(BACK, LATS, BICEPS, TRAPS);
+    private static final Set<MuscleGroup> UPPER_MUSCLES = EnumSet.of(
+            CHEST, BACK, LATS, SHOULDERS, BICEPS, TRICEPS, TRAPS, FOREARMS);
+    private static final Set<MuscleGroup> LOWER_MUSCLES = EnumSet.of(
+            QUADRICEPS, HAMSTRINGS, GLUTES, CALVES);
 
     private static final Map<MuscleGroup, String> NAMES = Map.ofEntries(
             Map.entry(CHEST, "pecho"), Map.entry(BACK, "espalda"), Map.entry(SHOULDERS, "hombros"),
@@ -64,6 +82,7 @@ public class RecoveryService {
     private final WorkoutSetRepository workoutSetRepository;
     private final ExerciseRepository exerciseRepository;
     private final UserRepository userRepository;
+    private final DailyWellnessLogRepository wellnessLogRepository;
 
     /** Hours for a muscle's fatigue to fall to 1/e; bigger muscles take longer. */
     static double tau(MuscleGroup muscle) {
@@ -74,11 +93,16 @@ public class RecoveryService {
         };
     }
 
-    /** Fatigue of a muscle given how many hours ago each of its sets was done. */
-    static double fatigue(MuscleGroup muscle, Collection<Double> hoursAgo) {
+    /** Uncapped fatigue load used to calculate realistic recovery hours for high-volume sessions. */
+    static double rawFatigue(MuscleGroup muscle, Collection<Double> hoursAgo) {
         double load = 0;
         for (double h : hoursAgo) load += Math.exp(-Math.max(h, 0) / tau(muscle));
-        return Math.min(100, load * FATIGUE_PER_SET);
+        return load * FATIGUE_PER_SET;
+    }
+
+    /** Fatigue of a muscle given how many hours ago each of its sets was done, capped at 100. */
+    static double fatigue(MuscleGroup muscle, Collection<Double> hoursAgo) {
+        return Math.min(100, rawFatigue(muscle, hoursAgo));
     }
 
     static int hoursUntilFresh(MuscleGroup muscle, double fatigue) {
@@ -97,12 +121,53 @@ public class RecoveryService {
         return computeRecovery(userId, LocalDateTime.now());
     }
 
+    @Transactional
+    public BiomechanicsDTO activateDeloadShield(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        LocalDate today = LocalDate.now();
+        if (user.getDeloadShieldUntil() != null && !today.isAfter(user.getDeloadShieldUntil())) {
+            throw new BadRequestException("Ya tienes el Escudo de Descarga activo hasta el " + user.getDeloadShieldUntil());
+        }
+        if (user.getDeloadShieldLastUsed() != null) {
+            LocalDate nextAvailable = user.getDeloadShieldLastUsed().plusDays(DELOAD_COOLDOWN_DAYS);
+            if (today.isBefore(nextAvailable)) {
+                long daysLeft = ChronoUnit.DAYS.between(today, nextAvailable);
+                throw new BadRequestException("El Escudo de Descarga estará disponible de nuevo en " + daysLeft + " días");
+            }
+        }
+        user.setDeloadShieldLastUsed(today);
+        user.setDeloadShieldUntil(today.plusDays(DELOAD_SHIELD_DAYS - 1L));
+        userRepository.save(user);
+        return computeRecovery(userId, LocalDateTime.now()).getBiomechanics();
+    }
+
     RecoveryDTO computeRecovery(Long userId, LocalDateTime now) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+
         Map<MuscleGroup, List<Double>> hoursByMuscle = new EnumMap<>(MuscleGroup.class);
-        for (WorkoutSet s : workoutSetRepository.findByUserSince(userId, now.minusHours(WINDOW_HOURS))) {
+        List<WorkoutSet> recent14d = workoutSetRepository.findByUserSince(userId, now.minusDays(BIOMECHANICS_WINDOW_DAYS));
+        int pushSets = 0;
+        int pullSets = 0;
+        int upperSets = 0;
+        int lowerSets = 0;
+        int setsLast7Days = 0;
+
+        for (WorkoutSet s : recent14d) {
             if (s.getCompletedAt() == null) continue;
             double hours = Duration.between(s.getCompletedAt(), now).toMinutes() / 60.0;
-            hoursByMuscle.computeIfAbsent(s.getExercise().getMuscleGroup(), m -> new ArrayList<>()).add(hours);
+            MuscleGroup mg = s.getExercise().getMuscleGroup();
+            if (hours <= WINDOW_HOURS) {
+                hoursByMuscle.computeIfAbsent(mg, m -> new ArrayList<>()).add(hours);
+            }
+            if (hours <= 168.0) {
+                setsLast7Days++;
+            }
+            if (PUSH_MUSCLES.contains(mg)) pushSets++;
+            if (PULL_MUSCLES.contains(mg)) pullSets++;
+            if (UPPER_MUSCLES.contains(mg)) upperSets++;
+            if (LOWER_MUSCLES.contains(mg)) lowerSets++;
         }
         Map<MuscleGroup, LocalDateTime> lastTrained = new EnumMap<>(MuscleGroup.class);
         for (Object[] row : workoutSetRepository.findLastTrainedByMuscle(userId)) {
@@ -113,35 +178,113 @@ public class RecoveryService {
         List<MuscleRecoveryDTO> muscles = new ArrayList<>();
         for (MuscleGroup m : MuscleGroup.values()) {
             List<Double> hours = hoursByMuscle.getOrDefault(m, List.of());
-            double f = fatigue(m, hours);
+            double raw = rawFatigue(m, hours);
+            double f = Math.min(100, raw);
             int r = (int) Math.round(100 - f);
             recovery.put(m, r);
             muscles.add(MuscleRecoveryDTO.builder()
                     .muscleGroup(m.name())
                     .recovery(r)
                     .status(status(r))
-                    .hoursUntilFresh(hoursUntilFresh(m, f))
+                    .hoursUntilFresh(hoursUntilFresh(m, raw))
                     .recentSets((int) hours.stream().filter(h -> h <= 72).count())
                     .lastTrainedAt(lastTrained.get(m))
                     .build());
         }
         int overall = (int) Math.round(recovery.values().stream().mapToInt(Integer::intValue).average().orElse(100));
+        BiomechanicsDTO biomechanics = buildBiomechanics(
+                user, now.toLocalDate(), overall, pushSets, pullSets, upperSets, lowerSets, setsLast7Days);
+
+        Integer todayReadiness = wellnessLogRepository.findByUserIdAndLogDate(userId, now.toLocalDate())
+                .filter(l -> Boolean.TRUE.equals(l.getWellbeingCheckInLogged()))
+                .map(WellnessService::computeReadinessScore)
+                .orElse(null);
 
         return RecoveryDTO.builder()
                 .overall(overall)
                 .muscles(muscles)
-                .suggestion(suggest(userId, recovery, lastTrained, now))
+                .suggestion(suggest(user, recovery, lastTrained, now, biomechanics.isDeloadShieldActive(), todayReadiness))
+                .biomechanics(biomechanics)
                 .build();
     }
 
-    private WorkoutSuggestionDTO suggest(Long userId, Map<MuscleGroup, Integer> recovery,
-                                         Map<MuscleGroup, LocalDateTime> lastTrained, LocalDateTime now) {
+    static BiomechanicsDTO buildBiomechanics(User user, LocalDate today, int overallRecovery,
+                                             int pushSets, int pullSets, int upperSets,
+                                             int lowerSets, int setsLast7Days) {
+        double pushPullRatio = pullSets > 0
+                ? Math.round(((double) pushSets / pullSets) * 100.0) / 100.0
+                : (pushSets > 0 ? pushSets : 1.0);
+        double upperLowerRatio = lowerSets > 0
+                ? Math.round(((double) upperSets / lowerSets) * 100.0) / 100.0
+                : (upperSets > 0 ? upperSets : 1.0);
+
+        List<String> alerts = new ArrayList<>();
+        double penalty = 0.0;
+
+        if (pushSets + pullSets >= 6) {
+            if (pushSets > pullSets * 1.65) {
+                alerts.add("Desequilibrio Empuje/Tirón (" + pushSets + " vs " + pullSets
+                        + " series en 14d): riesgo de sobrecarga anterior de hombro. Añade remos o jalones.");
+                penalty += Math.min(35.0, (pushPullRatio - 1.3) * 18.0);
+            } else if (pullSets > pushSets * 1.85) {
+                alerts.add("Alta dominancia de Tirón vs Empuje (" + pullSets + " vs " + pushSets
+                        + " series en 14d). Equilibra con press o fondos.");
+                penalty += Math.min(25.0, ((double) pullSets / Math.max(1, pushSets) - 1.5) * 15.0);
+            }
+        }
+        if (upperSets + lowerSets >= 8) {
+            if (upperSets > lowerSets * 2.3) {
+                alerts.add("Tren superior domina sobre pierna (" + upperSets + " vs " + lowerSets
+                        + " series en 14d). Prioriza una sesión de tren inferior.");
+                penalty += Math.min(35.0, (upperLowerRatio - 1.8) * 14.0);
+            } else if (lowerSets > upperSets * 2.3) {
+                alerts.add("Carga muy alta en tren inferior (" + lowerSets + " vs " + upperSets
+                        + " series en 14d). Vigila fatiga lumbar y de cadera.");
+                penalty += Math.min(25.0, ((double) lowerSets / Math.max(1, upperSets) - 1.8) * 12.0);
+            }
+        }
+
+        boolean deloadRecommended = overallRecovery < 55 || setsLast7Days >= 85;
+        boolean shieldActive = user.getDeloadShieldUntil() != null && !today.isAfter(user.getDeloadShieldUntil());
+        int cooldownDays = 0;
+        if (!shieldActive && user.getDeloadShieldLastUsed() != null) {
+            LocalDate nextAvailable = user.getDeloadShieldLastUsed().plusDays(DELOAD_COOLDOWN_DAYS);
+            if (today.isBefore(nextAvailable)) {
+                cooldownDays = (int) ChronoUnit.DAYS.between(today, nextAvailable);
+            }
+        }
+        if (deloadRecommended && !shieldActive) {
+            alerts.add("Fatiga acumulada alta (" + setsLast7Days
+                    + " series en 7d). Activa el Escudo de Descarga 7 días para supercompensar sin perder racha ni liga.");
+        }
+
+        int balanceScore = (int) Math.max(0, Math.min(100, Math.round(100.0 - penalty)));
+
+        return BiomechanicsDTO.builder()
+                .pushSets(pushSets)
+                .pullSets(pullSets)
+                .pushPullRatio(pushPullRatio)
+                .upperSets(upperSets)
+                .lowerSets(lowerSets)
+                .upperLowerRatio(upperLowerRatio)
+                .setsLast7Days(setsLast7Days)
+                .balanceScore(balanceScore)
+                .alerts(alerts)
+                .deloadRecommended(deloadRecommended)
+                .deloadShieldActive(shieldActive)
+                .deloadShieldUntil(user.getDeloadShieldUntil())
+                .deloadCooldownDays(cooldownDays)
+                .build();
+    }
+
+    private WorkoutSuggestionDTO suggest(User user, Map<MuscleGroup, Integer> recovery,
+                                         Map<MuscleGroup, LocalDateTime> lastTrained, LocalDateTime now,
+                                         boolean deloadShieldActive, Integer todayWellnessReadiness) {
         Template best = null;
         int bestReadiness = 0;
         double bestScore = Double.NEGATIVE_INFINITY;
         for (Template t : TEMPLATES) {
             int readiness = readiness(t, recovery);
-            // Among equally recovered options prefer whatever has waited longest (up to a week)
             double daysIdle = t.muscles().stream()
                     .map(m -> lastTrained.get(m) == null ? 7.0
                             : Math.min(7.0, Duration.between(lastTrained.get(m), now).toHours() / 24.0))
@@ -165,16 +308,34 @@ public class RecoveryService {
                     .build();
         }
 
+        boolean lowWellness = todayWellnessReadiness != null && todayWellnessReadiness < 50;
+        int setReduction = deloadShieldActive ? 2 : (lowWellness ? 1 : 0);
+        int effectiveReadiness = todayWellnessReadiness != null
+                ? Math.min(bestReadiness, (bestReadiness + todayWellnessReadiness) / 2)
+                : bestReadiness;
+
         List<String> names = best.muscles().stream().distinct().map(NAMES::get).collect(Collectors.toList());
-        String reason = (bestReadiness >= 85 ? "Listos al " + bestReadiness + " %: " : "Lo más recuperado (" + bestReadiness + " %): ")
-                + joinSpanish(names) + ".";
+        String title = deloadShieldActive
+                ? best.title() + " (Semana de descarga)"
+                : (lowWellness ? best.title() + " (Volumen moderado)" : best.title());
+        String reason;
+        if (deloadShieldActive) {
+            reason = "Escudo de Descarga activo: baja volumen a 2 series y trabaja al 65 % de carga técnica en "
+                    + joinSpanish(names) + ".";
+        } else if (lowWellness) {
+            reason = "Readiness de bienestar en " + todayWellnessReadiness + "/100: reducimos 1 serie para cuidar tu recuperación en "
+                    + joinSpanish(names) + ".";
+        } else {
+            reason = (bestReadiness >= 85 ? "Listos al " + bestReadiness + " %: " : "Lo más recuperado (" + bestReadiness + " %): ")
+                    + joinSpanish(names) + ".";
+        }
         return WorkoutSuggestionDTO.builder()
                 .type(best.type())
-                .title(best.title())
+                .title(title)
                 .reason(reason)
-                .readiness(bestReadiness)
+                .readiness(effectiveReadiness)
                 .muscles(best.muscles().stream().distinct().map(Enum::name).collect(Collectors.toList()))
-                .exercises(pickExercises(userId, best))
+                .exercises(pickExercises(user, best, setReduction))
                 .build();
     }
 
@@ -188,8 +349,8 @@ public class RecoveryService {
     }
 
     /** The user's most used exercises per muscle first, then compound lifts from the catalogue. */
-    private List<SuggestedExerciseDTO> pickExercises(Long userId, Template template) {
-        User user = userRepository.findById(userId).orElseThrow();
+    private List<SuggestedExerciseDTO> pickExercises(User user, Template template, int setReduction) {
+        Long userId = user.getId();
         Map<Long, Long> usage = new HashMap<>();
         for (Object[] row : workoutSetRepository.countSetsByExercise(userId)) {
             usage.put((Long) row[0], (Long) row[1]);
@@ -208,12 +369,16 @@ public class RecoveryService {
             default -> 90;
         };
 
+        Map<MuscleGroup, List<Exercise>> exercisesByMuscle = exerciseRepository
+                .findByMuscleGroupIn(template.muscles()).stream()
+                .filter(e -> Boolean.TRUE.equals(e.getIsDefault())
+                        || (e.getCreatedBy() != null && e.getCreatedBy().getId().equals(userId)))
+                .collect(Collectors.groupingBy(Exercise::getMuscleGroup));
+
         Set<Long> used = new HashSet<>();
         List<SuggestedExerciseDTO> picked = new ArrayList<>();
         for (Slot slot : template.slots()) {
-            List<Exercise> candidates = exerciseRepository.findByMuscleGroup(slot.muscle()).stream()
-                    .filter(e -> Boolean.TRUE.equals(e.getIsDefault())
-                            || (e.getCreatedBy() != null && e.getCreatedBy().getId().equals(userId)))
+            List<Exercise> candidates = exercisesByMuscle.getOrDefault(slot.muscle(), List.of()).stream()
                     .filter(e -> !used.contains(e.getId()))
                     .sorted(Comparator.comparingLong((Exercise e) -> usage.getOrDefault(e.getId(), 0L)).reversed()
                             .thenComparing(e -> e.getCategory() == ExerciseCategory.COMPOUND ? 0 : 1)
@@ -223,12 +388,14 @@ public class RecoveryService {
             for (Exercise e : candidates) {
                 used.add(e.getId());
                 boolean compound = e.getCategory() == ExerciseCategory.COMPOUND;
+                int baseSets = compound && "STRENGTH".equals(goal) ? 4 : 3;
+                int adjustedSets = Math.max(2, baseSets - setReduction);
                 picked.add(SuggestedExerciseDTO.builder()
                         .exerciseId(e.getId())
                         .name(e.getName())
                         .muscleGroup(e.getMuscleGroup().name())
                         .category(e.getCategory().name())
-                        .sets(compound && "STRENGTH".equals(goal) ? 4 : 3)
+                        .sets(adjustedSets)
                         .reps(reps)
                         .restSeconds(compound ? rest : Math.max(45, rest - 30))
                         .build());

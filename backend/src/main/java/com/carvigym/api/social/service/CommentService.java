@@ -1,8 +1,9 @@
 package com.carvigym.api.social.service;
 
 import com.carvigym.api.common.dto.PagedResponse;
-import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.common.util.PaginationUtils;
 import com.carvigym.api.social.dto.CommentCreateRequest;
 import com.carvigym.api.social.dto.CommentDTO;
 import com.carvigym.api.social.entity.Comment;
@@ -12,7 +13,6 @@ import com.carvigym.api.social.repository.PostRepository;
 import com.carvigym.api.user.entity.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,27 +24,34 @@ public class CommentService {
 
     private final CommentRepository commentRepository;
     private final PostRepository postRepository;
+    private final PostService postService;
 
     @Transactional
     public CommentDTO addComment(Long postId, CommentCreateRequest request, User user) {
         Post post = postRepository.findById(postId)
                 .orElseThrow(() -> new ResourceNotFoundException("Publicación no encontrada"));
+        postService.assertCanView(post, user.getId());
 
         Comment comment = Comment.builder()
                 .post(post)
                 .author(user)
-                .content(request.getContent())
+                .content(request.getContent().trim())
                 .build();
 
         comment = commentRepository.save(comment);
-        post.setCommentsCount(post.getCommentsCount() + 1);
-        postRepository.save(post);
+        postRepository.incrementCommentsCount(postId);
 
         return toDTO(comment);
     }
 
-    public PagedResponse<CommentDTO> getComments(Long postId, int page, int size) {
-        Page<Comment> comments = commentRepository.findByPostIdOrderByCreatedAtAsc(postId, PageRequest.of(page, size));
+    @Transactional(readOnly = true)
+    public PagedResponse<CommentDTO> getComments(Long postId, Long viewerId, int page, int size) {
+        Post post = postRepository.findById(postId)
+                .orElseThrow(() -> new ResourceNotFoundException("Publicación no encontrada"));
+        postService.assertCanView(post, viewerId);
+
+        Page<Comment> comments = commentRepository.findByPostIdOrderByCreatedAtAsc(
+                postId, PaginationUtils.of(page, size));
         return new PagedResponse<>(
                 comments.getContent().stream().map(this::toDTO).collect(Collectors.toList()),
                 comments.getNumber(), comments.getSize(),
@@ -57,15 +64,15 @@ public class CommentService {
         Comment comment = commentRepository.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comentario no encontrado"));
 
-        if (!comment.getAuthor().getId().equals(user.getId())) {
-            throw new BadRequestException("No puedes eliminar un comentario de otro usuario");
+        Post post = comment.getPost();
+        boolean isCommentAuthor = comment.getAuthor().getId().equals(user.getId());
+        boolean isPostAuthor = post.getAuthor().getId().equals(user.getId());
+        if (!isCommentAuthor && !isPostAuthor) {
+            throw new ForbiddenException("No puedes eliminar un comentario de otro usuario");
         }
 
-        Post post = comment.getPost();
-        post.setCommentsCount(Math.max(0, post.getCommentsCount() - 1));
-        postRepository.save(post);
-
         commentRepository.delete(comment);
+        postRepository.decrementCommentsCount(post.getId());
     }
 
     private CommentDTO toDTO(Comment comment) {

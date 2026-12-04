@@ -8,6 +8,7 @@ import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.common.exception.UnauthorizedException;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import io.jsonwebtoken.Claims;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -28,18 +30,28 @@ public class AuthService {
 
     @Transactional
     public AuthResponse register(RegisterRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
+        String username = request.getUsername().trim();
+        if (username.length() < 3 || username.length() > 20) {
+            throw new BadRequestException("El nombre de usuario debe tener entre 3 y 20 caracteres");
+        }
+        String email = request.getEmail().trim().toLowerCase(Locale.ROOT);
+        String displayName = request.getDisplayName() != null && !request.getDisplayName().isBlank()
+                ? request.getDisplayName().trim()
+                : username;
+
+        if (userRepository.existsByUsername(username)) {
             throw new BadRequestException("El nombre de usuario ya está en uso");
         }
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(email)) {
             throw new BadRequestException("El email ya está registrado");
         }
 
         User user = User.builder()
-                .username(request.getUsername())
-                .email(request.getEmail())
+                .username(username)
+                .email(email)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
-                .displayName(request.getDisplayName() != null ? request.getDisplayName() : request.getUsername())
+                .displayName(displayName)
+                .lastSeen(LocalDateTime.now())
                 .build();
 
         user = userRepository.save(user);
@@ -49,35 +61,51 @@ public class AuthService {
 
     @Transactional
     public AuthResponse login(LoginRequest request) {
-        User user = userRepository.findByUsername(request.getUsername())
-                .or(() -> userRepository.findByEmail(request.getUsername()))
+        String identifier = request.getUsername().trim();
+        String lower = identifier.toLowerCase(Locale.ROOT);
+        User user = (identifier.contains("@")
+                ? userRepository.findByEmail(identifier)
+                        .or(() -> userRepository.findByEmail(lower))
+                        .or(() -> userRepository.findByUsername(identifier))
+                : userRepository.findByUsername(identifier)
+                        .or(() -> userRepository.findByEmail(identifier))
+                        .or(() -> userRepository.findByEmail(lower)))
                 .orElseThrow(() -> new UnauthorizedException("Credenciales inválidas"));
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             throw new UnauthorizedException("Credenciales inválidas");
         }
 
-        refreshTokenRepository.deleteExpired(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        user.setLastSeen(now);
+        userRepository.save(user);
+        refreshTokenRepository.deleteExpired(now);
         return buildAuthResponse(user, createRefreshToken(user));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = UnauthorizedException.class)
     public AuthResponse refresh(RefreshRequest request) {
-        String refreshToken = request.getRefreshToken();
+        Claims claims = jwtProvider.parseClaims(request.getRefreshToken())
+                .orElseThrow(() -> new UnauthorizedException("Refresh token inválido o expirado"));
 
-        if (!jwtProvider.validateToken(refreshToken)) {
-            throw new UnauthorizedException("Refresh token inválido o expirado");
-        }
-
-        if (!"refresh".equals(jwtProvider.getTokenType(refreshToken))) {
+        if (!"refresh".equals(claims.get("type", String.class))) {
             throw new UnauthorizedException("Token no es un refresh token");
         }
 
-        Long userId = jwtProvider.getUserIdFromToken(refreshToken);
-        String tokenId = jwtProvider.getTokenId(refreshToken);
+        Long userId;
+        try {
+            userId = Long.parseLong(claims.getSubject());
+        } catch (NumberFormatException e) {
+            throw new UnauthorizedException("Refresh token inválido");
+        }
+        String tokenId = claims.getId();
         RefreshToken session = tokenId == null ? null : refreshTokenRepository.findById(tokenId).orElse(null);
         if (session == null || !session.getUser().getId().equals(userId)) {
             throw new UnauthorizedException("La sesión se ha cerrado, vuelve a iniciar sesión");
+        }
+        if (session.getExpiresAt().isBefore(LocalDateTime.now())) {
+            refreshTokenRepository.delete(session);
+            throw new UnauthorizedException("La sesión ha expirado, vuelve a iniciar sesión");
         }
 
         session.setExpiresAt(refreshTokenExpiry());
@@ -86,13 +114,19 @@ public class AuthService {
 
     @Transactional
     public void logout(String refreshToken) {
-        if (refreshToken == null || !jwtProvider.validateToken(refreshToken)
-                || !"refresh".equals(jwtProvider.getTokenType(refreshToken))) {
+        Claims claims = jwtProvider.parseClaims(refreshToken).orElse(null);
+        if (claims == null || !"refresh".equals(claims.get("type", String.class))) {
             return;
         }
-        String tokenId = jwtProvider.getTokenId(refreshToken);
+        String tokenId = claims.getId();
         if (tokenId != null) {
-            refreshTokenRepository.deleteById(tokenId);
+            refreshTokenRepository.findById(tokenId).ifPresent(session -> {
+                User user = session.getUser();
+                user.setIsOnline(false);
+                user.setLastSeen(LocalDateTime.now());
+                userRepository.save(user);
+                refreshTokenRepository.delete(session);
+            });
         }
     }
 

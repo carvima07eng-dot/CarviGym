@@ -31,8 +31,10 @@ public class ExerciseController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ExerciseDTO> getExercise(@PathVariable Long id) {
-        return ResponseEntity.ok(exerciseService.getExercise(id));
+    public ResponseEntity<ExerciseDTO> getExercise(@PathVariable Long id,
+                                                   @AuthenticationPrincipal User user) {
+        Long userId = user != null ? user.getId() : null;
+        return ResponseEntity.ok(exerciseService.getExercise(id, userId));
     }
 
     @PostMapping

@@ -1,20 +1,22 @@
-package com.carvigym.api.ranking.dto;
+package com.carvigym.api.boss.dto;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.util.List;
-
 @Data
 @AllArgsConstructor
 @NoArgsConstructor
 @Builder
-public class MuscleGroupRankDTO {
+public class BossContributorDTO {
     private Long userId;
     private String username;
     private String displayName;
     private String profileImageUrl;
-    private List<UserRankDTO> ranks;
+    private double totalDamage;
+    private int hits;
+    private int criticalHits;
+    private double sharePercent;
+    private boolean me;
 }

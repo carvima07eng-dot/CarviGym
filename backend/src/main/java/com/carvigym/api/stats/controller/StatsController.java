@@ -1,5 +1,6 @@
 package com.carvigym.api.stats.controller;
 
+import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.stats.dto.*;
 import com.carvigym.api.stats.service.RecoveryService;
 import com.carvigym.api.stats.service.StatsService;
@@ -49,12 +50,28 @@ public class StatsController {
         return ResponseEntity.ok(recoveryService.getRecovery(user.getId()));
     }
 
+    @PostMapping("/deload-shield")
+    public ResponseEntity<BiomechanicsDTO> activateDeloadShield(@AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(recoveryService.activateDeloadShield(user.getId()));
+    }
+
     /** Monthly recap; defaults to the current month. */
     @GetMapping("/wrapped")
     public ResponseEntity<WrappedDTO> getWrapped(@AuthenticationPrincipal User user,
                                                  @RequestParam(required = false) Integer year,
                                                  @RequestParam(required = false) Integer month) {
-        YearMonth period = year != null && month != null ? YearMonth.of(year, month) : YearMonth.now();
+        if ((year == null) != (month == null)) {
+            throw new BadRequestException("Indica tanto el año como el mes");
+        }
+        YearMonth period;
+        if (year != null) {
+            if (year < 2000 || year > 2100 || month < 1 || month > 12) {
+                throw new BadRequestException("Periodo no válido");
+            }
+            period = YearMonth.of(year, month);
+        } else {
+            period = YearMonth.now();
+        }
         return ResponseEntity.ok(wrappedService.getWrapped(user.getId(), period));
     }
 

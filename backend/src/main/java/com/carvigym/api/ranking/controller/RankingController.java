@@ -1,6 +1,7 @@
 package com.carvigym.api.ranking.controller;
 
 import com.carvigym.api.exercise.entity.MuscleGroup;
+import com.carvigym.api.friends.service.FriendService;
 import com.carvigym.api.ranking.dto.LeaderboardDTO;
 import com.carvigym.api.ranking.dto.UserRankDTO;
 import com.carvigym.api.ranking.service.RankingService;
@@ -10,7 +11,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Collections;
 import java.util.List;
 
 @RestController
@@ -19,6 +19,7 @@ import java.util.List;
 public class RankingController {
 
     private final RankingService rankingService;
+    private final FriendService friendService;
 
     @GetMapping("/me")
     public ResponseEntity<List<UserRankDTO>> getMyRanks(@AuthenticationPrincipal User user) {
@@ -40,7 +41,8 @@ public class RankingController {
     public ResponseEntity<List<LeaderboardDTO>> getFriendsLeaderboard(
             @PathVariable MuscleGroup muscleGroup,
             @AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(rankingService.getFriendsLeaderboard(muscleGroup, Collections.emptyList(), user.getId()));
+        List<Long> friendIds = friendService.getFriendIds(user.getId());
+        return ResponseEntity.ok(rankingService.getFriendsLeaderboard(muscleGroup, friendIds, user.getId()));
     }
 
     @GetMapping("/compare/{userId}")

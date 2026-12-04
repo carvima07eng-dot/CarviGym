@@ -13,8 +13,6 @@ import com.carvigym.api.user.repository.UserRepository;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -24,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -43,6 +42,23 @@ public class RankingService {
         LocalDateTime monthStart = now.withDayOfMonth(1).atStartOfDay();
         LocalDateTime monthEnd = now.plusMonths(1).withDayOfMonth(1).atStartOfDay();
 
+        Map<MuscleGroup, Double> global1RMs = new EnumMap<>(MuscleGroup.class);
+        Map<MuscleGroup, Double> globalVolumes = new EnumMap<>(MuscleGroup.class);
+        for (MuscleGroup mg : muscleGroups) {
+            global1RMs.computeIfAbsent(mg, k -> resolveRef1RM(k, workoutSetRepository.findGlobalBest1RMByMuscleGroup(k)));
+            globalVolumes.computeIfAbsent(mg, k -> resolveRefVolume(k,
+                    workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(k, monthStart, monthEnd)));
+        }
+        recalculateRanksWithBenchmarks(userId, muscleGroups, monthStart, monthEnd, global1RMs, globalVolumes);
+    }
+
+    private void recalculateRanksWithBenchmarks(Long userId,
+                                                List<MuscleGroup> muscleGroups,
+                                                LocalDateTime monthStart,
+                                                LocalDateTime monthEnd,
+                                                Map<MuscleGroup, Double> ref1RMs,
+                                                Map<MuscleGroup, Double> refVolumes) {
+        User cachedUser = null;
         for (MuscleGroup mg : muscleGroups) {
             Double best1RM = workoutSetRepository.findBest1RMByUserAndMuscleGroup(userId, mg);
             if (best1RM == null) best1RM = 0.0;
@@ -54,20 +70,23 @@ public class RankingService {
             int daysTrainedThisMonth = workoutSetRepository.countDistinctDaysByUserAndMuscleGroup(
                     userId, mg, monthStart, monthEnd);
 
-            Double p99Best1RM = workoutSetRepository.findGlobalBest1RMByMuscleGroup(mg);
-            if (p99Best1RM == null || p99Best1RM == 0.0) p99Best1RM = best1RM > 0 ? best1RM : 100.0;
-
-            Double p99Volume = workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(mg, monthStart, monthEnd);
-            if (p99Volume == null || p99Volume == 0.0) p99Volume = monthlyVolume > 0 ? monthlyVolume : 10000.0;
+            double p99Best1RM = Math.max(ref1RMs.getOrDefault(mg, baseline1RM(mg)), best1RM);
+            double p99Volume = Math.max(refVolumes.getOrDefault(mg, baselineMonthlyVolume(mg)), monthlyVolume);
 
             int rankPoints = RankCalculator.calculateRankPoints(best1RM, p99Best1RM, monthlyVolume, p99Volume, daysTrainedThisMonth);
             Rank rank = RankCalculator.getRankFromPoints(rankPoints);
 
-            UserMuscleRank umr = rankRepository.findByUserIdAndMuscleGroup(userId, mg)
-                    .orElse(UserMuscleRank.builder()
-                            .user(userRepository.findById(userId).orElseThrow())
-                            .muscleGroup(mg)
-                            .build());
+            UserMuscleRank umr = rankRepository.findByUserIdAndMuscleGroup(userId, mg).orElse(null);
+            if (umr == null) {
+                if (cachedUser == null) {
+                    cachedUser = userRepository.findById(userId)
+                            .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+                }
+                umr = UserMuscleRank.builder()
+                        .user(cachedUser)
+                        .muscleGroup(mg)
+                        .build();
+            }
 
             umr.setRankPoints(rankPoints);
             umr.setCurrentRank(rank);
@@ -78,26 +97,76 @@ public class RankingService {
         }
     }
 
+    private static double resolveRef1RM(MuscleGroup mg, Double globalBest) {
+        double baseline = baseline1RM(mg);
+        return globalBest != null && globalBest > baseline ? globalBest : baseline;
+    }
+
+    private static double resolveRefVolume(MuscleGroup mg, Double globalVol) {
+        double baseline = baselineMonthlyVolume(mg);
+        return globalVol != null && globalVol > baseline ? globalVol : baseline;
+    }
+
+    /** Realistic elite reference floors so solo/local servers also progress naturally Bronze -> Elite. */
+    private static double baseline1RM(MuscleGroup mg) {
+        return switch (mg) {
+            case QUADRICEPS, HAMSTRINGS, GLUTES -> 220.0;
+            case CHEST, BACK, LATS -> 160.0;
+            case SHOULDERS, TRAPS -> 110.0;
+            default -> 80.0;
+        };
+    }
+
+    private static double baselineMonthlyVolume(MuscleGroup mg) {
+        return switch (mg) {
+            case QUADRICEPS, HAMSTRINGS, GLUTES -> 60000.0;
+            case CHEST, BACK, LATS -> 45000.0;
+            case SHOULDERS, TRAPS -> 25000.0;
+            default -> 18000.0;
+        };
+    }
+
     /**
      * Points are relative to the best lifter at the time they are computed, so everyone is
      * re-scored nightly; otherwise early users keep inflated points as others progress.
      */
     @Scheduled(cron = "0 30 3 * * *")
-    @EventListener(ApplicationReadyEvent.class)
     @Transactional
     public void recalculateAllRanks() {
-        Map<Long, List<MuscleGroup>> byUser = rankRepository.findAll().stream()
+        List<UserMuscleRank> all = rankRepository.findAll().stream()
+                .filter(r -> !Boolean.TRUE.equals(r.getUser().getIsDemo()))
+                .toList();
+        if (all.isEmpty()) {
+            return;
+        }
+        LocalDate now = LocalDate.now();
+        LocalDateTime monthStart = now.withDayOfMonth(1).atStartOfDay();
+        LocalDateTime monthEnd = now.plusMonths(1).withDayOfMonth(1).atStartOfDay();
+
+        Map<Long, List<MuscleGroup>> byUser = all.stream()
                 .collect(Collectors.groupingBy(r -> r.getUser().getId(),
                         Collectors.mapping(UserMuscleRank::getMuscleGroup, Collectors.toList())));
-        byUser.forEach(this::recalculateRanks);
+
+        Map<MuscleGroup, Double> ref1RMs = new EnumMap<>(MuscleGroup.class);
+        Map<MuscleGroup, Double> refVolumes = new EnumMap<>(MuscleGroup.class);
+        for (MuscleGroup mg : MuscleGroup.values()) {
+            ref1RMs.put(mg, resolveRef1RM(mg, workoutSetRepository.findGlobalBest1RMByMuscleGroup(mg)));
+            refVolumes.put(mg, resolveRefVolume(mg,
+                    workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(mg, monthStart, monthEnd)));
+        }
+
+        byUser.forEach((uid, groups) ->
+                recalculateRanksWithBenchmarks(uid, groups, monthStart, monthEnd, ref1RMs, refVolumes));
         log.info("Rangos recalculados para {} usuarios", byUser.size());
     }
 
+    @Transactional(readOnly = true)
     public List<UserRankDTO> getMyRanks(Long userId) {
         List<UserMuscleRank> ranks = rankRepository.findByUserId(userId);
         return ranks.stream().map(this::toRankDTO).collect(Collectors.toList());
     }
 
+    @Transactional(readOnly = true)
     public UserRankDTO getMyRankForMuscleGroup(Long userId, MuscleGroup muscleGroup) {
         UserMuscleRank rank = rankRepository.findByUserIdAndMuscleGroup(userId, muscleGroup)
                 .orElse(UserMuscleRank.builder()
@@ -110,9 +179,11 @@ public class RankingService {
         return toRankDTO(rank);
     }
 
+    @Transactional(readOnly = true)
     public List<LeaderboardDTO> getLeaderboard(MuscleGroup muscleGroup, int limit) {
+        int safeLimit = Math.min(Math.max(1, limit), 100);
         Page<UserMuscleRank> page = rankRepository.findByMuscleGroupOrderByRankPointsDesc(
-                muscleGroup, PageRequest.of(0, limit));
+                muscleGroup, PageRequest.of(0, safeLimit));
 
         List<LeaderboardDTO> result = new ArrayList<>();
         int pos = 1;
@@ -132,6 +203,7 @@ public class RankingService {
         return result;
     }
 
+    @Transactional(readOnly = true)
     public List<LeaderboardDTO> getFriendsLeaderboard(MuscleGroup muscleGroup, List<Long> friendIds, Long userId) {
         List<Long> allIds = new ArrayList<>(friendIds);
         if (!allIds.contains(userId)) allIds.add(userId);
@@ -156,6 +228,7 @@ public class RankingService {
         return result;
     }
 
+    @Transactional(readOnly = true)
     public List<UserRankDTO> compareRanks(Long userId1, Long userId2) {
         if (!userRepository.existsById(userId2)) {
             throw new ResourceNotFoundException("Usuario no encontrado");

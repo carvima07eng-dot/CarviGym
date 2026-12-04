@@ -1,5 +1,7 @@
 package com.carvigym.api.gamification.service;
 
+import com.carvigym.api.boss.repository.BossDamageLogRepository;
+import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.gamification.dto.BadgeDTO;
 import com.carvigym.api.gamification.entity.Badge;
 import com.carvigym.api.gamification.entity.BadgeCategory;
@@ -12,6 +14,7 @@ import com.carvigym.api.ranking.entity.UserMuscleRank;
 import com.carvigym.api.ranking.repository.UserMuscleRankRepository;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import com.carvigym.api.wellness.repository.DailyWellnessLogRepository;
 import com.carvigym.api.workout.repository.WorkoutRepository;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +28,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,13 +44,16 @@ public class BadgeService implements CommandLineRunner {
     private final StreakRepository streakRepository;
     private final UserMuscleRankRepository rankRepository;
     private final UserRepository userRepository;
+    private final FriendshipRepository friendshipRepository;
+    private final BossDamageLogRepository bossDamageLogRepository;
+    private final DailyWellnessLogRepository wellnessLogRepository;
 
     @Override
     public void run(String... args) {
-        if (badgeRepository.count() > 0) return;
         seedBadges();
     }
 
+    @Transactional(readOnly = true)
     public List<BadgeDTO> getAllBadges(Long userId) {
         List<Badge> allBadges = badgeRepository.findAll();
         Map<Long, LocalDateTime> unlocked = userBadgeRepository.findByUserId(userId).stream()
@@ -66,6 +73,7 @@ public class BadgeService implements CommandLineRunner {
                 .collect(Collectors.toList());
     }
 
+    @Transactional(readOnly = true)
     public List<BadgeDTO> getUserBadges(Long userId) {
         return userBadgeRepository.findByUserId(userId).stream()
                 .map(ub -> BadgeDTO.builder()
@@ -90,12 +98,40 @@ public class BadgeService implements CommandLineRunner {
         int currentStreak = streakRepository.findByUserId(userId)
                 .map(s -> s.getCurrentStreak()).orElse(0);
         List<UserMuscleRank> ranks = rankRepository.findByUserId(userId);
+        Set<Long> unlockedIds = userBadgeRepository.findByUserId(userId).stream()
+                .map(ub -> ub.getBadge().getId())
+                .collect(Collectors.toSet());
+
+        Double cachedMaxWeight = null;
+        boolean maxWeightLoaded = false;
+        Long cachedFriends = null;
+        Long cachedVerifiedSets = null;
+        Long cachedBossHits = null;
+        Long cachedWellbeingDays = null;
+        Long cachedHydrationDays = null;
 
         List<Badge> allBadges = badgeRepository.findAll();
         for (Badge badge : allBadges) {
-            if (userBadgeRepository.existsByUserIdAndBadgeId(userId, badge.getId())) continue;
+            if (unlockedIds.contains(badge.getId())) continue;
 
-            boolean earned = checkBadgeCondition(badge, userId, totalWorkouts, currentStreak, ranks);
+            String type = badge.getConditionType();
+            if ("max_weight_any".equals(type) && !maxWeightLoaded) {
+                cachedMaxWeight = workoutSetRepository.findMaxWeightByUser(userId);
+                maxWeightLoaded = true;
+            } else if ("friends_count".equals(type) && cachedFriends == null) {
+                cachedFriends = (long) friendshipRepository.findFriendIds(userId).size();
+            } else if ("verified_sets".equals(type) && cachedVerifiedSets == null) {
+                cachedVerifiedSets = workoutSetRepository.countVerifiedSetsByUser(userId);
+            } else if ("boss_hits".equals(type) && cachedBossHits == null) {
+                cachedBossHits = bossDamageLogRepository.countByUserId(userId);
+            } else if ("wellbeing_checkins".equals(type) && cachedWellbeingDays == null) {
+                cachedWellbeingDays = wellnessLogRepository.countByUserIdAndWellbeingCheckInLoggedTrue(userId);
+            } else if ("hydration_days".equals(type) && cachedHydrationDays == null) {
+                cachedHydrationDays = wellnessLogRepository.countHydrationGoalDays(userId);
+            }
+
+            boolean earned = checkBadgeCondition(badge, totalWorkouts, currentStreak, ranks, cachedMaxWeight,
+                    cachedFriends, cachedVerifiedSets, cachedBossHits, cachedWellbeingDays, cachedHydrationDays);
             if (earned) {
                 UserBadge ub = UserBadge.builder()
                         .user(user)
@@ -103,12 +139,14 @@ public class BadgeService implements CommandLineRunner {
                         .unlockedAt(LocalDateTime.now())
                         .build();
                 userBadgeRepository.save(ub);
+                unlockedIds.add(badge.getId());
 
                 newBadges.add(BadgeDTO.builder()
                         .id(badge.getId())
                         .code(badge.getCode())
                         .name(badge.getName())
                         .description(badge.getDescription())
+                        .iconUrl(badge.getIconUrl())
                         .category(badge.getCategory().name())
                         .unlocked(true)
                         .unlockedAt(ub.getUnlockedAt())
@@ -119,56 +157,75 @@ public class BadgeService implements CommandLineRunner {
         return newBadges;
     }
 
-    private boolean checkBadgeCondition(Badge badge, Long userId, long totalWorkouts,
-                                         int currentStreak, List<UserMuscleRank> ranks) {
+    private boolean checkBadgeCondition(Badge badge, long totalWorkouts, int currentStreak,
+                                        List<UserMuscleRank> ranks, Double maxWeight,
+                                        Long friendsCount, Long verifiedSets, Long bossHits,
+                                        Long wellbeingDays, Long hydrationDays) {
         String type = badge.getConditionType();
         String value = badge.getConditionValue();
 
-        switch (type) {
-            case "total_workouts":
-                return totalWorkouts >= Long.parseLong(value);
-            case "streak_days":
-                return currentStreak >= Integer.parseInt(value);
-            case "max_rank":
+        return switch (type) {
+            case "total_workouts" -> totalWorkouts >= Long.parseLong(value);
+            case "streak_days" -> currentStreak >= Integer.parseInt(value);
+            case "max_rank" -> {
                 Rank targetRank = Rank.valueOf(value);
-                return ranks.stream().anyMatch(r -> r.getCurrentRank().ordinal() >= targetRank.ordinal());
-            case "max_weight_any":
-                Double maxWeight = workoutSetRepository.findMaxWeightByUser(userId);
-                return maxWeight != null && maxWeight >= Double.parseDouble(value);
-            default:
-                return false;
-        }
+                yield ranks.stream().anyMatch(r -> r.getCurrentRank().ordinal() >= targetRank.ordinal());
+            }
+            case "max_weight_any" -> maxWeight != null && maxWeight >= Double.parseDouble(value);
+            case "friends_count" -> friendsCount != null && friendsCount >= Long.parseLong(value);
+            case "verified_sets" -> verifiedSets != null && verifiedSets >= Long.parseLong(value);
+            case "boss_hits" -> bossHits != null && bossHits >= Long.parseLong(value);
+            case "wellbeing_checkins" -> wellbeingDays != null && wellbeingDays >= Long.parseLong(value);
+            case "hydration_days" -> hydrationDays != null && hydrationDays >= Long.parseLong(value);
+            default -> false;
+        };
     }
 
     private void seedBadges() {
-        log.info("Sembrando badges por defecto...");
-        List<Badge> badges = new ArrayList<>();
+        Set<String> existingCodes = badgeRepository.findAll().stream()
+                .map(Badge::getCode)
+                .collect(Collectors.toSet());
+
+        List<Badge> candidates = new ArrayList<>();
 
         // STRENGTH
-        badges.add(badge("centurion", "Centurión", "Levanta 100kg en cualquier ejercicio", BadgeCategory.STRENGTH, "max_weight_any", "100"));
-        badges.add(badge("doble_centurion", "Doble Centurión", "Levanta 200kg en cualquier ejercicio", BadgeCategory.STRENGTH, "max_weight_any", "200"));
-        badges.add(badge("rank_bronze", "Bronce", "Alcanza el rango Bronce en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "BRONZE_2"));
-        badges.add(badge("rank_silver", "Plata", "Alcanza el rango Plata en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "SILVER_1"));
-        badges.add(badge("rank_gold", "Oro", "Alcanza el rango Oro en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "GOLD_1"));
-        badges.add(badge("rank_platinum", "Platino", "Alcanza el rango Platino en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "PLATINUM_1"));
-        badges.add(badge("rank_diamond", "Diamante", "Alcanza el rango Diamante en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "DIAMOND"));
-        badges.add(badge("rank_elite", "Élite", "Alcanza el rango Élite en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "ELITE"));
+        candidates.add(badge("centurion", "Centurión", "Levanta 100kg en cualquier ejercicio", BadgeCategory.STRENGTH, "max_weight_any", "100"));
+        candidates.add(badge("doble_centurion", "Doble Centurión", "Levanta 200kg en cualquier ejercicio", BadgeCategory.STRENGTH, "max_weight_any", "200"));
+        candidates.add(badge("rank_bronze", "Bronce", "Alcanza el rango Bronce en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "BRONZE_2"));
+        candidates.add(badge("rank_silver", "Plata", "Alcanza el rango Plata en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "SILVER_1"));
+        candidates.add(badge("rank_gold", "Oro", "Alcanza el rango Oro en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "GOLD_1"));
+        candidates.add(badge("rank_platinum", "Platino", "Alcanza el rango Platino en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "PLATINUM_1"));
+        candidates.add(badge("rank_diamond", "Diamante", "Alcanza el rango Diamante en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "DIAMOND"));
+        candidates.add(badge("rank_elite", "Élite", "Alcanza el rango Élite en cualquier grupo muscular", BadgeCategory.STRENGTH, "max_rank", "ELITE"));
 
         // CONSISTENCY
-        badges.add(badge("primera_semana", "Primera Semana", "Mantén una racha de 7 días", BadgeCategory.CONSISTENCY, "streak_days", "7"));
-        badges.add(badge("mes_de_hierro", "Mes de Hierro", "Mantén una racha de 30 días", BadgeCategory.CONSISTENCY, "streak_days", "30"));
-        badges.add(badge("trimestre_imparable", "Trimestre Imparable", "Mantén una racha de 90 días", BadgeCategory.CONSISTENCY, "streak_days", "90"));
-        badges.add(badge("guerrero_del_ano", "Guerrero del Año", "Mantén una racha de 365 días", BadgeCategory.CONSISTENCY, "streak_days", "365"));
-        badges.add(badge("100_workouts", "100 Workouts", "Completa 100 entrenamientos", BadgeCategory.CONSISTENCY, "total_workouts", "100"));
-        badges.add(badge("500_workouts", "500 Workouts", "Completa 500 entrenamientos", BadgeCategory.CONSISTENCY, "total_workouts", "500"));
+        candidates.add(badge("primera_semana", "Primera Semana", "Mantén una racha de 7 días", BadgeCategory.CONSISTENCY, "streak_days", "7"));
+        candidates.add(badge("mes_de_hierro", "Mes de Hierro", "Mantén una racha de 30 días", BadgeCategory.CONSISTENCY, "streak_days", "30"));
+        candidates.add(badge("trimestre_imparable", "Trimestre Imparable", "Mantén una racha de 90 días", BadgeCategory.CONSISTENCY, "streak_days", "90"));
+        candidates.add(badge("guerrero_del_ano", "Guerrero del Año", "Mantén una racha de 365 días", BadgeCategory.CONSISTENCY, "streak_days", "365"));
+        candidates.add(badge("100_workouts", "100 Workouts", "Completa 100 entrenamientos", BadgeCategory.CONSISTENCY, "total_workouts", "100"));
+        candidates.add(badge("500_workouts", "500 Workouts", "Completa 500 entrenamientos", BadgeCategory.CONSISTENCY, "total_workouts", "500"));
 
-        // SPECIAL
-        badges.add(badge("primer_entrenamiento", "Primer Entrenamiento", "Completa tu primer workout", BadgeCategory.SPECIAL, "total_workouts", "1"));
-        badges.add(badge("diez_workouts", "Dedicado", "Completa 10 entrenamientos", BadgeCategory.SPECIAL, "total_workouts", "10"));
-        badges.add(badge("cincuenta_workouts", "Veterano", "Completa 50 entrenamientos", BadgeCategory.SPECIAL, "total_workouts", "50"));
+        // SOCIAL
+        candidates.add(badge("primer_amigo", "Compañero de Hierro", "Añade tu primer amigo en CarviGym", BadgeCategory.SOCIAL, "friends_count", "1"));
+        candidates.add(badge("escuadron_fitness", "Escuadrón Fitness", "Conecta con 5 amigos de entreno", BadgeCategory.SOCIAL, "friends_count", "5"));
 
-        badgeRepository.saveAll(badges);
-        log.info("Se sembraron {} badges", badges.size());
+        // SPECIAL (including Spotter AI, Boss Fight & Wellness)
+        candidates.add(badge("primer_entrenamiento", "Primer Entrenamiento", "Completa tu primer workout", BadgeCategory.SPECIAL, "total_workouts", "1"));
+        candidates.add(badge("diez_workouts", "Dedicado", "Completa 10 entrenamientos", BadgeCategory.SPECIAL, "total_workouts", "10"));
+        candidates.add(badge("cincuenta_workouts", "Veterano", "Completa 50 entrenamientos", BadgeCategory.SPECIAL, "total_workouts", "50"));
+        candidates.add(badge("spotter_verificado", "Técnica Verificada", "Registra 5 series verificadas por Spotter IA", BadgeCategory.SPECIAL, "verified_sets", "5"));
+        candidates.add(badge("cazador_de_boss", "Cazador de Bosses", "Participa en 3 ataques al Boss semanal", BadgeCategory.SPECIAL, "boss_hits", "3"));
+        candidates.add(badge("equilibrio_wellness", "Equilibrio Wellness", "Registra 7 check-ins de sueño y bienestar", BadgeCategory.SPECIAL, "wellbeing_checkins", "7"));
+        candidates.add(badge("hidratacion_pro", "Hidratación Pro", "Cumple tu objetivo de agua 7 días", BadgeCategory.SPECIAL, "hydration_days", "7"));
+
+        List<Badge> missing = candidates.stream()
+                .filter(b -> !existingCodes.contains(b.getCode()))
+                .toList();
+        if (!missing.isEmpty()) {
+            badgeRepository.saveAll(missing);
+            log.info("Se sembraron {} badges", missing.size());
+        }
     }
 
     private Badge badge(String code, String name, String description, BadgeCategory category,

@@ -19,6 +19,9 @@ class FriendRequest {
     required this.senderUsername, this.senderDisplayName, this.senderProfileImageUrl,
     required this.status, required this.createdAt});
 
+  String get senderName => (senderDisplayName != null && senderDisplayName!.trim().isNotEmpty)
+      ? senderDisplayName! : senderUsername;
+
   factory FriendRequest.fromJson(Map<String, dynamic> json) => FriendRequest(
     id: json['id'], senderId: json['senderId'],
     senderUsername: json['senderUsername'] ?? '',

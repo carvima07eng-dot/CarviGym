@@ -1,5 +1,6 @@
 package com.carvigym.api.routine.entity;
 
+import com.carvigym.api.organization.entity.Organization;
 import com.carvigym.api.user.entity.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -24,6 +25,7 @@ public class Routine {
     @Column(nullable = false)
     private String name;
 
+    @Column(length = 500)
     private String description;
 
     @Builder.Default @Column(nullable = false)
@@ -35,7 +37,37 @@ public class Routine {
     @CreationTimestamp @Column(updatable = false)
     private LocalDateTime createdAt;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "assigned_by_user_id")
+    private User assignedByUser;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "assigned_by_org_id")
+    private Organization assignedByOrg;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "source_routine_id")
+    private Routine sourceRoutine;
+
+    @Column(name = "coach_note", length = 400)
+    private String coachNote;
+
+    @Column(name = "target_days_per_week")
+    private Integer targetDaysPerWeek;
+
+    @Column(name = "assigned_at")
+    private LocalDateTime assignedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "organization_id")
+    private Organization organization;
+
     @Builder.Default
+    @Column(name = "is_club_template", nullable = false)
+    private Boolean isClubTemplate = false;
+
+    @Builder.Default
+    @OrderBy("orderIndex ASC")
     @OneToMany(mappedBy = "routine", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<RoutineExercise> exercises = new ArrayList<>();
 }

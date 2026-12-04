@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
+import '../../models/routine.dart';
 import '../../providers/routine_provider.dart';
+import '../../providers/workout_provider.dart';
+import '../../repositories/api_client.dart';
+import '../../widgets/ui/ui.dart';
 import '../coach/coach_screen.dart' show showCoachRoutineSheet;
-import '../../widgets/common/loading_widget.dart';
 
 class RoutinesScreen extends ConsumerStatefulWidget {
   const RoutinesScreen({super.key});
@@ -16,81 +19,360 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
   late TabController _tabCtrl;
 
   @override
-  void initState() { super.initState(); _tabCtrl = TabController(length: 2, vsync: this); }
-  @override
-  void dispose() { _tabCtrl.dispose(); super.dispose(); }
+  void initState() {
+    super.initState();
+    _tabCtrl = TabController(length: 2, vsync: this);
+  }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Rutinas'),
-      bottom: TabBar(controller: _tabCtrl, tabs: const [
-        Tab(text: 'Mis Rutinas'), Tab(text: 'Públicas'),
-      ]),
-    ),
-    floatingActionButton: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
-      FloatingActionButton.extended(
-        heroTag: 'routine-ai',
-        backgroundColor: AppTheme.accent,
-        foregroundColor: AppTheme.background,
-        onPressed: () => showCoachRoutineSheet(context),
-        icon: const Icon(Icons.auto_awesome_rounded),
-        label: const Text('Crear con IA', style: TextStyle(fontWeight: FontWeight.w700)),
+  void dispose() {
+    _tabCtrl.dispose();
+    super.dispose();
+  }
+
+  void _startRoutine(Routine r) {
+    AppTheme.impact();
+    ref.read(activeWorkoutProvider.notifier).start(routine: r, routineId: r.id);
+    context.go('/workout');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Rutinas'),
+        bottom: TabBar(
+          controller: _tabCtrl,
+          tabs: const [
+            Tab(text: 'Mis Rutinas'),
+            Tab(text: 'Públicas'),
+          ],
+        ),
       ),
-      const SizedBox(height: 12),
-      FloatingActionButton(
-        heroTag: 'routine-new',
-        backgroundColor: AppTheme.primary,
-        onPressed: () => context.go('/routines/create'),
-        child: const Icon(Icons.add),
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.only(bottom: 84),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            FloatingActionButton.extended(
+              heroTag: 'routine-ai',
+              backgroundColor: AppTheme.accent,
+              foregroundColor: AppTheme.background,
+              onPressed: () => showCoachRoutineSheet(context),
+              icon: const Icon(Icons.auto_awesome_rounded),
+              label: const Text('Crear con IA', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            const SizedBox(height: 12),
+            FloatingActionButton(
+              heroTag: 'routine-new',
+              tooltip: 'Nueva rutina',
+              backgroundColor: brand.primary,
+              foregroundColor: brand.onPrimary,
+              onPressed: () => context.push('/routines/create'),
+              child: const Icon(Icons.add),
+            ),
+          ],
+        ),
       ),
-    ]),
-    body: TabBarView(controller: _tabCtrl, children: [
-      _myRoutines(), _publicRoutines(),
-    ]),
-  );
+      body: TabBarView(
+        controller: _tabCtrl,
+        children: [_myRoutines(), _publicRoutines()],
+      ),
+    );
+  }
 
   Widget _myRoutines() {
     final routines = ref.watch(myRoutinesProvider);
+    final active = ref.watch(activeWorkoutProvider).valueOrNull != null;
+    final brand = BrandTheme.of(context);
+
     return routines.when(
-      loading: () => const LoadingWidget(),
-      error: (e, _) => Center(child: Text('$e')),
+      loading: () => const SkeletonList(),
+      error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myRoutinesProvider)),
       data: (list) {
-        if (list.isEmpty) return const Center(child: Text('No tienes rutinas'));
-        return ListView.builder(padding: const EdgeInsets.all(16), itemCount: list.length,
-          itemBuilder: (_, i) {
-            final r = list[i];
-            return Card(child: ListTile(
-              title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${r.exercises.length} ${r.exercises.length == 1 ? 'ejercicio' : 'ejercicios'}',
-                style: const TextStyle(color: AppTheme.textSecondary)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.go('/routines/${r.id}'),
-            ));
-          });
+        if (list.isEmpty) {
+          return EmptyState(
+            icon: Icons.list_alt_rounded,
+            title: 'No tienes rutinas',
+            message: 'Crea una rutina propia o pídele a tu Coach IA que diseñe una para ti.',
+            actionLabel: 'Crear rutina',
+            onAction: () => context.push('/routines/create'),
+          );
+        }
+
+        final assigned = list.where((r) => r.isCoachAssigned).toList();
+        final own = list.where((r) => !r.isCoachAssigned).toList();
+        final ordered = [...assigned, ...own];
+
+        return RefreshIndicator(
+          color: brand.primary,
+          backgroundColor: AppTheme.card,
+          onRefresh: () => ref.refresh(myRoutinesProvider.future),
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 220),
+            itemCount: ordered.length,
+            itemBuilder: (_, i) {
+              final r = ordered[i];
+              return ResponsiveContainer(
+                maxWidth: 960,
+                child: r.isCoachAssigned
+                    ? _CoachAssignedRoutineCard(
+                        routine: r,
+                        brand: brand,
+                        workoutActive: active,
+                        onOpen: () => context.push('/routines/${r.id}'),
+                        onPlay: active ? null : () => _startRoutine(r),
+                      )
+                    : AppCard(
+                        padding: const EdgeInsets.all(14),
+                        onTap: () => context.push('/routines/${r.id}'),
+                        child: Row(children: [
+                          const IconBadge(Icons.fitness_center_rounded),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(r.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${r.exercises.length} ${r.exercises.length == 1 ? 'ejercicio' : 'ejercicios'}'
+                                  '${r.isPublic ? ' · Pública' : ''}',
+                                  style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: active ? 'Ya tienes un entreno en curso' : 'Empezar rutina',
+                            icon: Icon(
+                              Icons.play_circle_fill_rounded,
+                              color: active ? AppTheme.textMuted : brand.primary,
+                              size: 32,
+                            ),
+                            onPressed: active ? null : () => _startRoutine(r),
+                          ),
+                        ]),
+                      ),
+              );
+            },
+          ),
+        );
       },
     );
   }
 
   Widget _publicRoutines() {
     final routines = ref.watch(publicRoutinesProvider(null));
+    final brand = BrandTheme.of(context);
     return routines.when(
-      loading: () => const LoadingWidget(),
-      error: (e, _) => Center(child: Text('$e')),
+      loading: () => const SkeletonList(),
+      error: (e, _) => ErrorState(
+        apiErrorMessage(e),
+        onRetry: () => ref.invalidate(publicRoutinesProvider(null)),
+      ),
       data: (result) {
-        if (result.content.isEmpty) return const Center(child: Text('No hay rutinas públicas'));
-        return ListView.builder(padding: const EdgeInsets.all(16), itemCount: result.content.length,
-          itemBuilder: (_, i) {
-            final r = result.content[i];
-            return Card(child: ListTile(
-              title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('por ${r.creatorUsername} | ${r.exercises.length} ejercicios | '
-                '${r.timesImported} importaciones'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.go('/routines/${r.id}'),
-            ));
-          });
+        if (result.content.isEmpty) {
+          return const EmptyState(
+            icon: Icons.public_rounded,
+            title: 'No hay rutinas públicas',
+            message: 'Cuando alguien comparta una rutina pública aparecerá aquí.',
+          );
+        }
+        return RefreshIndicator(
+          color: brand.primary,
+          backgroundColor: AppTheme.card,
+          onRefresh: () => ref.refresh(publicRoutinesProvider(null).future),
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 220),
+            itemCount: result.content.length,
+            itemBuilder: (_, i) {
+              final r = result.content[i];
+              return ResponsiveContainer(
+                maxWidth: 960,
+                child: AppCard(
+                  padding: const EdgeInsets.all(14),
+                  onTap: () => context.push('/routines/${r.id}'),
+                  child: Row(children: [
+                    const IconBadge(Icons.public_rounded, gradient: AppTheme.successGradient),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(r.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                          const SizedBox(height: 2),
+                          Text(
+                            'por @${r.creatorUsername} · ${r.exercises.length} ejercicios · '
+                            '${r.timesImported} ${r.timesImported == 1 ? 'importación' : 'importaciones'}',
+                            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right_rounded, color: AppTheme.textMuted),
+                  ]),
+                ),
+              );
+            },
+          ),
+        );
       },
+    );
+  }
+}
+
+class _CoachAssignedRoutineCard extends StatelessWidget {
+  final Routine routine;
+  final BrandTheme brand;
+  final bool workoutActive;
+  final VoidCallback onOpen;
+  final VoidCallback? onPlay;
+
+  const _CoachAssignedRoutineCard({
+    required this.routine,
+    required this.brand,
+    required this.workoutActive,
+    required this.onOpen,
+    required this.onPlay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasNote = routine.coachNote != null && routine.coachNote!.trim().isNotEmpty;
+    final coachLabel = routine.assignedByName != null && routine.assignedByName!.trim().isNotEmpty
+        ? ' · ${routine.assignedByName!.trim()}'
+        : '';
+
+    return AppCard(
+      padding: const EdgeInsets.all(15),
+      glow: brand.primary,
+      onTap: onOpen,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: brand.primary.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: brand.primary.withValues(alpha: 0.55)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.verified_user_rounded, size: 12, color: brand.primary),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        'Asignada por tu entrenador$coachLabel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: brand.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (routine.targetDaysPerWeek != null && routine.targetDaysPerWeek! > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppTheme.accent.withValues(alpha: 0.45)),
+                  ),
+                  child: Text(
+                    routine.targetDaysPerWeek == 1
+                        ? '1 día/semana'
+                        : '${routine.targetDaysPerWeek} días/semana',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.accent,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              IconBadge(Icons.fitness_center_rounded, gradient: brand.brandGradient),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      routine.name,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${routine.exercises.length} ${routine.exercises.length == 1 ? 'ejercicio' : 'ejercicios'}'
+                      '${routine.assignedByOrgName != null && routine.assignedByOrgName!.isNotEmpty ? ' · ${routine.assignedByOrgName}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: workoutActive ? 'Ya tienes un entreno en curso' : 'Empezar rutina asignada',
+                icon: Icon(
+                  Icons.play_circle_fill_rounded,
+                  color: workoutActive ? AppTheme.textMuted : brand.primary,
+                  size: 38,
+                ),
+                onPressed: onPlay,
+              ),
+            ],
+          ),
+          if (hasNote) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.format_quote_rounded, size: 15, color: brand.secondary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      routine.coachNote!.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

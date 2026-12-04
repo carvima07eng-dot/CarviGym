@@ -4,8 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../config/theme.dart';
-import '../../repositories/social_repository.dart';
 import '../../providers/social_provider.dart';
+import '../../repositories/api_client.dart';
+import '../../repositories/social_repository.dart';
 
 class CreatePostScreen extends ConsumerStatefulWidget {
   const CreatePostScreen({super.key});
@@ -23,13 +24,22 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   void dispose() { _contentCtrl.dispose(); super.dispose(); }
 
   Future<void> _pickImage() async {
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1200);
-    if (picked == null) return;
-    final bytes = await picked.readAsBytes();
-    setState(() {
-      _image = picked;
-      _imageBytes = bytes;
-    });
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1200);
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _image = picked;
+        _imageBytes = bytes;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo cargar la imagen: ${apiErrorMessage(e)}'),
+            backgroundColor: AppTheme.error));
+      }
+    }
   }
 
   Future<void> _post() async {
@@ -43,14 +53,17 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
       await ref.read(socialRepositoryProvider).createPost(
         content: _contentCtrl.text.trim(), image: _image,
       );
+      if (!mounted) return;
       ref.invalidate(feedProvider(0));
-      if (mounted) {
+      if (context.canPop()) {
+        context.pop();
+      } else {
         context.go('/feed');
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: AppTheme.error));
+          SnackBar(content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error));
       }
     }
     if (mounted) setState(() => _loading = false);
@@ -68,10 +81,10 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
       ],
     ),
     body: SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
       child: Column(children: [
         TextField(
-          controller: _contentCtrl, maxLines: 5,
+          controller: _contentCtrl, maxLines: 5, maxLength: 1000,
           decoration: const InputDecoration(hintText: '¿Qué quieres compartir?', border: InputBorder.none),
         ),
         if (_imageBytes != null) ...[
@@ -80,7 +93,9 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
             ClipRRect(borderRadius: BorderRadius.circular(12),
               child: Image.memory(_imageBytes!, height: 200, width: double.infinity, fit: BoxFit.cover)),
             Positioned(top: 8, right: 8,
-              child: IconButton(icon: const Icon(Icons.close, color: Colors.white),
+              child: IconButton(
+                tooltip: 'Quitar imagen',
+                icon: const Icon(Icons.close, color: Colors.white),
                 onPressed: () => setState(() {
                   _image = null;
                   _imageBytes = null;
@@ -90,7 +105,11 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
         ],
         const SizedBox(height: 16),
         Row(children: [
-          IconButton(icon: const Icon(Icons.image, color: AppTheme.primary), onPressed: _pickImage),
+          IconButton(
+            tooltip: 'Añadir imagen',
+            icon: const Icon(Icons.image_rounded, color: AppTheme.primary),
+            onPressed: _loading ? null : _pickImage,
+          ),
         ]),
       ]),
     ),

@@ -22,6 +22,11 @@ class StatsRepository {
     return Recovery.fromJson(response.data);
   }
 
+  Future<BiomechanicsReport> activateDeloadShield() async {
+    final response = await _dio.post('/stats/deload-shield');
+    return BiomechanicsReport.fromJson(response.data);
+  }
+
   Future<Wrapped> getWrapped(int year, int month) async {
     final response = await _dio.get('/stats/wrapped', queryParameters: {'year': year, 'month': month});
     return Wrapped.fromJson(response.data);

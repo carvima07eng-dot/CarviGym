@@ -14,13 +14,14 @@ class UserRank {
   });
 
   factory UserRank.fromJson(Map<String, dynamic> json) => UserRank(
-    muscleGroup: json['muscleGroup'], currentRank: json['currentRank'],
-    rankPoints: json['rankPoints'] ?? 0,
-    best1RM: (json['best1RM'] ?? 0).toDouble(),
-    totalVolume: (json['totalVolume'] ?? 0).toDouble(),
-    nextRankPoints: json['nextRankPoints'],
-    progressToNextRank: (json['progressToNextRank'] ?? 0).toDouble(),
-  );
+        muscleGroup: json['muscleGroup']?.toString() ?? '',
+        currentRank: json['currentRank']?.toString() ?? 'UNRANKED',
+        rankPoints: (json['rankPoints'] as num?)?.toInt() ?? 0,
+        best1RM: (json['best1RM'] as num?)?.toDouble() ?? 0.0,
+        totalVolume: (json['totalVolume'] as num?)?.toDouble() ?? 0.0,
+        nextRankPoints: (json['nextRankPoints'] as num?)?.toInt(),
+        progressToNextRank: (json['progressToNextRank'] as num?)?.toDouble() ?? 0.0,
+      );
 }
 
 class LeaderboardEntry {
@@ -34,16 +35,26 @@ class LeaderboardEntry {
   final double best1RM;
 
   LeaderboardEntry({
-    required this.position, required this.userId, required this.username,
-    this.displayName, this.profileImageUrl, required this.currentRank,
-    required this.rankPoints, required this.best1RM,
+    required this.position,
+    required this.userId,
+    required this.username,
+    this.displayName,
+    this.profileImageUrl,
+    required this.currentRank,
+    required this.rankPoints,
+    required this.best1RM,
   });
 
+  String get name => (displayName != null && displayName!.trim().isNotEmpty) ? displayName! : username;
+
   factory LeaderboardEntry.fromJson(Map<String, dynamic> json) => LeaderboardEntry(
-    position: json['position'] ?? 0, userId: json['userId'],
-    username: json['username'] ?? '', displayName: json['displayName'],
-    profileImageUrl: json['profileImageUrl'],
-    currentRank: json['currentRank'], rankPoints: json['rankPoints'] ?? 0,
-    best1RM: (json['best1RM'] ?? 0).toDouble(),
-  );
+        position: (json['position'] as num?)?.toInt() ?? 0,
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+        currentRank: json['currentRank']?.toString() ?? 'UNRANKED',
+        rankPoints: (json['rankPoints'] as num?)?.toInt() ?? 0,
+        best1RM: (json['best1RM'] as num?)?.toDouble() ?? 0.0,
+      );
 }

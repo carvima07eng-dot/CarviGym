@@ -31,27 +31,30 @@ Future<void> showMuscleRecoverySheet(BuildContext context, String muscle, Muscle
     builder: (_) {
       final recovery = r?.recovery ?? 100;
       final color = recoveryColor(recovery);
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(24, 4, 24, 32),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(muscleName(muscle), style: AppTheme.display(34)),
-          const SizedBox(height: 16),
-          ProgressRing(value: recovery / 100, size: 120, stroke: 12,
-            gradient: LinearGradient(colors: [color, Color.lerp(color, Colors.white, 0.25)!]),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('$recovery%', style: AppTheme.display(32)),
-              Text('RECUPERADO', style: AppTheme.label.copyWith(fontSize: 9)),
-            ])),
-          const SizedBox(height: 16),
-          Text(recoveryStatusLabel(r?.status ?? 'FRESH'),
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: color)),
-          const SizedBox(height: 6),
-          Text(
-            r == null || r.lastTrainedAt == null
-              ? 'Aún no has entrenado este músculo.'
-              : '${freshInLabel(r.hoursUntilFresh)} · ${r.recentSets} series en las últimas 72 h',
-            textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.textSecondary)),
-        ]),
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(muscleName(muscle), style: AppTheme.display(34)),
+            const SizedBox(height: 16),
+            ProgressRing(value: recovery / 100, size: 120, stroke: 12,
+              gradient: LinearGradient(colors: [color, Color.lerp(color, Colors.white, 0.25)!]),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('$recovery%', style: AppTheme.display(32)),
+                Text('RECUPERADO', style: AppTheme.label.copyWith(fontSize: 9)),
+              ])),
+            const SizedBox(height: 16),
+            Text(recoveryStatusLabel(r?.status ?? 'FRESH'),
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: color)),
+            const SizedBox(height: 6),
+            Text(
+              r == null || r.lastTrainedAt == null
+                ? 'Aún no has entrenado este músculo.'
+                : '${freshInLabel(r.hoursUntilFresh)} · ${r.recentSets} series en las últimas 72 h',
+              textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.textSecondary)),
+          ]),
+        ),
       );
     },
   );
@@ -60,15 +63,18 @@ class RecoveryLegend extends StatelessWidget {
   const RecoveryLegend({super.key});
 
   @override
-  Widget build(BuildContext context) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-    _dot(AppTheme.error, 'Fatigado'),
-    const SizedBox(width: 16),
-    _dot(AppTheme.warning, 'Recuperando'),
-    const SizedBox(width: 16),
-    _dot(AppTheme.success, 'Listo'),
-  ]);
+  Widget build(BuildContext context) => Wrap(
+    alignment: WrapAlignment.center,
+    spacing: 16,
+    runSpacing: 6,
+    children: [
+      _dot(AppTheme.error, 'Fatigado'),
+      _dot(AppTheme.warning, 'Recuperando'),
+      _dot(AppTheme.success, 'Listo'),
+    ],
+  );
 
-  Widget _dot(Color c, String text) => Row(children: [
+  Widget _dot(Color c, String text) => Row(mainAxisSize: MainAxisSize.min, children: [
     Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
     const SizedBox(width: 6),
     Text(text, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),

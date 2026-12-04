@@ -4,50 +4,181 @@ import 'package:go_router/go_router.dart';
 import 'package:timeago/timeago.dart' as timeago;
 import '../../config/theme.dart';
 import '../../providers/chat_provider.dart';
+import '../../providers/coaching_provider.dart';
+import '../../providers/organization_provider.dart';
+import '../../repositories/api_client.dart';
 import '../../widgets/common/avatar_widget.dart';
-import '../../widgets/common/loading_widget.dart';
+import '../../widgets/ui/ui.dart';
 
 class ConversationsScreen extends ConsumerWidget {
   const ConversationsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final brand = BrandTheme.of(context);
     final conversations = ref.watch(conversationsProvider);
+    final activeOrg = ref.watch(activeOrganizationProvider);
+    final myOrgs = ref.watch(myOrganizationsProvider).valueOrNull ?? const [];
+
+    final orgIds = <int>{
+      if (activeOrg != null) activeOrg.id,
+      for (final org in myOrgs) org.id,
+    };
+
+    final coachUserIds = <int>{};
+    for (final orgId in orgIds) {
+      final plan = ref.watch(myCoachingPlanProvider(orgId)).valueOrNull;
+      if (plan?.coachUserId != null) {
+        coachUserIds.add(plan!.coachUserId!);
+      }
+      final detail = ref.watch(organizationDetailProvider(orgId)).valueOrNull;
+      if (detail?.myCoachingPlan?.coachUserId != null) {
+        coachUserIds.add(detail!.myCoachingPlan!.coachUserId!);
+      }
+      if (detail != null) {
+        for (final cls in detail.upcomingClasses) {
+          if (cls.coachUserId != null) coachUserIds.add(cls.coachUserId!);
+        }
+      }
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Mensajes')),
-      body: conversations.when(
-        loading: () => const LoadingWidget(),
-        error: (e, _) => Center(child: Text('$e')),
-        data: (list) {
-          if (list.isEmpty) {
-            return const Center(child: Text('No hay conversaciones',
-              style: TextStyle(color: AppTheme.textSecondary)));
-          }
-          return ListView.builder(
-            itemCount: list.length,
-            itemBuilder: (_, i) {
-              final c = list[i];
-              final time = c.lastMessageAt != null
-                ? timeago.format(DateTime.parse(c.lastMessageAt!), locale: 'es') : '';
-              return ListTile(
-                leading: AvatarWidget(imageUrl: c.profileImageUrl, name: c.displayName ?? c.username),
-                title: Row(children: [
-                  Expanded(child: Text(c.displayName ?? c.username,
-                    style: const TextStyle(fontWeight: FontWeight.w600))),
-                  Text(time, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                ]),
-                subtitle: Text(c.lastMessage ?? '', maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppTheme.textSecondary)),
-                trailing: c.unreadCount > 0
-                  ? CircleAvatar(radius: 10, backgroundColor: AppTheme.primary,
-                      child: Text('${c.unreadCount}', style: const TextStyle(fontSize: 10, color: Colors.white)))
-                  : null,
-                onTap: () => context.go('/chat/${c.userId}'),
+      body: ResponsiveContainer(
+        maxWidth: 820,
+        child: conversations.when(
+          loading: () => const SkeletonList(),
+          error: (e, _) => ErrorState(
+            apiErrorMessage(e),
+            onRetry: () => ref.invalidate(conversationsProvider),
+          ),
+          data: (list) {
+            if (list.isEmpty) {
+              return EmptyState(
+                icon: Icons.chat_bubble_outline_rounded,
+                title: 'No hay conversaciones',
+                message: 'Envía un mensaje a alguno de tus amigos para empezar a chatear.',
+                actionLabel: 'Ir a amigos',
+                onAction: () => context.push('/friends'),
               );
-            },
-          );
-        },
+            }
+            return RefreshIndicator(
+              onRefresh: () => ref.refresh(conversationsProvider.future),
+              child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+                itemCount: list.length,
+                itemBuilder: (_, i) {
+                  final c = list[i];
+                  final isCoach = coachUserIds.contains(c.userId);
+                  final parsed =
+                      c.lastMessageAt != null ? DateTime.tryParse(c.lastMessageAt!) : null;
+                  final time = parsed != null ? timeago.format(parsed, locale: 'es') : '';
+                  return AppCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    onTap: () => context.push('/chat/${c.userId}'),
+                    child: Row(children: [
+                      AvatarWidget(imageUrl: c.profileImageUrl, name: c.name),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Expanded(
+                                child: Row(children: [
+                                  Flexible(
+                                    child: Text(
+                                      c.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  if (isCoach) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: brand.primary.withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: brand.primary.withValues(alpha: 0.5),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        'COACH',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.6,
+                                          color: brand.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ]),
+                              ),
+                              if (time.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 112),
+                                  child: Text(
+                                    time,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.right,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ]),
+                            const SizedBox(height: 4),
+                            Text(
+                              c.lastMessage ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (c.unreadCount > 0) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: brand.primary,
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Text(
+                            c.unreadCount > 99 ? '99+' : '${c.unreadCount}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: brand.onPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ]),
+                  );
+                },
+              ),
+            );
+          },
+        ),
       ),
     );
   }

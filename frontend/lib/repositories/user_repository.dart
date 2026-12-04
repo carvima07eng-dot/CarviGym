@@ -10,31 +10,41 @@ class UserRepository {
   final Dio _dio;
   UserRepository(this._dio);
 
+  Map<String, dynamic> _asMap(dynamic data) =>
+      data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
+
   Future<UserProfile> getMyProfile() async {
     final response = await _dio.get('/users/me');
-    return UserProfile.fromJson(response.data);
+    return UserProfile.fromJson(_asMap(response.data));
   }
 
   Future<UserProfile> getUserProfile(int userId) async {
     final response = await _dio.get('/users/$userId');
-    return UserProfile.fromJson(response.data);
+    return UserProfile.fromJson(_asMap(response.data));
   }
 
   Future<UserProfile> updateProfile(Map<String, dynamic> data) async {
     final response = await _dio.put('/users/me', data: data);
-    return UserProfile.fromJson(response.data);
+    return UserProfile.fromJson(_asMap(response.data));
   }
 
   Future<String> updateAvatar(XFile file) async {
     final formData = FormData.fromMap({
-      'file': MultipartFile.fromBytes(await file.readAsBytes(), filename: file.name),
+      'file': await multipartImageFromXFile(file),
     });
     final response = await _dio.post('/users/me/avatar', data: formData);
-    return response.data['profileImageUrl'];
+    final map = _asMap(response.data);
+    return map['profileImageUrl']?.toString() ?? '';
   }
 
   Future<List<UserSummary>> searchUsers(String query) async {
     final response = await _dio.get('/users/search', queryParameters: {'q': query});
-    return (response.data['content'] as List).map((e) => UserSummary.fromJson(e)).toList();
+    final map = _asMap(response.data);
+    final content = map['content'];
+    if (content is! List) return const [];
+    return content
+        .whereType<Map>()
+        .map((e) => UserSummary.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 }

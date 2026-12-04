@@ -15,6 +15,7 @@ class UserProfile {
   final String? experienceLevel;
   final int weeklyGoal;
   final bool onboardingCompleted;
+  final String? deloadShieldUntil;
 
   UserProfile({
     required this.id, required this.username,
@@ -23,25 +24,30 @@ class UserProfile {
     this.totalWorkouts = 0, this.followersCount = 0, this.followingCount = 0,
     this.followedByMe = false, this.fitnessGoal, this.experienceLevel,
     this.weeklyGoal = 3, this.onboardingCompleted = false,
+    this.deloadShieldUntil,
   });
 
   String get name => (displayName != null && displayName!.isNotEmpty) ? displayName! : username;
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
-    id: json['id'], username: json['username'],
-    displayName: json['displayName'], bio: json['bio'],
-    profileImageUrl: json['profileImageUrl'],
-    isOnline: json['isOnline'] ?? false, lastSeen: json['lastSeen'],
-    createdAt: json['createdAt'] ?? '',
-    totalWorkouts: json['totalWorkouts'] ?? 0,
-    followersCount: json['followersCount'] ?? 0,
-    followingCount: json['followingCount'] ?? 0,
-    followedByMe: json['followedByMe'] ?? false,
-    fitnessGoal: json['fitnessGoal'],
-    experienceLevel: json['experienceLevel'],
-    weeklyGoal: json['weeklyGoal'] ?? 3,
-    onboardingCompleted: json['onboardingCompleted'] ?? false,
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        bio: json['bio']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+        isOnline: json['isOnline'] as bool? ?? false,
+        lastSeen: json['lastSeen']?.toString(),
+        createdAt: json['createdAt']?.toString() ?? '',
+        totalWorkouts: (json['totalWorkouts'] as num?)?.toInt() ?? 0,
+        followersCount: (json['followersCount'] as num?)?.toInt() ?? 0,
+        followingCount: (json['followingCount'] as num?)?.toInt() ?? 0,
+        followedByMe: json['followedByMe'] as bool? ?? false,
+        fitnessGoal: json['fitnessGoal']?.toString(),
+        experienceLevel: json['experienceLevel']?.toString(),
+        weeklyGoal: (json['weeklyGoal'] as num?)?.toInt() ?? 3,
+        onboardingCompleted: json['onboardingCompleted'] as bool? ?? false,
+        deloadShieldUntil: json['deloadShieldUntil']?.toString(),
+      );
 }
 
 class UserSummary {
@@ -50,13 +56,21 @@ class UserSummary {
   final String? displayName;
   final String? profileImageUrl;
 
-  UserSummary({required this.id, required this.username,
-    this.displayName, this.profileImageUrl});
+  UserSummary({
+    required this.id,
+    required this.username,
+    this.displayName,
+    this.profileImageUrl,
+  });
+
+  String get name => (displayName != null && displayName!.trim().isNotEmpty) ? displayName! : username;
 
   factory UserSummary.fromJson(Map<String, dynamic> json) => UserSummary(
-    id: json['id'], username: json['username'],
-    displayName: json['displayName'], profileImageUrl: json['profileImageUrl'],
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+      );
 }
 
 class Friend {
@@ -66,12 +80,21 @@ class Friend {
   final String? profileImageUrl;
   final bool isOnline;
 
-  Friend({required this.userId, required this.username,
-    this.displayName, this.profileImageUrl, this.isOnline = false});
+  Friend({
+    required this.userId,
+    required this.username,
+    this.displayName,
+    this.profileImageUrl,
+    this.isOnline = false,
+  });
+
+  String get name => (displayName != null && displayName!.trim().isNotEmpty) ? displayName! : username;
 
   factory Friend.fromJson(Map<String, dynamic> json) => Friend(
-    userId: json['userId'], username: json['username'],
-    displayName: json['displayName'], profileImageUrl: json['profileImageUrl'],
-    isOnline: json['isOnline'] ?? false,
-  );
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+        isOnline: json['isOnline'] as bool? ?? false,
+      );
 }

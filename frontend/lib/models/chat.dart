@@ -14,11 +14,14 @@ class ChatMessage {
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
-    id: json['id'], senderId: json['senderId'],
-    senderUsername: json['senderUsername'] ?? '',
-    receiverId: json['receiverId'], content: json['content'],
-    isRead: json['isRead'] ?? false, createdAt: json['createdAt'] ?? '',
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        senderId: (json['senderId'] as num?)?.toInt() ?? 0,
+        senderUsername: json['senderUsername']?.toString() ?? '',
+        receiverId: (json['receiverId'] as num?)?.toInt() ?? 0,
+        content: json['content']?.toString() ?? '',
+        isRead: json['isRead'] as bool? ?? false,
+        createdAt: json['createdAt']?.toString() ?? '',
+      );
 }
 
 class Conversation {
@@ -32,15 +35,26 @@ class Conversation {
   final bool isOnline;
 
   Conversation({
-    required this.userId, required this.username, this.displayName,
-    this.profileImageUrl, this.lastMessage, this.lastMessageAt,
-    this.unreadCount = 0, this.isOnline = false,
+    required this.userId,
+    required this.username,
+    this.displayName,
+    this.profileImageUrl,
+    this.lastMessage,
+    this.lastMessageAt,
+    this.unreadCount = 0,
+    this.isOnline = false,
   });
 
+  String get name => (displayName != null && displayName!.trim().isNotEmpty) ? displayName! : username;
+
   factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
-    userId: json['userId'], username: json['username'],
-    displayName: json['displayName'], profileImageUrl: json['profileImageUrl'],
-    lastMessage: json['lastMessage'], lastMessageAt: json['lastMessageAt'],
-    unreadCount: json['unreadCount'] ?? 0, isOnline: json['isOnline'] ?? false,
-  );
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+        lastMessage: json['lastMessage']?.toString(),
+        lastMessageAt: json['lastMessageAt']?.toString(),
+        unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
+        isOnline: json['isOnline'] as bool? ?? false,
+      );
 }

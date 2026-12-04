@@ -24,43 +24,61 @@ class BadgesScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Logros')),
-      body: badges.when(
-        loading: () => const SkeletonList(),
-        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(badgesProvider)),
-        data: (list) {
-          final unlocked = list.where((b) => b.unlocked).length;
-          final groups = <String, List<Badge>>{};
-          for (final b in list) {
-            groups.putIfAbsent(b.category, () => []).add(b);
-          }
-          return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 120), children: [
-            if (streak != null) _StreakCard(streak: streak),
-            AppCard(child: Row(children: [
-              ProgressRing(value: list.isEmpty ? 0 : unlocked / list.length, size: 72, stroke: 8,
-                child: Text('$unlocked', style: AppTheme.display(26))),
-              const SizedBox(width: 16),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('INSIGNIAS', style: AppTheme.label),
-                Text('$unlocked de ${list.length} desbloqueadas', style: const TextStyle(
-                  fontSize: 16, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                const Text('Toca una insignia para ver cómo conseguirla.',
-                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-              ])),
-            ])),
-            for (final entry in groups.entries) ...[
-              SectionHeader(_categories[entry.key]?.$1 ?? entry.key),
-              GridView.count(
-                crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: 0.82,
-                children: [
-                  for (final (i, b) in entry.value.indexed)
-                    _BadgeTile(badge: b).animate().fadeIn(delay: (40 * i).ms).scale(begin: const Offset(0.9, 0.9)),
+      body: ResponsiveContainer(
+        maxWidth: 1080,
+        child: badges.when(
+          loading: () => const SkeletonList(),
+          error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(badgesProvider)),
+          data: (list) {
+            final unlocked = list.where((b) => b.unlocked).length;
+            final groups = <String, List<Badge>>{};
+            for (final b in list) {
+              groups.putIfAbsent(b.category.toUpperCase(), () => []).add(b);
+            }
+            return RefreshIndicator(
+              onRefresh: () async {
+                await Future.wait([
+                  ref.refresh(badgesProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(streakProvider.future).then<void>((_) {}, onError: (_) {}),
+                ]);
+              },
+              child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 120), children: [
+                if (streak != null) _StreakCard(streak: streak),
+                AppCard(child: Row(children: [
+                  ProgressRing(value: list.isEmpty ? 0 : unlocked / list.length, size: 72, stroke: 8,
+                    child: Text('$unlocked', style: AppTheme.display(26))),
+                  const SizedBox(width: 16),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('INSIGNIAS', style: AppTheme.label),
+                    Text('$unlocked de ${list.length} desbloqueadas', style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    const Text('Toca una insignia para ver cómo conseguirla.',
+                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
+                  ])),
+                ])),
+                for (final entry in groups.entries) ...[
+                  SectionHeader(_categories[entry.key]?.$1 ?? entry.key),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 156,
+                      mainAxisExtent: 156,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                    ),
+                    itemCount: entry.value.length,
+                    itemBuilder: (_, i) => _BadgeTile(badge: entry.value[i])
+                        .animate()
+                        .fadeIn(delay: (40 * i.clamp(0, 8)).ms)
+                        .scale(begin: const Offset(0.9, 0.9)),
+                  ),
                 ],
-              ),
-            ],
-          ]);
-        },
+              ]),
+            );
+          },
+        ),
       ),
     );
   }
@@ -83,9 +101,17 @@ class _StreakCard extends StatelessWidget {
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Text('${streak.currentStreak}', style: AppTheme.display(52)),
           const SizedBox(width: 6),
-          Padding(padding: const EdgeInsets.only(bottom: 8),
-            child: Text(streak.currentStreak == 1 ? 'día de racha' : 'días de racha',
-              style: const TextStyle(color: AppTheme.textSecondary))),
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                streak.currentStreak == 1 ? 'día de racha' : 'días de racha',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppTheme.textSecondary),
+              ),
+            ),
+          ),
         ]),
         Text('Mejor racha: ${streak.longestStreak} · Multiplicador ${streak.multiplier.toStringAsFixed(1)}x',
           style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
@@ -100,16 +126,28 @@ class _BadgeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cat = _categories[badge.category] ?? _categories['SPECIAL']!;
+    final cat = _categories[badge.category.toUpperCase()] ?? _categories['SPECIAL']!;
     final colors = cat.$3;
     final on = badge.unlocked;
     return Pressable(
-      onTap: () => showDialog(context: context, builder: (_) => AlertDialog(
-        icon: _medal(colors, cat.$2, on, 72),
-        title: Text(badge.name, textAlign: TextAlign.center),
-        content: Text(on ? '${badge.description}\n\n¡Desbloqueada!' : badge.description,
-          textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.textSecondary)),
-      )),
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: _medal(colors, cat.$2, on, 72),
+          title: Text(badge.name, textAlign: TextAlign.center),
+          content: Text(
+            on ? '${badge.description}\n\n¡Desbloqueada!' : badge.description,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppTheme.textSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        ),
+      ),
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
@@ -117,8 +155,8 @@ class _BadgeTile extends StatelessWidget {
           border: Border.all(color: on ? colors.first.withValues(alpha: 0.6) : AppTheme.border),
           boxShadow: on ? [BoxShadow(color: colors.last.withValues(alpha: 0.25), blurRadius: 16)] : null),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          _medal(colors, cat.$2, on, 52),
-          const SizedBox(height: 10),
+          _medal(colors, cat.$2, on, 48),
+          const SizedBox(height: 8),
           Text(badge.name, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
               color: on ? AppTheme.textPrimary : AppTheme.textMuted)),

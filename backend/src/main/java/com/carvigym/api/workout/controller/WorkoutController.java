@@ -20,14 +20,15 @@ public class WorkoutController {
 
     @PostMapping
     public ResponseEntity<WorkoutDTO> startWorkout(@AuthenticationPrincipal User user,
-                                                     @RequestBody(required = false) WorkoutCreateRequest request) {
+                                                     @Valid @RequestBody(required = false) WorkoutCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(workoutService.startWorkout(user, request));
     }
 
     @PutMapping("/{id}/finish")
     public ResponseEntity<WorkoutDTO> finishWorkout(@PathVariable Long id,
+                                                      @Valid @RequestBody(required = false) WorkoutCreateRequest request,
                                                       @AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(workoutService.finishWorkout(id, user));
+        return ResponseEntity.ok(workoutService.finishWorkout(id, user, request != null ? request.getNotes() : null));
     }
 
     @PostMapping("/{id}/sets")

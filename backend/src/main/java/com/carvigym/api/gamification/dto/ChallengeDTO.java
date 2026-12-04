@@ -25,4 +25,10 @@ public class ChallengeDTO {
     private int participantCount;
     private boolean joined;
     private Double myProgress;
+    private Long organizationId;
+    private String organizationName;
+    private String teamMode;
+    private Double targetValue;
+    private Integer rewardXp;
+    private Boolean rewardClaimed;
 }

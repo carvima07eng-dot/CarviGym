@@ -1,5 +1,6 @@
 package com.carvigym.api.workout.entity;
 
+import com.carvigym.api.routine.entity.Routine;
 import com.carvigym.api.user.entity.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -44,7 +45,12 @@ public class Workout {
 
     private Double totalVolume;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "routine_id")
+    private Routine routine;
+
     @Builder.Default
+    @OrderBy("completedAt ASC")
     @OneToMany(mappedBy = "workout", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<WorkoutSet> sets = new ArrayList<>();
 }

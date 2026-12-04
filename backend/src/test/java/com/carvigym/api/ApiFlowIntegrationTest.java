@@ -348,7 +348,7 @@ class ApiFlowIntegrationTest {
         long anaId = ana.get("userId").asLong();
         String beaToken = register("bea").get("accessToken").asText();
 
-        call(post("/api/workouts"), anaToken, Map.of("isLive", true), 201);
+        long liveWorkoutId = call(post("/api/workouts"), anaToken, Map.of("isLive", true), 201).get("id").asLong();
         call(get("/api/live/" + anaId), beaToken, null, 403);
 
         call(post("/api/friends/request/" + anaId), beaToken, null, 201);
@@ -356,12 +356,25 @@ class ApiFlowIntegrationTest {
         call(post("/api/friends/requests/" + requestId + "/accept"), anaToken, null, 204);
 
         assertThat(call(get("/api/live/" + anaId), beaToken, null, 200).get("userId").asLong()).isEqualTo(anaId);
+
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), anaToken, null, 200)
+                .get(0).get("id").asLong();
+        call(post("/api/workouts/" + liveWorkoutId + "/sets"), anaToken,
+                Map.of("exerciseId", benchId, "weight", 70, "reps", 8), 201);
+        call(put("/api/workouts/" + liveWorkoutId + "/finish"), anaToken, null, 200);
     }
 
     @Test
     void avatarExtensionComesFromContentType() throws Exception {
         String token = register("ana").get("accessToken").asText();
-        MockMultipartFile file = new MockMultipartFile("file", "avatar.html", "image/png", new byte[]{1, 2, 3});
+
+        MockMultipartFile spoofed = new MockMultipartFile("file", "avatar.png", "image/png", new byte[]{1, 2, 3});
+        mvc.perform(multipart("/api/users/me/avatar").file(spoofed)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        byte[] validPng = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.html", "image/png", validPng);
 
         String response = mvc.perform(multipart("/api/users/me/avatar").file(file)
                         .header("Authorization", "Bearer " + token))
@@ -369,6 +382,106 @@ class ApiFlowIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(json.readTree(response).get("profileImageUrl").asText()).endsWith(".png");
+    }
+
+    @Test
+    void postPrivacyDeletionAndFriendEndpointsWorkProperly() throws Exception {
+        JsonNode ana = register("ana");
+        JsonNode bea = register("bea");
+        JsonNode carlos = register("carlos");
+        String anaToken = ana.get("accessToken").asText();
+        String beaToken = bea.get("accessToken").asText();
+        String carlosToken = carlos.get("accessToken").asText();
+        long anaId = ana.get("userId").asLong();
+
+        long friendsOnlyPostId = call(post("/api/social/posts/text"), anaToken,
+                Map.of("postType", "GENERAL", "content", "Solo amigos", "visibility", "FRIENDS_ONLY"), 201)
+                .get("id").asLong();
+
+        // Unilateral follow must NOT grant access to FRIENDS_ONLY posts
+        call(post("/api/social/follow/" + anaId), carlosToken, null, 204);
+        assertThat(call(get("/api/social/feed"), carlosToken, null, 200).get("content").size()).isZero();
+        call(get("/api/social/posts/" + friendsOnlyPostId), carlosToken, null, 403);
+        call(post("/api/social/posts/" + friendsOnlyPostId + "/like"), carlosToken, null, 403);
+        call(get("/api/social/posts/" + friendsOnlyPostId + "/comments"), carlosToken, null, 403);
+
+        // Friend request reject -> cannot re-accept rejected -> resend -> accept
+        call(post("/api/friends/request/" + anaId), beaToken, null, 201);
+        long firstReqId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + firstReqId + "/reject"), anaToken, null, 204);
+        call(post("/api/friends/requests/" + firstReqId + "/accept"), anaToken, null, 400);
+
+        call(post("/api/friends/request/" + anaId), beaToken, null, 201);
+        long secondReqId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + secondReqId + "/accept"), anaToken, null, 204);
+
+        // Now Bea is a real friend and sees the post in /feed/friends, likes and comments
+        JsonNode friendsFeed = call(get("/api/social/feed/friends"), beaToken, null, 200);
+        assertThat(friendsFeed.get("content").size()).isEqualTo(1);
+        assertThat(friendsFeed.get("content").get(0).get("id").asLong()).isEqualTo(friendsOnlyPostId);
+        call(post("/api/social/posts/" + friendsOnlyPostId + "/like"), beaToken, null, 204);
+        call(post("/api/social/posts/" + friendsOnlyPostId + "/comments"), beaToken, Map.of("content", "Genial"), 201);
+
+        // Deleting a post with existing likes and comments must succeed cleanly (no FK 500)
+        call(delete("/api/social/posts/" + friendsOnlyPostId), anaToken, null, 204);
+        call(get("/api/social/posts/" + friendsOnlyPostId), anaToken, null, 404);
+    }
+
+    @Test
+    void privateRoutineChallengeScopeWorkoutNotesAndNonLiveWorkoutAreProtected() throws Exception {
+        JsonNode ana = register("ana");
+        JsonNode bea = register("bea");
+        JsonNode carlos = register("carlos");
+        String anaToken = ana.get("accessToken").asText();
+        String beaToken = bea.get("accessToken").asText();
+        String carlosToken = carlos.get("accessToken").asText();
+        long anaId = ana.get("userId").asLong();
+
+        // Make Ana and Bea friends
+        call(post("/api/friends/request/" + anaId), beaToken, null, 201);
+        long reqId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + reqId + "/accept"), anaToken, null, 204);
+
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), anaToken, null, 200)
+                .get(0).get("id").asLong();
+
+        // Private routine is hidden from other users (IDOR check)
+        long privateRoutineId = call(post("/api/routines"), anaToken, Map.of(
+                "name", "Rutina secreta",
+                "description", "Solo mía",
+                "isPublic", false,
+                "exercises", java.util.List.of(Map.of(
+                        "exerciseId", benchId, "targetSets", 3, "targetReps", "8-10", "restSeconds", 90))
+        ), 201).get("id").asLong();
+        call(get("/api/routines/" + privateRoutineId), carlosToken, null, 403);
+        call(post("/api/routines/" + privateRoutineId + "/import"), carlosToken, null, 403);
+
+        // Friends-only challenge is accessible to friends but forbidden for strangers
+        JsonNode createdChallenge = call(post("/api/gamification/challenges"), anaToken, Map.of(
+                "title", "Reto de amigos",
+                "description", "Solo para amigos",
+                "type", "WEEKLY",
+                "targetMetric", "total_workouts"
+        ), 201);
+        long challengeId = createdChallenge.get("id").asLong();
+        assertThat(createdChallenge.get("participantCount").asInt()).isEqualTo(1);
+        call(get("/api/gamification/challenges/" + challengeId), carlosToken, null, 403);
+        call(post("/api/gamification/challenges/" + challengeId + "/join"), carlosToken, null, 403);
+        call(post("/api/gamification/challenges/" + challengeId + "/join"), beaToken, null, 204);
+
+        // Non-live active workout must NOT be visible to friends, and finish persists notes
+        long workoutId = call(post("/api/workouts"), anaToken, Map.of("isLive", false), 201).get("id").asLong();
+        call(get("/api/live/" + anaId), beaToken, null, 404);
+        call(post("/api/workouts/" + workoutId + "/sets"), anaToken,
+                Map.of("exerciseId", benchId, "weight", 80, "reps", 8), 201);
+        JsonNode finished = call(put("/api/workouts/" + workoutId + "/finish"), anaToken,
+                Map.of("notes", "Gran entreno de pecho"), 200);
+        assertThat(finished.get("notes").asText()).isEqualTo("Gran entreno de pecho");
+
+        // Friends leaderboard includes Ana for Bea
+        JsonNode friendsLb = call(get("/api/rankings/leaderboard/CHEST/friends"), beaToken, null, 200);
+        assertThat(friendsLb.size()).isEqualTo(1);
+        assertThat(friendsLb.get(0).get("userId").asLong()).isEqualTo(anaId);
     }
 
     @Test
@@ -385,5 +498,26 @@ class ApiFlowIntegrationTest {
     void protectedEndpointsRequireToken() throws Exception {
         mvc.perform(get("/api/users/me")).andExpect(status().is4xxClientError());
         mvc.perform(get("/api/exercises")).andExpect(status().isOk());
+    }
+
+    @Test
+    void edgeValidationRejectsBadUsernamesWrappedBoundsWildcardSearchAndUnknownRoutes() throws Exception {
+        // Username containing '@' cannot hijack email logins
+        call(post("/api/auth/register"), null, Map.of(
+                "username", "victim@test.com", "email", "attacker@test.com",
+                "password", "Secret123!", "displayName", "Attacker"), 400);
+
+        String token = register("validador").get("accessToken").asText();
+
+        // Wrapped rejects partial or out-of-range dates with 400 (not 500)
+        call(get("/api/stats/wrapped").param("year", "2025"), token, null, 400);
+        call(get("/api/stats/wrapped").param("year", "999999").param("month", "1"), token, null, 400);
+
+        // User search escapes LIKE wildcards so '%' doesn't dump all accounts
+        JsonNode wildcardSearch = call(get("/api/users/search").param("q", "%"), token, null, 200);
+        assertThat(wildcardSearch.get("content").size()).isZero();
+
+        // Unknown API route returns 404 (not 500)
+        call(get("/api/route-that-does-not-exist"), token, null, 404);
     }
 }

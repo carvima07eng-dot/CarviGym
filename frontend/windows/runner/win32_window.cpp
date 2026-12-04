@@ -3,11 +3,14 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+#include <cwchar>
+
 #include "resource.h"
 
 namespace {
 
-/// Window attribute that enables dark mode window decorations.
+/// Window attributes for immersive dark mode and custom caption styling.
 ///
 /// Redefined in case the developer's machine has a Windows SDK older than
 /// version 10.0.22000.0.
@@ -16,15 +19,22 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
-constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
 
-/// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
-constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+
+constexpr DWORD kDwmUseImmersiveDarkModeBefore20H1 = 19;
+
+// Matches AppTheme.background (#0A0A12) -> COLORREF 0x00120A0A.
+constexpr COLORREF kDarkCanvasColor = RGB(10, 10, 18);
+// Matches AppTheme.textPrimary (#F5F6FA).
+constexpr COLORREF kDarkTitleTextColor = RGB(245, 246, 250);
+
+constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -82,6 +92,7 @@ class WindowClassRegistrar {
   static WindowClassRegistrar* instance_;
 
   bool class_registered_ = false;
+  HBRUSH background_brush_ = nullptr;
 };
 
 WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
@@ -97,7 +108,8 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    background_brush_ = CreateSolidBrush(kDarkCanvasColor);
+    window_class.hbrBackground = background_brush_;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -108,6 +120,10 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
 
 void WindowClassRegistrar::UnregisterWindowClass() {
   UnregisterClass(kWindowClassName, nullptr);
+  if (background_brush_ != nullptr) {
+    DeleteObject(background_brush_);
+    background_brush_ = nullptr;
+  }
   class_registered_ = false;
 }
 
@@ -128,16 +144,52 @@ bool Win32Window::Create(const std::wstring& title,
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
+  const bool center_on_monitor = (origin.x == 0 && origin.y == 0);
+  POINT target_point = {static_cast<LONG>(origin.x),
+                        static_cast<LONG>(origin.y)};
+  if (center_on_monitor) {
+    POINT cursor_pos{};
+    if (GetCursorPos(&cursor_pos)) {
+      target_point = cursor_pos;
+    }
+  }
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  double scale_factor = dpi > 0 ? (dpi / 96.0) : 1.0;
+
+  int width = Scale(static_cast<int>(size.width), scale_factor);
+  int height = Scale(static_cast<int>(size.height), scale_factor);
+  int x = Scale(static_cast<int>(origin.x), scale_factor);
+  int y = Scale(static_cast<int>(origin.y), scale_factor);
+
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(MONITORINFO);
+  if (GetMonitorInfo(monitor, &monitor_info)) {
+    const RECT& work = monitor_info.rcWork;
+    const int work_width = work.right - work.left;
+    const int work_height = work.bottom - work.top;
+    if (work_width > 0 && width > work_width) {
+      width = work_width;
+    }
+    if (work_height > 0 && height > work_height) {
+      height = work_height;
+    }
+    if (center_on_monitor) {
+      x = work.left + std::max(0, (work_width - width) / 2);
+      y = work.top + std::max(0, (work_height - height) / 2);
+    } else {
+      x = std::clamp(x, static_cast<int>(work.left),
+                     std::max(static_cast<int>(work.left),
+                              static_cast<int>(work.right) - width));
+      y = std::clamp(y, static_cast<int>(work.top),
+                     std::max(static_cast<int>(work.top),
+                              static_cast<int>(work.bottom) - height));
+    }
+  }
 
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      x, y, width, height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -213,9 +265,45 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_GETMINMAXINFO: {
+      auto* min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
+      UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+      double scale_factor = dpi > 0 ? (dpi / 96.0) : 1.0;
+      int min_width = Scale(static_cast<int>(min_size_.width), scale_factor);
+      int min_height = Scale(static_cast<int>(min_size_.height), scale_factor);
+
+      HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO monitor_info{};
+      monitor_info.cbSize = sizeof(MONITORINFO);
+      if (GetMonitorInfo(monitor, &monitor_info)) {
+        const int work_width =
+            monitor_info.rcWork.right - monitor_info.rcWork.left;
+        const int work_height =
+            monitor_info.rcWork.bottom - monitor_info.rcWork.top;
+        if (work_width > 0) {
+          min_width = std::min(min_width, work_width);
+        }
+        if (work_height > 0) {
+          min_height = std::min(min_height, work_height);
+        }
+      }
+
+      min_max_info->ptMinTrackSize.x = min_width;
+      min_max_info->ptMinTrackSize.y = min_height;
+      return 0;
+    }
+
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
+
+    case WM_SETTINGCHANGE:
+      if (lparam != 0 &&
+          std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
+                      L"ImmersiveColorSet") == 0) {
+        UpdateTheme(hwnd);
+      }
+      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -263,6 +351,10 @@ void Win32Window::SetQuitOnClose(bool quit_on_close) {
   quit_on_close_ = quit_on_close;
 }
 
+void Win32Window::SetMinSize(const Size& min_size) {
+  min_size_ = min_size;
+}
+
 bool Win32Window::OnCreate() {
   // No-op; provided for subclasses.
   return true;
@@ -273,16 +365,23 @@ void Win32Window::OnDestroy() {
 }
 
 void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+  // CarviGym is an always-dark flagship desktop app (#0A0A12): force dark
+  // window chrome regardless of Windows Light/Dark mode so there is never a
+  // stark white title bar above the dark canvas.
+  BOOL enable_dark_mode = TRUE;
+  if (FAILED(DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                   &enable_dark_mode,
+                                   sizeof(enable_dark_mode)))) {
+    DwmSetWindowAttribute(window, kDwmUseImmersiveDarkModeBefore20H1,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+
+  // On Windows 11+, tint the native title bar to #0A0A12 (0x00120A0A) and keep
+  // caption text crisp light even when Windows is set to Light mode.
+  COLORREF caption_color = kDarkCanvasColor;
+  DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption_color,
+                        sizeof(caption_color));
+  COLORREF text_color = kDarkTitleTextColor;
+  DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &text_color,
+                        sizeof(text_color));
 }

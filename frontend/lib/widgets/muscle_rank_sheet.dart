@@ -6,14 +6,24 @@ import '../config/theme.dart';
 import '../models/ranking.dart';
 import 'ui/ui.dart';
 
-Future<void> showMuscleRankSheet(BuildContext context, String muscle, UserRank? rank) =>
+Future<void> showMuscleRankSheet(
+  BuildContext context,
+  String muscle,
+  UserRank? rank, {
+  VoidCallback? onViewLeaderboard,
+}) =>
     showModalBottomSheet<void>(context: context, useRootNavigator: true,
-      builder: (_) => _MuscleRankSheet(muscle: muscle, rank: rank));
+      builder: (_) => _MuscleRankSheet(
+        muscle: muscle,
+        rank: rank,
+        onViewLeaderboard: onViewLeaderboard,
+      ));
 
 class _MuscleRankSheet extends StatelessWidget {
   final String muscle;
   final UserRank? rank;
-  const _MuscleRankSheet({required this.muscle, required this.rank});
+  final VoidCallback? onViewLeaderboard;
+  const _MuscleRankSheet({required this.muscle, required this.rank, this.onViewLeaderboard});
 
   @override
   Widget build(BuildContext context) {
@@ -46,15 +56,22 @@ class _MuscleRankSheet extends StatelessWidget {
         ],
         const SizedBox(height: 24),
         SizedBox(width: double.infinity, child: OutlinedButton.icon(
-          onPressed: () { Navigator.pop(context); context.go('/ranking'); },
+          onPressed: () {
+            Navigator.pop(context);
+            if (onViewLeaderboard != null) {
+              onViewLeaderboard!();
+            } else {
+              context.go('/ranking');
+            }
+          },
           icon: const Icon(Icons.leaderboard_rounded), label: const Text('Ver clasificación'))),
       ]),
     ));
   }
 
   Widget _stat(String label, String value) => Expanded(child: Column(children: [
-    Text(value, style: AppTheme.display(24)),
+    FittedBox(fit: BoxFit.scaleDown, child: Text(value, style: AppTheme.display(24))),
     const SizedBox(height: 4),
-    Text(label.toUpperCase(), style: AppTheme.label),
+    FittedBox(fit: BoxFit.scaleDown, child: Text(label.toUpperCase(), maxLines: 1, style: AppTheme.label)),
   ]));
 }

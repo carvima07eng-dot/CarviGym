@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -45,7 +46,7 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
 
   void _scrollToEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (_scroll.hasClients) {
-      _scroll.animateTo(_scroll.position.maxScrollExtent + 200,
+      _scroll.animateTo(_scroll.position.maxScrollExtent,
         duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
     }
   });
@@ -61,6 +62,7 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
       context: context, isScrollControlled: true, useRootNavigator: true,
       builder: (_) => const _HistorySheet(),
     );
+    if (!mounted) return;
     if (picked != null) ref.read(coachChatProvider.notifier).load(picked);
   }
 
@@ -68,6 +70,7 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
   Widget build(BuildContext context) {
     final status = ref.watch(coachStatusProvider);
     final chat = ref.watch(coachChatProvider);
+    final thinking = chat.valueOrNull?.thinking ?? false;
     ref.listen(coachChatProvider, (prev, next) {
       final s = next.valueOrNull;
       if (s?.error != null && s?.error != prev?.valueOrNull?.error) {
@@ -84,7 +87,12 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
           const CoachAvatar(size: 36),
           const SizedBox(width: 10),
           Flexible(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Coach IA', style: TextStyle(fontWeight: FontWeight.w700)),
+            const Text(
+              'Coach IA',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
             Text(configured ? 'Conoce tus entrenos y tu recuperación' : 'Sin configurar',
               maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
@@ -98,34 +106,42 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
           if (configured) IconButton(
             tooltip: 'Conversaciones guardadas',
             icon: const Icon(Icons.history_rounded),
-            onPressed: _showHistory),
+            onPressed: thinking ? null : _showHistory),
           if (configured) IconButton(
             tooltip: 'Nueva conversación',
             icon: const Icon(Icons.add_comment_outlined),
-            onPressed: _newConversation),
+            onPressed: thinking ? null : _newConversation),
         ],
       ),
       body: status.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(coachStatusProvider)),
         data: (s) => !s.configured
-          ? _NotConfigured(onRetry: () => ref.invalidate(coachStatusProvider))
+          ? ResponsiveContainer(
+              maxWidth: 860,
+              child: _NotConfigured(onRetry: () => ref.invalidate(coachStatusProvider)),
+            )
           : Column(children: [
-              Expanded(child: chat.when(
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (e, _) => ErrorState(apiErrorMessage(e),
-                  onRetry: () => ref.read(coachChatProvider.notifier).load()),
-                data: (c) => c.messages.isEmpty && !c.thinking
-                  ? _Welcome(onPick: _send)
-                  : ListView.builder(
-                      controller: _scroll,
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                      itemCount: c.messages.length + (c.thinking ? 1 : 0),
-                      itemBuilder: (_, i) => i == c.messages.length
-                        ? const _TypingBubble()
-                        : _Bubble(message: c.messages[i], onRetry: _send),
-                    ),
-              )),
+              Expanded(
+                child: ResponsiveContainer(
+                  maxWidth: 860,
+                  child: chat.when(
+                    loading: () => const Center(child: CircularProgressIndicator()),
+                    error: (e, _) => ErrorState(apiErrorMessage(e),
+                      onRetry: () => ref.read(coachChatProvider.notifier).load()),
+                    data: (c) => c.messages.isEmpty && !c.thinking
+                      ? _Welcome(onPick: _send)
+                      : ListView.builder(
+                          controller: _scroll,
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                          itemCount: c.messages.length + (c.thinking ? 1 : 0),
+                          itemBuilder: (_, i) => i == c.messages.length
+                            ? const _TypingBubble()
+                            : _Bubble(message: c.messages[i], onRetry: _send),
+                        ),
+                  ),
+                ),
+              ),
               _InputBar(controller: _input, busy: chat.valueOrNull?.thinking ?? false, onSend: _send),
             ]),
       ),
@@ -175,10 +191,19 @@ class _Welcome extends StatelessWidget {
 }
 
 /// The saved chats; tapping one returns its id, and each can be deleted.
-class _HistorySheet extends ConsumerWidget {
+class _HistorySheet extends ConsumerStatefulWidget {
   const _HistorySheet();
 
-  Future<void> _delete(BuildContext context, WidgetRef ref, CoachConversation c) async {
+  @override
+  ConsumerState<_HistorySheet> createState() => _HistorySheetState();
+}
+
+class _HistorySheetState extends ConsumerState<_HistorySheet> {
+  String? _deleteError;
+  int? _deletingId;
+
+  Future<void> _delete(CoachConversation c) async {
+    if (_deletingId != null) return;
     final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('Borrar conversación'),
       content: Text('Se borrará "${c.title}" y sus mensajes.'),
@@ -187,17 +212,26 @@ class _HistorySheet extends ConsumerWidget {
         ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
       ],
     ));
-    if (ok != true) return;
-    if (await ref.read(coachChatProvider.notifier).deleteConversation(c.id)) {
+    if (ok != true || !mounted) return;
+    setState(() {
+      _deletingId = c.id;
+      _deleteError = null;
+    });
+    final deleted = await ref.read(coachChatProvider.notifier).deleteConversation(c.id);
+    if (!mounted) return;
+    if (deleted) {
+      setState(() => _deletingId = null);
       ref.invalidate(coachConversationsProvider);
-    } else if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No se pudo borrar la conversación. Inténtalo de nuevo.')));
+    } else {
+      setState(() {
+        _deletingId = null;
+        _deleteError = 'No se pudo borrar la conversación. Inténtalo de nuevo.';
+      });
     }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final conversations = ref.watch(coachConversationsProvider);
     final current = ref.watch(coachChatProvider).valueOrNull?.conversationId;
     return SafeArea(child: ConstrainedBox(
@@ -205,6 +239,34 @@ class _HistorySheet extends ConsumerWidget {
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
           child: Text('Conversaciones', style: AppTheme.display(30))),
+        if (_deleteError != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppTheme.error.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.error.withValues(alpha: 0.5)),
+            ),
+            child: Row(children: [
+              const Icon(Icons.error_outline_rounded, color: AppTheme.error, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _deleteError!,
+                  style: const TextStyle(color: AppTheme.error, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cerrar aviso',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                icon: const Icon(Icons.close_rounded, color: AppTheme.error, size: 16),
+                onPressed: () => setState(() => _deleteError = null),
+              ),
+            ]),
+          ),
         Flexible(child: conversations.when(
           loading: () => const Padding(padding: EdgeInsets.all(32),
             child: Center(child: CircularProgressIndicator())),
@@ -228,8 +290,14 @@ class _HistorySheet extends ConsumerWidget {
                           style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
                     trailing: IconButton(
                       tooltip: 'Borrar',
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: () => _delete(context, ref, c)),
+                      icon: _deletingId == c.id
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.delete_outline_rounded),
+                      onPressed: _deletingId != null ? null : () => _delete(c)),
                     onTap: () => Navigator.pop(context, c.id),
                   );
                 },
@@ -252,8 +320,9 @@ class _NotConfiguredState extends ConsumerState<_NotConfigured> {
   final _key = TextEditingController();
   bool _saving = false;
 
-  /// The Windows app talks to the server on the same PC, the only place allowed to store the key.
-  bool get _onServerPc => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  /// Desktop clients running on the same PC as the server can store the key directly.
+  bool get _onServerPc => !kIsWeb && (defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux || defaultTargetPlatform == TargetPlatform.macOS);
 
   @override
   void dispose() { _key.dispose(); super.dispose(); }
@@ -264,6 +333,7 @@ class _NotConfiguredState extends ConsumerState<_NotConfigured> {
     final messenger = ScaffoldMessenger.of(context);
     try {
       await ref.read(coachRepositoryProvider).saveKey(_key.text.trim());
+      if (!mounted) return;
       AppTheme.celebrate();
       messenger.showSnackBar(const SnackBar(content: Text('¡Coach IA activado!')));
       ref.invalidate(coachStatusProvider);
@@ -327,8 +397,9 @@ class _Bubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mine = message.fromUser;
+    final maxBubbleWidth = math.min(MediaQuery.of(context).size.width * 0.82, 620.0);
     final bubble = Container(
-      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.8),
+      constraints: BoxConstraints(maxWidth: maxBubbleWidth),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: BoxDecoration(
         gradient: mine ? AppTheme.brandGradient : null,
@@ -355,7 +426,7 @@ class _Bubble extends StatelessWidget {
           icon: const Icon(Icons.refresh_rounded, size: 16, color: AppTheme.error),
           label: const Text('No se envió · reintentar', style: TextStyle(color: AppTheme.error, fontSize: 12))),
       ]),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.15, curve: Curves.easeOut);
+    );
   }
 }
 
@@ -366,14 +437,26 @@ class RichMessage extends StatelessWidget {
 
   static final _bullet = RegExp(r'^\s*[-*•]\s+');
   static final _numbered = RegExp(r'^\s*(\d+)[.)]\s+');
+  static final _bold = RegExp(r'\*\*(.+?)\*\*|__(.+?)__');
 
   List<TextSpan> _inline(String line) {
     final spans = <TextSpan>[];
-    final parts = line.replaceAll('__', '**').split('**');
-    for (var i = 0; i < parts.length; i++) {
-      if (parts[i].isEmpty) continue;
-      spans.add(TextSpan(text: parts[i],
-        style: i.isOdd ? const TextStyle(fontWeight: FontWeight.w800, color: Colors.white) : null));
+    var cursor = 0;
+    for (final m in _bold.allMatches(line)) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: line.substring(cursor, m.start)));
+      }
+      final boldText = m.group(1) ?? m.group(2) ?? '';
+      if (boldText.isNotEmpty) {
+        spans.add(TextSpan(
+          text: boldText,
+          style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.white),
+        ));
+      }
+      cursor = m.end;
+    }
+    if (cursor < line.length) {
+      spans.add(TextSpan(text: line.substring(cursor)));
     }
     return spans;
   }
@@ -395,7 +478,13 @@ class RichMessage extends StatelessWidget {
         final body = line.substring((bullet ?? numbered)!.end).replaceFirst(RegExp(r'^#+\s*'), '');
         children.add(Padding(padding: const EdgeInsets.only(top: 3), child: Row(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(width: 20, child: Text(marker, style: base.copyWith(color: AppTheme.accent, fontWeight: FontWeight.w800))),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 24),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Text(marker, style: base.copyWith(color: AppTheme.accent, fontWeight: FontWeight.w800)),
+              ),
+            ),
             Expanded(child: Text.rich(TextSpan(style: base, children: _inline(body)))),
           ])));
       } else {
@@ -445,29 +534,32 @@ class _InputBar extends StatelessWidget {
   Widget build(BuildContext context) => SafeArea(top: false, child: Container(
     padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
     decoration: const BoxDecoration(color: AppTheme.surface, border: Border(top: BorderSide(color: AppTheme.border))),
-    child: Row(children: [
-      Expanded(child: TextField(
-        controller: controller,
-        minLines: 1, maxLines: 4, maxLength: 1000,
-        textInputAction: TextInputAction.send,
-        onSubmitted: busy ? null : (_) => onSend(null),
-        decoration: const InputDecoration(hintText: 'Pregunta a tu coach...', counterText: '',
-          contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12)),
-      )),
-      const SizedBox(width: 8),
-      Pressable(
-        onTap: busy ? null : () => onSend(null),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          width: 48, height: 48,
-          decoration: BoxDecoration(shape: BoxShape.circle,
-            gradient: busy ? null : AppTheme.brandGradient, color: busy ? AppTheme.cardHigh : null),
-          child: busy
-            ? const Padding(padding: EdgeInsets.all(14), child: CircularProgressIndicator(strokeWidth: 2))
-            : const Icon(Icons.arrow_upward_rounded, color: Colors.white),
+    child: ResponsiveContainer(
+      maxWidth: 860,
+      child: Row(children: [
+        Expanded(child: TextField(
+          controller: controller,
+          minLines: 1, maxLines: 4, maxLength: 1000,
+          textInputAction: TextInputAction.send,
+          onSubmitted: busy ? null : (_) => onSend(null),
+          decoration: const InputDecoration(hintText: 'Pregunta a tu coach...', counterText: '',
+            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12)),
+        )),
+        const SizedBox(width: 8),
+        Pressable(
+          onTap: busy ? null : () => onSend(null),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            width: 48, height: 48,
+            decoration: BoxDecoration(shape: BoxShape.circle,
+              gradient: busy ? null : AppTheme.brandGradient, color: busy ? AppTheme.cardHigh : null),
+            child: busy
+              ? const Padding(padding: EdgeInsets.all(14), child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.arrow_upward_rounded, color: Colors.white),
+          ),
         ),
-      ),
-    ]),
+      ]),
+    ),
   ));
 }
 
@@ -489,6 +581,7 @@ class _RoutineSheet extends ConsumerStatefulWidget {
 class _RoutineSheetState extends ConsumerState<_RoutineSheet> {
   final _goal = TextEditingController();
   bool _loading = false;
+  String? _error;
 
   static const _ideas = ['Pierna completa en 45 min', 'Torso para ganar fuerza', 'Full body para principiante',
     'Brazos y hombros', 'Espalda ancha'];
@@ -498,52 +591,96 @@ class _RoutineSheetState extends ConsumerState<_RoutineSheet> {
 
   Future<void> _generate() async {
     final goal = _goal.text.trim();
-    if (goal.isEmpty) return;
-    setState(() => _loading = true);
+    if (goal.isEmpty || _loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     final messenger = ScaffoldMessenger.of(context);
-    final router = GoRouter.of(context);
+    final router = GoRouter.maybeOf(context);
     final navigator = Navigator.of(context);
     try {
       final routine = await ref.read(coachRepositoryProvider).generateRoutine(goal);
-      ref.invalidate(myRoutinesProvider);
-      AppTheme.celebrate();
-      navigator.pop();
-      router.push('/routines/${routine.id}');
+      if (mounted) {
+        ref.invalidate(myRoutinesProvider);
+        AppTheme.celebrate();
+        navigator.pop();
+        router?.push('/routines/${routine.id}');
+      }
       messenger.showSnackBar(SnackBar(content: Text('Rutina "${routine.name}" creada por tu coach')));
     } catch (e) {
-      if (mounted) setState(() => _loading = false);
-      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = apiErrorMessage(e);
+        });
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
-    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        const CoachAvatar(size: 40),
-        const SizedBox(width: 12),
-        Expanded(child: Text('Rutina a medida', style: AppTheme.display(30))),
-      ]),
-      const SizedBox(height: 8),
-      const Text('Dile qué quieres y la diseñará con tus récords, tu experiencia y tu recuperación de hoy.',
-        style: TextStyle(color: AppTheme.textSecondary, height: 1.35)),
-      const SizedBox(height: 16),
-      TextField(
-        controller: _goal, enabled: !_loading, maxLength: 300, minLines: 1, maxLines: 3,
-        decoration: const InputDecoration(hintText: 'Ej.: pierna en 45 minutos, sin sentadilla'),
-        onSubmitted: (_) => _generate(),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_loading,
+    child: SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const CoachAvatar(size: 40),
+          const SizedBox(width: 12),
+          Expanded(child: Text('Rutina a medida', style: AppTheme.display(30))),
+        ]),
+        const SizedBox(height: 8),
+        const Text('Dile qué quieres y la diseñará con tus récords, tu experiencia y tu recuperación de hoy.',
+          style: TextStyle(color: AppTheme.textSecondary, height: 1.35)),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppTheme.error.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.error.withValues(alpha: 0.5)),
+            ),
+            child: Row(children: [
+              const Icon(Icons.error_outline_rounded, color: AppTheme.error, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _error!,
+                  style: const TextStyle(color: AppTheme.error, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cerrar aviso',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                icon: const Icon(Icons.close_rounded, color: AppTheme.error, size: 16),
+                onPressed: () => setState(() => _error = null),
+              ),
+            ]),
+          ),
+        ],
+        const SizedBox(height: 16),
+        TextField(
+          controller: _goal, enabled: !_loading, maxLength: 300, minLines: 1, maxLines: 3,
+          decoration: const InputDecoration(hintText: 'Ej.: pierna en 45 minutos, sin sentadilla'),
+          onSubmitted: (_) => _generate(),
+        ),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final idea in _ideas)
+            ActionChip(label: Text(idea), onPressed: _loading ? null : () => setState(() => _goal.text = idea)),
+        ]),
+        const SizedBox(height: 18),
+        GradientButton(
+          label: _loading ? 'Diseñando tu rutina...' : 'Crear rutina',
+          icon: Icons.auto_awesome_rounded,
+          loading: _loading,
+          onPressed: _loading ? null : _generate),
+        ]),
       ),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        for (final idea in _ideas)
-          ActionChip(label: Text(idea), onPressed: _loading ? null : () => setState(() => _goal.text = idea)),
-      ]),
-      const SizedBox(height: 18),
-      GradientButton(
-        label: _loading ? 'Diseñando tu rutina...' : 'Crear rutina',
-        icon: Icons.auto_awesome_rounded,
-        loading: _loading,
-        onPressed: _loading ? null : _generate),
-    ]),
+    ),
   );
 }

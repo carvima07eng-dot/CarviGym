@@ -10,11 +10,11 @@ class LevelInfo {
   double get fraction => levelXpNeeded == 0 ? 0 : (levelXp / levelXpNeeded).clamp(0.0, 1.0);
 
   factory LevelInfo.fromJson(Map<String, dynamic> json) => LevelInfo(
-    level: json['level'] ?? 1,
-    totalXp: ((json['totalXp'] ?? 0) as num).toInt(),
-    levelXp: ((json['levelXp'] ?? 0) as num).toInt(),
-    levelXpNeeded: ((json['levelXpNeeded'] ?? 200) as num).toInt(),
-  );
+        level: (json['level'] as num?)?.toInt() ?? 1,
+        totalXp: (json['totalXp'] as num?)?.toInt() ?? 0,
+        levelXp: (json['levelXp'] as num?)?.toInt() ?? 0,
+        levelXpNeeded: (json['levelXpNeeded'] as num?)?.toInt() ?? 200,
+      );
 }
 
 class XpItem {
@@ -22,7 +22,10 @@ class XpItem {
   final int amount;
   const XpItem(this.label, this.amount);
 
-  factory XpItem.fromJson(Map<String, dynamic> json) => XpItem(json['label'] ?? '', json['amount'] ?? 0);
+  factory XpItem.fromJson(Map<String, dynamic> json) => XpItem(
+        json['label']?.toString() ?? '',
+        (json['amount'] as num?)?.toInt() ?? 0,
+      );
 }
 
 /// What a finished workout earned.
@@ -41,14 +44,19 @@ class XpAward {
   bool get leveledUp => levelAfter > levelBefore;
 
   factory XpAward.fromJson(Map<String, dynamic> json) => XpAward(
-    total: json['total'] ?? 0,
-    multiplier: (json['multiplier'] ?? 1.0).toDouble(),
-    items: ((json['items'] ?? []) as List).map((e) => XpItem.fromJson(e)).toList(),
-    levelBefore: json['levelBefore'] ?? 1,
-    levelAfter: json['levelAfter'] ?? 1,
-    level: LevelInfo.fromJson(json['level'] ?? const {}),
-    league: json['league'] ?? 'BRONZE',
-  );
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        multiplier: (json['multiplier'] as num?)?.toDouble() ?? 1.0,
+        items: ((json['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => XpItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        levelBefore: (json['levelBefore'] as num?)?.toInt() ?? 1,
+        levelAfter: (json['levelAfter'] as num?)?.toInt() ?? 1,
+        level: LevelInfo.fromJson(
+          json['level'] is Map ? Map<String, dynamic>.from(json['level'] as Map) : const {},
+        ),
+        league: json['league']?.toString() ?? 'BRONZE',
+      );
 }
 
 class XpEvent {
@@ -58,8 +66,10 @@ class XpEvent {
   const XpEvent(this.amount, this.description, this.createdAt);
 
   factory XpEvent.fromJson(Map<String, dynamic> json) => XpEvent(
-    json['amount'] ?? 0, json['description'] ?? '',
-    json['createdAt'] != null ? DateTime.tryParse(json['createdAt']) : null);
+        (json['amount'] as num?)?.toInt() ?? 0,
+        json['description']?.toString() ?? '',
+        json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
+      );
 }
 
 class Progress {
@@ -80,18 +90,23 @@ class Progress {
     this.lastResultFrom, this.lastResultPosition, this.lastResultWeek, this.recentEvents = const []});
 
   factory Progress.fromJson(Map<String, dynamic> json) => Progress(
-    level: LevelInfo.fromJson(json['level'] ?? const {}),
-    weekXp: ((json['weekXp'] ?? 0) as num).toInt(),
-    league: json['league'] ?? 'BRONZE',
-    leaguePosition: json['leaguePosition'] ?? 0,
-    leagueSize: json['leagueSize'] ?? 0,
-    weekEndsAt: json['weekEndsAt'] != null ? DateTime.tryParse(json['weekEndsAt']) : null,
-    lastResult: json['lastResult'],
-    lastResultFrom: json['lastResultFrom'],
-    lastResultPosition: json['lastResultPosition'],
-    lastResultWeek: json['lastResultWeek'],
-    recentEvents: ((json['recentEvents'] ?? []) as List).map((e) => XpEvent.fromJson(e)).toList(),
-  );
+        level: LevelInfo.fromJson(
+          json['level'] is Map ? Map<String, dynamic>.from(json['level'] as Map) : const {},
+        ),
+        weekXp: (json['weekXp'] as num?)?.toInt() ?? 0,
+        league: json['league']?.toString() ?? 'BRONZE',
+        leaguePosition: (json['leaguePosition'] as num?)?.toInt() ?? 0,
+        leagueSize: (json['leagueSize'] as num?)?.toInt() ?? 0,
+        weekEndsAt: json['weekEndsAt'] != null ? DateTime.tryParse(json['weekEndsAt'].toString()) : null,
+        lastResult: json['lastResult']?.toString(),
+        lastResultFrom: json['lastResultFrom']?.toString(),
+        lastResultPosition: (json['lastResultPosition'] as num?)?.toInt(),
+        lastResultWeek: json['lastResultWeek']?.toString(),
+        recentEvents: ((json['recentEvents'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => XpEvent.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
 }
 
 class LeagueStanding {
@@ -113,16 +128,16 @@ class LeagueStanding {
   String get name => (displayName != null && displayName!.isNotEmpty) ? displayName! : username;
 
   factory LeagueStanding.fromJson(Map<String, dynamic> json) => LeagueStanding(
-    position: json['position'] ?? 0,
-    userId: json['userId'],
-    username: json['username'] ?? '',
-    displayName: json['displayName'],
-    profileImageUrl: json['profileImageUrl'],
-    weekXp: ((json['weekXp'] ?? 0) as num).toInt(),
-    level: json['level'] ?? 1,
-    zone: json['zone'] ?? 'SAFE',
-    me: json['me'] ?? false,
-  );
+        position: (json['position'] as num?)?.toInt() ?? 0,
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+        profileImageUrl: json['profileImageUrl']?.toString(),
+        weekXp: (json['weekXp'] as num?)?.toInt() ?? 0,
+        level: (json['level'] as num?)?.toInt() ?? 1,
+        zone: json['zone']?.toString() ?? 'SAFE',
+        me: json['me'] as bool? ?? false,
+      );
 }
 
 class LeagueTable {
@@ -136,10 +151,13 @@ class LeagueTable {
     required this.demoteCount, required this.standings});
 
   factory LeagueTable.fromJson(Map<String, dynamic> json) => LeagueTable(
-    league: json['league'] ?? 'BRONZE',
-    weekEndsAt: json['weekEndsAt'] != null ? DateTime.tryParse(json['weekEndsAt']) : null,
-    promoteCount: json['promoteCount'] ?? 0,
-    demoteCount: json['demoteCount'] ?? 0,
-    standings: ((json['standings'] ?? []) as List).map((e) => LeagueStanding.fromJson(e)).toList(),
-  );
+        league: json['league']?.toString() ?? 'BRONZE',
+        weekEndsAt: json['weekEndsAt'] != null ? DateTime.tryParse(json['weekEndsAt'].toString()) : null,
+        promoteCount: (json['promoteCount'] as num?)?.toInt() ?? 0,
+        demoteCount: (json['demoteCount'] as num?)?.toInt() ?? 0,
+        standings: ((json['standings'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => LeagueStanding.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
 }

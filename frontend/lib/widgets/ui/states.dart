@@ -15,8 +15,8 @@ class EmptyState extends StatelessWidget {
     this.actionLabel, this.onAction});
 
   @override
-  Widget build(BuildContext context) => Center(child: Padding(
-    padding: const EdgeInsets.all(32),
+  Widget build(BuildContext context) => Center(child: SingleChildScrollView(
+    padding: const EdgeInsets.all(24),
     child: Column(mainAxisSize: MainAxisSize.min, children: [
       Container(
         width: 96, height: 96,

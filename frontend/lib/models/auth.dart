@@ -9,12 +9,12 @@ class AuthResponse {
     required this.userId, required this.username, this.displayName});
 
   factory AuthResponse.fromJson(Map<String, dynamic> json) => AuthResponse(
-    accessToken: json['accessToken'],
-    refreshToken: json['refreshToken'],
-    userId: json['userId'],
-    username: json['username'],
-    displayName: json['displayName'],
-  );
+        accessToken: json['accessToken']?.toString() ?? '',
+        refreshToken: json['refreshToken']?.toString() ?? '',
+        userId: (json['userId'] as num?)?.toInt() ?? 0,
+        username: json['username']?.toString() ?? '',
+        displayName: json['displayName']?.toString(),
+      );
 }
 
 class LoginRequest {

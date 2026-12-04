@@ -5,10 +5,10 @@ class CoachStatus {
   const CoachStatus({required this.configured, required this.provider, required this.model});
 
   factory CoachStatus.fromJson(Map<String, dynamic> json) => CoachStatus(
-    configured: json['configured'] ?? false,
-    provider: json['provider'] ?? '',
-    model: json['model'] ?? '',
-  );
+        configured: json['configured'] as bool? ?? false,
+        provider: json['provider']?.toString() ?? '',
+        model: json['model']?.toString() ?? '',
+      );
 }
 
 /// One saved chat with the coach.
@@ -19,10 +19,12 @@ class CoachConversation {
   const CoachConversation({required this.id, required this.title, this.updatedAt});
 
   factory CoachConversation.fromJson(Map<String, dynamic> json) => CoachConversation(
-    id: json['id'],
-    title: json['title'] ?? '',
-    updatedAt: json['updatedAt'] != null ? DateTime.tryParse(json['updatedAt']) : null,
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        title: json['title']?.toString() ?? '',
+        updatedAt: json['updatedAt'] != null
+            ? DateTime.tryParse(json['updatedAt'].toString())
+            : null,
+      );
 }
 
 class CoachMessage {
@@ -35,16 +37,24 @@ class CoachMessage {
   /// Set on a question whose answer failed, so it can be retried.
   final bool failed;
 
-  const CoachMessage({this.id, this.conversationId, required this.role, required this.content, this.createdAt,
-    this.failed = false});
+  const CoachMessage({
+    this.id,
+    this.conversationId,
+    required this.role,
+    required this.content,
+    this.createdAt,
+    this.failed = false,
+  });
 
   bool get fromUser => role == 'user';
 
   factory CoachMessage.fromJson(Map<String, dynamic> json) => CoachMessage(
-    id: json['id'],
-    conversationId: json['conversationId'],
-    role: json['role'] ?? 'assistant',
-    content: json['content'] ?? '',
-    createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt']) : null,
-  );
+        id: (json['id'] as num?)?.toInt(),
+        conversationId: (json['conversationId'] as num?)?.toInt(),
+        role: json['role']?.toString() ?? 'assistant',
+        content: json['content']?.toString() ?? '',
+        createdAt: json['createdAt'] != null
+            ? DateTime.tryParse(json['createdAt'].toString())
+            : null,
+      );
 }

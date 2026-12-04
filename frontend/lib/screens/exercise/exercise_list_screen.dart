@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
@@ -26,8 +25,7 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final exercises = ref.watch(exercisesProvider(
-      (search: _search.isEmpty ? null : _search, muscleGroup: _selectedMuscleGroup)));
+    final exercises = ref.watch(allExercisesProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ejercicios')),
@@ -39,6 +37,7 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
             decoration: InputDecoration(
               hintText: 'Buscar ejercicio...', prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: _search.isNotEmpty ? IconButton(
+                tooltip: 'Limpiar búsqueda',
                 icon: const Icon(Icons.close_rounded),
                 onPressed: () { _searchCtrl.clear(); setState(() => _search = ''); },
               ) : null,
@@ -60,17 +59,30 @@ class _ExerciseListScreenState extends ConsumerState<ExerciseListScreen> {
         Expanded(
           child: exercises.when(
             loading: () => const SkeletonList(),
-            error: (e, _) => ErrorState(apiErrorMessage(e)),
-            data: (list) => list.isEmpty
-              ? const EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados')
-              : GridView.builder(
+            error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(allExercisesProvider)),
+            data: (all) {
+              final q = _search.toLowerCase();
+              final list = all.where((e) {
+                if (_selectedMuscleGroup != null && e.muscleGroup != _selectedMuscleGroup) return false;
+                if (q.isEmpty) return true;
+                return e.name.toLowerCase().contains(q) ||
+                    muscleName(e.muscleGroup).toLowerCase().contains(q) ||
+                    e.category.toLowerCase().contains(q);
+              }).toList();
+              if (list.isEmpty) {
+                return const EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados');
+              }
+              return RefreshIndicator(
+                onRefresh: () => ref.refresh(allExercisesProvider.future),
+                child: GridView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                     maxCrossAxisExtent: 220, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.82),
                   itemCount: list.length,
-                  itemBuilder: (_, i) => _ExerciseTile(exercise: list[i])
-                    .animate().fadeIn(delay: (20 * (i % 12)).ms, duration: 300.ms).scale(begin: const Offset(0.95, 0.95)),
+                  itemBuilder: (_, i) => _ExerciseTile(exercise: list[i]),
                 ),
+              );
+            },
           ),
         ),
       ]),

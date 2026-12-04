@@ -16,4 +16,6 @@ public class PersonalRecordDTO {
     private Double best1RM;
     private Double maxWeight;
     private Integer maxReps;
+    private Boolean verified;
+    private Integer bestFormScore;
 }

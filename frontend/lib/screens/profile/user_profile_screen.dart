@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
 import '../../models/user.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/friends_repository.dart';
@@ -58,8 +59,9 @@ class UserProfileScreen extends ConsumerWidget {
               ]),
             ]),
           ),
-          Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 120),
-            child: _Actions(user: user)),
+          if (ref.watch(currentUserIdProvider) != user.id)
+            Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 120),
+              child: _Actions(user: user)),
         ]),
       ),
     );
@@ -82,12 +84,24 @@ class _Actions extends ConsumerStatefulWidget {
 class _ActionsState extends ConsumerState<_Actions> {
   late bool _following = widget.user.followedByMe;
   bool _busy = false;
+  bool _addingFriend = false;
+
+  @override
+  void didUpdateWidget(covariant _Actions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_busy && (oldWidget.user.id != widget.user.id ||
+        oldWidget.user.followedByMe != widget.user.followedByMe)) {
+      _following = widget.user.followedByMe;
+    }
+  }
 
   Future<void> _toggleFollow() async {
+    if (_busy) return;
     setState(() { _busy = true; _following = !_following; });
     try {
       final repo = ref.read(socialRepositoryProvider);
       _following ? await repo.follow(widget.user.id) : await repo.unfollow(widget.user.id);
+      if (!mounted) return;
       ref.invalidate(userProfileProvider(widget.user.id));
       ref.invalidate(myProfileProvider);
     } catch (e) {
@@ -100,14 +114,18 @@ class _ActionsState extends ConsumerState<_Actions> {
   }
 
   Future<void> _addFriend() async {
+    if (_addingFriend) return;
+    setState(() => _addingFriend = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
       await ref.read(friendsRepositoryProvider).sendFriendRequest(widget.user.id);
+      if (!mounted) return;
       AppTheme.impact();
       messenger.showSnackBar(const SnackBar(content: Text('Solicitud de amistad enviada')));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
     }
+    if (mounted) setState(() => _addingFriend = false);
   }
 
   @override
@@ -117,20 +135,25 @@ class _ActionsState extends ConsumerState<_Actions> {
       icon: _following ? Icons.check_rounded : Icons.person_add_alt_1_rounded,
       gradient: _following ? const LinearGradient(colors: [AppTheme.cardHigh, AppTheme.cardHigh])
           : AppTheme.brandGradient,
-      loading: _busy, onPressed: _toggleFollow),
+      loading: _busy, onPressed: _busy ? null : _toggleFollow),
     const SizedBox(height: 12),
     Row(children: [
-      Expanded(child: OutlinedButton.icon(onPressed: () => context.go('/chat/${widget.user.id}'),
+      Expanded(child: OutlinedButton.icon(onPressed: () => context.push('/chat/${widget.user.id}'),
         icon: const Icon(Icons.chat_bubble_outline_rounded), label: const Text('Mensaje'))),
       const SizedBox(width: 10),
-      Expanded(child: OutlinedButton.icon(onPressed: _addFriend,
-        icon: const Icon(Icons.group_add_outlined), label: const Text('Amigo'))),
+      Expanded(child: OutlinedButton.icon(
+        onPressed: _addingFriend ? null : _addFriend,
+        icon: _addingFriend
+            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.group_add_outlined),
+        label: const Text('Amigo'),
+      )),
     ]),
     const SizedBox(height: 16),
     AppCard(
       glow: AppTheme.hot,
       gradient: const LinearGradient(colors: [Color(0xFF3A1230), Color(0xFF1A1A2A)]),
-      onTap: () => context.go('/compare/${widget.user.id}'),
+      onTap: () => context.push('/compare/${widget.user.id}'),
       child: Row(children: [
         const IconBadge(Icons.sports_mma_rounded, gradient: AppTheme.fireGradient),
         const SizedBox(width: 14),

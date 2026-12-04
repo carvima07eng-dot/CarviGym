@@ -16,4 +16,5 @@ public class RecoveryDTO {
     private int overall;
     private List<MuscleRecoveryDTO> muscles;
     private WorkoutSuggestionDTO suggestion;
+    private BiomechanicsDTO biomechanics;
 }

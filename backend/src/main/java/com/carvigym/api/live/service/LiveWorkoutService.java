@@ -5,6 +5,7 @@ import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.live.dto.LiveStatusDTO;
 import com.carvigym.api.live.dto.LiveUpdateDTO;
+import com.carvigym.api.user.entity.User;
 import com.carvigym.api.workout.dto.WorkoutSetDTO;
 import com.carvigym.api.workout.entity.Workout;
 import com.carvigym.api.workout.entity.WorkoutSet;
@@ -12,6 +13,7 @@ import com.carvigym.api.workout.repository.WorkoutRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -30,66 +32,93 @@ public class LiveWorkoutService {
         return viewerId.equals(userId) || friendshipRepository.areFriends(viewerId, userId);
     }
 
+    @Transactional(readOnly = true)
     public LiveStatusDTO getLiveStatus(Long viewerId, Long userId) {
         if (!canWatch(viewerId, userId)) {
             throw new ForbiddenException("Solo tus amigos pueden ver tu entreno en directo");
         }
-        return getLiveStatus(userId);
+        Workout workout = workoutRepository.findActiveWorkout(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("No hay entrenamiento activo"));
+        if (!viewerId.equals(userId) && !Boolean.TRUE.equals(workout.getIsLive())) {
+            throw new ResourceNotFoundException("No hay entrenamiento en directo");
+        }
+        return buildStatus(workout);
     }
 
+    @Transactional(readOnly = true)
     public LiveStatusDTO getLiveStatus(Long userId) {
         Workout workout = workoutRepository.findActiveWorkout(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("No hay entrenamiento activo"));
         return buildStatus(workout);
     }
 
-    public void broadcastSetAdded(Workout workout, WorkoutSet set) {
+    public LiveUpdateDTO buildSetAddedUpdate(Workout workout, WorkoutSet set, User user) {
         LiveUpdateDTO update = new LiveUpdateDTO();
         update.setType("SET_ADDED");
         update.setWorkoutId(workout.getId());
-        update.setUserId(workout.getUser().getId());
-        update.setUsername(workout.getUser().getUsername());
+        update.setUserId(user.getId());
+        update.setUsername(user.getUsername());
         update.setExerciseId(set.getExercise().getId());
         update.setExerciseName(set.getExercise().getName());
         update.setWeight(set.getWeight());
         update.setReps(set.getReps());
         update.setEstimated1RM(set.getEstimated1RM());
-        update.setElapsedSeconds(Duration.between(workout.getStartedAt(), LocalDateTime.now()).getSeconds());
+        update.setElapsedSeconds(Math.max(0, Duration.between(workout.getStartedAt(), LocalDateTime.now()).getSeconds()));
         update.setTotalVolume(workout.getTotalVolume());
-
-        messagingTemplate.convertAndSend("/topic/live/" + workout.getUser().getId(), update);
+        return update;
     }
 
-    public void broadcastWorkoutFinished(Workout workout) {
+    public LiveUpdateDTO buildWorkoutFinishedUpdate(Workout workout, User user) {
         LiveUpdateDTO update = new LiveUpdateDTO();
         update.setType("WORKOUT_FINISHED");
         update.setWorkoutId(workout.getId());
-        update.setUserId(workout.getUser().getId());
-        update.setUsername(workout.getUser().getUsername());
+        update.setUserId(user.getId());
+        update.setUsername(user.getUsername());
         update.setTotalVolume(workout.getTotalVolume());
-        update.setElapsedSeconds((long) (workout.getDurationMinutes() * 60));
+        int minutes = workout.getDurationMinutes() != null ? workout.getDurationMinutes() : 0;
+        update.setElapsedSeconds(minutes * 60L);
+        return update;
+    }
 
-        messagingTemplate.convertAndSend("/topic/live/" + workout.getUser().getId(), update);
+    public void sendUpdate(Long userId, LiveUpdateDTO update) {
+        messagingTemplate.convertAndSend("/topic/live/" + userId, update);
+    }
+
+    public void broadcastSetAdded(Workout workout, WorkoutSet set) {
+        User owner = workout.getUser();
+        sendUpdate(owner.getId(), buildSetAddedUpdate(workout, set, owner));
+    }
+
+    public void broadcastWorkoutFinished(Workout workout) {
+        User owner = workout.getUser();
+        sendUpdate(owner.getId(), buildWorkoutFinishedUpdate(workout, owner));
     }
 
     private LiveStatusDTO buildStatus(Workout workout) {
-        long elapsed = Duration.between(workout.getStartedAt(), LocalDateTime.now()).getSeconds();
+        long elapsed = Math.max(0, Duration.between(workout.getStartedAt(), LocalDateTime.now()).getSeconds());
         List<WorkoutSetDTO> recentSets = workout.getSets().stream()
                 .sorted((a, b) -> b.getCompletedAt().compareTo(a.getCompletedAt()))
                 .limit(5)
                 .map(s -> WorkoutSetDTO.builder()
                         .id(s.getId()).exerciseId(s.getExercise().getId())
                         .exerciseName(s.getExercise().getName())
+                        .muscleGroup(s.getExercise().getMuscleGroup().name())
                         .setNumber(s.getSetNumber()).weight(s.getWeight())
                         .reps(s.getReps()).rpe(s.getRpe()).estimated1RM(s.getEstimated1RM())
+                        .formScore(s.getFormScore()).verified(Boolean.TRUE.equals(s.getVerified()))
+                        .avgVelocity(s.getAvgVelocity()).formFeedback(s.getFormFeedback())
                         .completedAt(s.getCompletedAt()).build())
                 .collect(Collectors.toList());
+
+        double volume = workout.getTotalVolume() != null
+                ? workout.getTotalVolume()
+                : workout.getSets().stream().mapToDouble(s -> s.getWeight() * s.getReps()).sum();
 
         return LiveStatusDTO.builder()
                 .workoutId(workout.getId()).userId(workout.getUser().getId())
                 .username(workout.getUser().getUsername())
                 .startedAt(workout.getStartedAt()).elapsedSeconds(elapsed)
                 .totalSets(workout.getSets().size())
-                .totalVolume(workout.getTotalVolume()).recentSets(recentSets).build();
+                .totalVolume(volume).recentSets(recentSets).build();
     }
 }

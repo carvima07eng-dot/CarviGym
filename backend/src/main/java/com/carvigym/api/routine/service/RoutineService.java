@@ -2,9 +2,13 @@ package com.carvigym.api.routine.service;
 
 import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.common.util.PaginationUtils;
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
+import com.carvigym.api.organization.entity.OrganizationRole;
+import com.carvigym.api.organization.repository.OrganizationMemberRepository;
 import com.carvigym.api.routine.dto.*;
 import com.carvigym.api.routine.entity.Routine;
 import com.carvigym.api.routine.entity.RoutineExercise;
@@ -12,54 +16,67 @@ import com.carvigym.api.routine.repository.RoutineRepository;
 import com.carvigym.api.user.entity.User;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class RoutineService {
 
+    private static final Set<OrganizationRole> STAFF_ROLES =
+            EnumSet.of(OrganizationRole.OWNER, OrganizationRole.ADMIN, OrganizationRole.COACH);
+
     private final RoutineRepository routineRepository;
     private final ExerciseRepository exerciseRepository;
+    private final OrganizationMemberRepository organizationMemberRepository;
 
     @Transactional
     public RoutineDTO createRoutine(RoutineCreateRequest request, User user) {
+        boolean isPublic = Boolean.TRUE.equals(request.getIsPublic());
         Routine routine = Routine.builder()
-                .creator(user).name(request.getName()).description(request.getDescription())
-                .isPublic(request.getIsPublic() != null && request.getIsPublic()).build();
+                .creator(user)
+                .name(request.getName().trim())
+                .description(request.getDescription() != null ? clamp(request.getDescription().trim(), 500) : null)
+                .isPublic(isPublic)
+                .isClubTemplate(false)
+                .build();
 
-        List<RoutineExercise> exercises = new ArrayList<>();
-        for (int i = 0; i < request.getExercises().size(); i++) {
-            RoutineExerciseRequest er = request.getExercises().get(i);
-            Exercise exercise = exerciseRepository.findById(er.getExerciseId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
-            exercises.add(RoutineExercise.builder()
-                    .routine(routine).exercise(exercise).orderIndex(i)
-                    .targetSets(er.getTargetSets()).targetReps(er.getTargetReps())
-                    .targetWeight(er.getTargetWeight())
-                    .restSeconds(er.getRestSeconds() != null ? er.getRestSeconds() : 90)
-                    .notes(er.getNotes()).build());
-        }
-        routine.setExercises(exercises);
+        routine.setExercises(buildRoutineExercises(routine, request.getExercises(), user.getId(), isPublic));
         routine = routineRepository.save(routine);
         return toDTO(routine);
     }
 
+    @Transactional(readOnly = true)
     public PagedResponse<RoutineDTO> getMyRoutines(Long userId, int page, int size) {
-        Page<Routine> routines = routineRepository.findByCreatorIdOrderByCreatedAtDesc(userId, PageRequest.of(page, size));
-        List<RoutineDTO> content = routines.getContent().stream().map(this::toDTO).collect(Collectors.toList());
+        Page<Routine> routines = routineRepository.findByCreatorIdAndIsClubTemplateFalseOrderByCreatedAtDesc(
+                userId, PaginationUtils.of(page, size));
+        List<RoutineDTO> content = routines.getContent().stream().map(RoutineService::toDTO).collect(Collectors.toList());
         return new PagedResponse<>(content, routines.getNumber(), routines.getSize(),
                 routines.getTotalElements(), routines.getTotalPages(), routines.isLast());
     }
 
-    public RoutineDTO getRoutine(Long id) {
+    @Transactional(readOnly = true)
+    public RoutineDTO getRoutine(Long id, User user) {
         Routine routine = routineRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada"));
+        boolean isOwner = user != null && routine.getCreator().getId().equals(user.getId());
+        boolean isClubStaff = user != null && (
+                (Boolean.TRUE.equals(routine.getIsClubTemplate()) && routine.getOrganization() != null
+                        && organizationMemberRepository.existsActiveStaff(routine.getOrganization().getId(), user.getId(), STAFF_ROLES))
+                || (routine.getAssignedByOrg() != null
+                        && organizationMemberRepository.existsActiveStaff(routine.getAssignedByOrg().getId(), user.getId(), STAFF_ROLES))
+        );
+        if (!Boolean.TRUE.equals(routine.getIsPublic()) && !isOwner && !isClubStaff) {
+            throw new ForbiddenException("No tienes permiso para ver esta rutina");
+        }
         return toDTO(routine);
     }
 
@@ -67,25 +84,20 @@ public class RoutineService {
     public RoutineDTO updateRoutine(Long id, RoutineCreateRequest request, User user) {
         Routine routine = routineRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada"));
-        if (!routine.getCreator().getId().equals(user.getId()))
-            throw new BadRequestException("No puedes editar esta rutina");
+        if (!routine.getCreator().getId().equals(user.getId())) {
+            throw new ForbiddenException("No puedes editar esta rutina");
+        }
 
-        routine.setName(request.getName());
-        routine.setDescription(request.getDescription());
-        if (request.getIsPublic() != null) routine.setIsPublic(request.getIsPublic());
+        routine.setName(request.getName().trim());
+        routine.setDescription(request.getDescription() != null ? clamp(request.getDescription().trim(), 500) : null);
+        if (request.getIsPublic() != null && !Boolean.TRUE.equals(routine.getIsClubTemplate())) {
+            routine.setIsPublic(request.getIsPublic());
+        }
 
         routine.getExercises().clear();
-        for (int i = 0; i < request.getExercises().size(); i++) {
-            RoutineExerciseRequest er = request.getExercises().get(i);
-            Exercise exercise = exerciseRepository.findById(er.getExerciseId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
-            routine.getExercises().add(RoutineExercise.builder()
-                    .routine(routine).exercise(exercise).orderIndex(i)
-                    .targetSets(er.getTargetSets()).targetReps(er.getTargetReps())
-                    .targetWeight(er.getTargetWeight())
-                    .restSeconds(er.getRestSeconds() != null ? er.getRestSeconds() : 90)
-                    .notes(er.getNotes()).build());
-        }
+        routine.getExercises().addAll(buildRoutineExercises(
+                routine, request.getExercises(), user.getId(),
+                Boolean.TRUE.equals(routine.getIsPublic()) || Boolean.TRUE.equals(routine.getIsClubTemplate())));
         routine = routineRepository.save(routine);
         return toDTO(routine);
     }
@@ -94,8 +106,9 @@ public class RoutineService {
     public void deleteRoutine(Long id, User user) {
         Routine routine = routineRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada"));
-        if (!routine.getCreator().getId().equals(user.getId()))
-            throw new BadRequestException("No puedes eliminar esta rutina");
+        if (!routine.getCreator().getId().equals(user.getId())) {
+            throw new ForbiddenException("No puedes eliminar esta rutina");
+        }
         routineRepository.delete(routine);
     }
 
@@ -103,10 +116,17 @@ public class RoutineService {
     public RoutineDTO importRoutine(Long id, User user) {
         Routine original = routineRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada"));
+        boolean isOwner = original.getCreator().getId().equals(user.getId());
+        if (!Boolean.TRUE.equals(original.getIsPublic()) && !isOwner) {
+            throw new ForbiddenException("No puedes importar una rutina privada");
+        }
 
         Routine copy = Routine.builder()
                 .creator(user).name(original.getName()).description(original.getDescription())
-                .isPublic(false).build();
+                .sourceRoutine(original)
+                .isPublic(false)
+                .isClubTemplate(false)
+                .build();
 
         List<RoutineExercise> exercises = original.getExercises().stream()
                 .map(re -> RoutineExercise.builder()
@@ -118,20 +138,54 @@ public class RoutineService {
         copy.setExercises(exercises);
         Routine saved = routineRepository.save(copy);
 
-        original.setTimesImported(original.getTimesImported() + 1);
-        routineRepository.save(original);
+        routineRepository.incrementTimesImported(original.getId());
 
         return toDTO(saved);
     }
 
+    @Transactional(readOnly = true)
     public PagedResponse<RoutineDTO> getPublicRoutines(String search, int page, int size) {
-        Page<Routine> routines = routineRepository.findPublicRoutines(search, PageRequest.of(page, size));
-        List<RoutineDTO> content = routines.getContent().stream().map(this::toDTO).collect(Collectors.toList());
+        String normalizedSearch = search != null && !search.isBlank() ? search.trim() : null;
+        Page<Routine> routines = routineRepository.findPublicRoutines(
+                normalizedSearch, PaginationUtils.of(page, size));
+        List<RoutineDTO> content = routines.getContent().stream().map(RoutineService::toDTO).collect(Collectors.toList());
         return new PagedResponse<>(content, routines.getNumber(), routines.getSize(),
                 routines.getTotalElements(), routines.getTotalPages(), routines.isLast());
     }
 
-    private RoutineDTO toDTO(Routine r) {
+    public List<RoutineExercise> buildRoutineExercises(Routine routine,
+                                                       List<RoutineExerciseRequest> requests,
+                                                       Long userId,
+                                                       boolean catalogOnly) {
+        List<Long> ids = requests.stream().map(RoutineExerciseRequest::getExerciseId).distinct().toList();
+        Map<Long, Exercise> exerciseMap = exerciseRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(Exercise::getId, Function.identity()));
+
+        List<RoutineExercise> result = new ArrayList<>();
+        for (int i = 0; i < requests.size(); i++) {
+            RoutineExerciseRequest er = requests.get(i);
+            Exercise exercise = exerciseMap.get(er.getExerciseId());
+            if (exercise == null) {
+                throw new ResourceNotFoundException("Ejercicio no encontrado");
+            }
+            boolean isDefault = Boolean.TRUE.equals(exercise.getIsDefault());
+            if (!isDefault && (exercise.getCreatedBy() == null || !exercise.getCreatedBy().getId().equals(userId))) {
+                throw new ForbiddenException("No tienes acceso a uno de los ejercicios seleccionados");
+            }
+            if (catalogOnly && !isDefault) {
+                throw new BadRequestException("Las rutinas públicas o plantillas del club solo pueden incluir ejercicios del catálogo");
+            }
+            result.add(RoutineExercise.builder()
+                    .routine(routine).exercise(exercise).orderIndex(i)
+                    .targetSets(er.getTargetSets()).targetReps(er.getTargetReps().trim())
+                    .targetWeight(er.getTargetWeight())
+                    .restSeconds(er.getRestSeconds() != null ? er.getRestSeconds() : 90)
+                    .notes(er.getNotes()).build());
+        }
+        return result;
+    }
+
+    public static RoutineDTO toDTO(Routine r) {
         List<RoutineExerciseDTO> exercises = r.getExercises().stream()
                 .map(re -> RoutineExerciseDTO.builder()
                         .id(re.getId()).exerciseId(re.getExercise().getId())
@@ -142,11 +196,35 @@ public class RoutineService {
                         .restSeconds(re.getRestSeconds()).notes(re.getNotes()).build())
                 .collect(Collectors.toList());
 
+        User assignedBy = r.getAssignedByUser();
+        String assignedByName = assignedBy == null ? null
+                : (assignedBy.getDisplayName() != null && !assignedBy.getDisplayName().isBlank()
+                ? assignedBy.getDisplayName() : assignedBy.getUsername());
+
         return RoutineDTO.builder()
-                .id(r.getId()).creatorId(r.getCreator().getId())
+                .id(r.getId())
+                .creatorId(r.getCreator().getId())
                 .creatorUsername(r.getCreator().getUsername())
-                .name(r.getName()).description(r.getDescription())
-                .isPublic(r.getIsPublic()).timesImported(r.getTimesImported())
-                .createdAt(r.getCreatedAt()).exercises(exercises).build();
+                .name(r.getName())
+                .description(r.getDescription())
+                .isPublic(r.getIsPublic())
+                .timesImported(r.getTimesImported())
+                .createdAt(r.getCreatedAt())
+                .assignedByUserId(assignedBy != null ? assignedBy.getId() : null)
+                .assignedByName(assignedByName)
+                .assignedByOrgId(r.getAssignedByOrg() != null ? r.getAssignedByOrg().getId() : null)
+                .assignedByOrgName(r.getAssignedByOrg() != null ? r.getAssignedByOrg().getName() : null)
+                .sourceRoutineId(r.getSourceRoutine() != null ? r.getSourceRoutine().getId() : null)
+                .coachNote(r.getCoachNote())
+                .targetDaysPerWeek(r.getTargetDaysPerWeek())
+                .assignedAt(r.getAssignedAt())
+                .organizationId(r.getOrganization() != null ? r.getOrganization().getId() : null)
+                .isClubTemplate(Boolean.TRUE.equals(r.getIsClubTemplate()))
+                .exercises(exercises)
+                .build();
+    }
+
+    private static String clamp(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max);
     }
 }

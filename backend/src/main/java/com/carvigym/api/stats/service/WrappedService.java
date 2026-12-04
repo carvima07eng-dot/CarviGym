@@ -75,16 +75,24 @@ public class WrappedService {
                 .volumePercentile(volumePercentile(userId, volume, start, end))
                 .records(records(userId, sets, start));
 
-        // Favourite exercise by sets, ties broken by volume
-        Map<Exercise, List<WorkoutSet>> byExercise = sets.stream()
-                .collect(Collectors.groupingBy(WorkoutSet::getExercise));
-        byExercise.entrySet().stream()
-                .max(Comparator.comparingInt((Map.Entry<Exercise, List<WorkoutSet>> e) -> e.getValue().size())
+        // Favourite exercise by sets, ties broken by volume (keyed by ID, never JPA entity equality)
+        Map<Long, Exercise> exerciseById = new HashMap<>();
+        Map<Long, List<WorkoutSet>> byExerciseId = new HashMap<>();
+        for (WorkoutSet s : sets) {
+            Exercise ex = s.getExercise();
+            exerciseById.putIfAbsent(ex.getId(), ex);
+            byExerciseId.computeIfAbsent(ex.getId(), k -> new ArrayList<>()).add(s);
+        }
+        byExerciseId.entrySet().stream()
+                .max(Comparator.comparingInt((Map.Entry<Long, List<WorkoutSet>> e) -> e.getValue().size())
                         .thenComparingDouble(e -> volumeOf(e.getValue())))
-                .ifPresent(e -> dto.topExerciseId(e.getKey().getId())
-                        .topExercise(e.getKey().getName())
-                        .topExerciseSets(e.getValue().size())
-                        .topExerciseVolume(volumeOf(e.getValue())));
+                .ifPresent(e -> {
+                    Exercise ex = exerciseById.get(e.getKey());
+                    dto.topExerciseId(ex.getId())
+                            .topExercise(ex.getName())
+                            .topExerciseSets(e.getValue().size())
+                            .topExerciseVolume(volumeOf(e.getValue()));
+                });
 
         dto.topMuscles(sets.stream()
                 .collect(Collectors.groupingBy(s -> s.getExercise().getMuscleGroup().name(), Collectors.counting()))
@@ -122,15 +130,31 @@ public class WrappedService {
 
     /** Exercises whose best estimated 1RM this month beats everything before the month. */
     private List<WrappedRecordDTO> records(Long userId, List<WorkoutSet> sets, LocalDateTime monthStart) {
-        Map<Exercise, Double> best = new HashMap<>();
+        Map<Long, Exercise> exerciseById = new HashMap<>();
+        Map<Long, Double> best = new HashMap<>();
         for (WorkoutSet s : sets) {
-            if (s.getEstimated1RM() != null) best.merge(s.getExercise(), s.getEstimated1RM(), Math::max);
+            if (s.getEstimated1RM() != null) {
+                Exercise ex = s.getExercise();
+                exerciseById.putIfAbsent(ex.getId(), ex);
+                best.merge(ex.getId(), s.getEstimated1RM(), Math::max);
+            }
         }
+        if (best.isEmpty()) return List.of();
+
+        Map<Long, Double> beforeByExercise = new HashMap<>();
+        for (Object[] row : workoutSetRepository.findBest1RMByUserAndExercisesBefore(
+                userId, best.keySet(), monthStart)) {
+            if (row[1] != null) {
+                beforeByExercise.put((Long) row[0], ((Number) row[1]).doubleValue());
+            }
+        }
+
         List<WrappedRecordDTO> records = new ArrayList<>();
-        for (Map.Entry<Exercise, Double> e : best.entrySet()) {
-            Double before = workoutSetRepository.findBest1RMByUserAndExerciseBefore(userId, e.getKey().getId(), monthStart);
+        for (Map.Entry<Long, Double> e : best.entrySet()) {
+            Double before = beforeByExercise.get(e.getKey());
             if (before != null && before > 0 && e.getValue() > before) {
-                records.add(new WrappedRecordDTO(e.getKey().getId(), e.getKey().getName(), e.getValue(), before));
+                Exercise ex = exerciseById.get(e.getKey());
+                records.add(new WrappedRecordDTO(ex.getId(), ex.getName(), e.getValue(), before));
             }
         }
         records.sort(Comparator.comparingDouble((WrappedRecordDTO r) -> r.getOneRM() - r.getPrevious()).reversed());

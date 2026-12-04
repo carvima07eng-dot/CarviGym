@@ -6,7 +6,7 @@ import '../../providers/social_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
 import '../common/avatar_widget.dart';
-import '../common/loading_widget.dart';
+import '../ui/ui.dart';
 
 class CommentsSheet extends ConsumerStatefulWidget {
   final int postId;
@@ -30,6 +30,7 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
     setState(() => _sending = true);
     try {
       await ref.read(socialRepositoryProvider).addComment(widget.postId, text);
+      if (!mounted) return;
       _ctrl.clear();
       ref.invalidate(commentsProvider(widget.postId));
       widget.onCommentAdded();
@@ -45,17 +46,20 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
   @override
   Widget build(BuildContext context) {
     final comments = ref.watch(commentsProvider(widget.postId));
+    final insets = MediaQuery.viewInsetsOf(context).bottom;
+    final available = (MediaQuery.sizeOf(context).height - insets) * 0.72;
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.6,
-        child: Column(children: [
-          const Padding(padding: EdgeInsets.all(16),
+      padding: EdgeInsets.only(bottom: insets),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: available.clamp(220.0, 620.0)),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Padding(padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
             child: Text('Comentarios', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
           Expanded(child: comments.when(
-            loading: () => const LoadingWidget(),
-            error: (e, _) => Center(child: Text(apiErrorMessage(e))),
+            loading: () => const SkeletonList(count: 3),
+            error: (e, _) => ErrorState(apiErrorMessage(e),
+              onRetry: () => ref.invalidate(commentsProvider(widget.postId))),
             data: (list) => list.isEmpty
               ? const Center(child: Text('Sé el primero en comentar',
                   style: TextStyle(color: AppTheme.textSecondary)))
@@ -66,8 +70,8 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
                     final time = DateTime.tryParse(c.createdAt);
                     return ListTile(
                       leading: AvatarWidget(imageUrl: c.authorProfileImageUrl,
-                        name: c.authorDisplayName ?? c.authorUsername, radius: 16),
-                      title: Text(c.authorDisplayName ?? c.authorUsername,
+                        name: c.authorName, radius: 16),
+                      title: Text(c.authorName,
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                       subtitle: Text(c.content),
                       trailing: time != null
@@ -80,15 +84,20 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
           SafeArea(top: false, child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(children: [
-              Expanded(child: TextField(controller: _ctrl,
-                decoration: const InputDecoration(hintText: 'Escribe un comentario...'),
+              Expanded(child: TextField(
+                controller: _ctrl,
+                maxLength: 500,
+                decoration: const InputDecoration(hintText: 'Escribe un comentario...', counterText: ''),
                 textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _send())),
+                onSubmitted: (_) => _send(),
+              )),
               IconButton(
+                tooltip: 'Enviar comentario',
                 icon: _sending
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.send, color: AppTheme.primary),
-                onPressed: _send),
+                  : const Icon(Icons.send_rounded, color: AppTheme.primary),
+                onPressed: _sending ? null : _send,
+              ),
             ]),
           )),
         ]),

@@ -6,8 +6,11 @@ class WrappedRecord {
   const WrappedRecord(this.exerciseId, this.exerciseName, this.oneRM, this.previous);
 
   factory WrappedRecord.fromJson(Map<String, dynamic> json) => WrappedRecord(
-    json['exerciseId'], json['exerciseName'] ?? '',
-    ((json['oneRM'] ?? 0) as num).toDouble(), ((json['previous'] ?? 0) as num).toDouble());
+        (json['exerciseId'] as num?)?.toInt() ?? 0,
+        json['exerciseName']?.toString() ?? '',
+        (json['oneRM'] as num?)?.toDouble() ?? 0.0,
+        (json['previous'] as num?)?.toDouble() ?? 0.0,
+      );
 }
 
 class WrappedMuscle {
@@ -15,8 +18,10 @@ class WrappedMuscle {
   final int sets;
   const WrappedMuscle(this.muscleGroup, this.sets);
 
-  factory WrappedMuscle.fromJson(Map<String, dynamic> json) =>
-      WrappedMuscle(json['muscleGroup'] ?? '', json['sets'] ?? 0);
+  factory WrappedMuscle.fromJson(Map<String, dynamic> json) => WrappedMuscle(
+        json['muscleGroup']?.toString() ?? '',
+        (json['sets'] as num?)?.toInt() ?? 0,
+      );
 }
 
 /// A month of training condensed into story-sized facts.
@@ -62,32 +67,38 @@ class Wrapped {
   String get monthName => monthLabel.split(' ').first;
 
   factory Wrapped.fromJson(Map<String, dynamic> json) => Wrapped(
-    year: json['year'],
-    month: json['month'],
-    monthLabel: json['monthLabel'] ?? '',
-    workouts: json['workouts'] ?? 0,
-    activeDays: json['activeDays'] ?? 0,
-    minutes: json['minutes'] ?? 0,
-    volume: ((json['volume'] ?? 0) as num).toDouble(),
-    sets: json['sets'] ?? 0,
-    reps: json['reps'] ?? 0,
-    longestWorkoutMinutes: json['longestWorkoutMinutes'] ?? 0,
-    previousWorkouts: json['previousWorkouts'] ?? 0,
-    previousVolume: ((json['previousVolume'] ?? 0) as num).toDouble(),
-    volumeChangePct: json['volumeChangePct'],
-    topExerciseId: json['topExerciseId'],
-    topExercise: json['topExercise'],
-    topExerciseSets: json['topExerciseSets'] ?? 0,
-    topExerciseVolume: ((json['topExerciseVolume'] ?? 0) as num).toDouble(),
-    topMuscles: ((json['topMuscles'] ?? []) as List).map((e) => WrappedMuscle.fromJson(e)).toList(),
-    favoriteDay: json['favoriteDay'],
-    favoriteTime: json['favoriteTime'],
-    records: ((json['records'] ?? []) as List).map((e) => WrappedRecord.fromJson(e)).toList(),
-    longestStreak: json['longestStreak'] ?? 0,
-    xpEarned: ((json['xpEarned'] ?? 0) as num).toInt(),
-    level: json['level'] ?? 1,
-    volumePercentile: json['volumePercentile'] ?? 0,
-    archetype: json['archetype'] ?? '',
-    archetypeDescription: json['archetypeDescription'] ?? '',
-  );
+        year: (json['year'] as num?)?.toInt() ?? DateTime.now().year,
+        month: (json['month'] as num?)?.toInt() ?? DateTime.now().month,
+        monthLabel: json['monthLabel']?.toString() ?? '',
+        workouts: (json['workouts'] as num?)?.toInt() ?? 0,
+        activeDays: (json['activeDays'] as num?)?.toInt() ?? 0,
+        minutes: (json['minutes'] as num?)?.toInt() ?? 0,
+        volume: (json['volume'] as num?)?.toDouble() ?? 0.0,
+        sets: (json['sets'] as num?)?.toInt() ?? 0,
+        reps: (json['reps'] as num?)?.toInt() ?? 0,
+        longestWorkoutMinutes: (json['longestWorkoutMinutes'] as num?)?.toInt() ?? 0,
+        previousWorkouts: (json['previousWorkouts'] as num?)?.toInt() ?? 0,
+        previousVolume: (json['previousVolume'] as num?)?.toDouble() ?? 0.0,
+        volumeChangePct: (json['volumeChangePct'] as num?)?.toInt(),
+        topExerciseId: (json['topExerciseId'] as num?)?.toInt(),
+        topExercise: json['topExercise']?.toString(),
+        topExerciseSets: (json['topExerciseSets'] as num?)?.toInt() ?? 0,
+        topExerciseVolume: (json['topExerciseVolume'] as num?)?.toDouble() ?? 0.0,
+        topMuscles: ((json['topMuscles'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => WrappedMuscle.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        favoriteDay: json['favoriteDay']?.toString(),
+        favoriteTime: json['favoriteTime']?.toString(),
+        records: ((json['records'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => WrappedRecord.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        longestStreak: (json['longestStreak'] as num?)?.toInt() ?? 0,
+        xpEarned: (json['xpEarned'] as num?)?.toInt() ?? 0,
+        level: (json['level'] as num?)?.toInt() ?? 1,
+        volumePercentile: (json['volumePercentile'] as num?)?.toInt() ?? 0,
+        archetype: json['archetype']?.toString() ?? '',
+        archetypeDescription: json['archetypeDescription']?.toString() ?? '',
+      );
 }

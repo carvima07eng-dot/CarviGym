@@ -2,6 +2,7 @@ package com.carvigym.api.gamification.entity;
 
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.entity.MuscleGroup;
+import com.carvigym.api.organization.entity.Organization;
 import com.carvigym.api.user.entity.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -60,6 +61,21 @@ public class Challenge {
     @Builder.Default
     @Column(nullable = false)
     private Boolean isActive = true;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "organization_id")
+    private Organization organization;
+
+    @Builder.Default
+    @Column(name = "team_mode", nullable = false, length = 20)
+    private String teamMode = "INDIVIDUAL";
+
+    @Column(name = "target_value")
+    private Double targetValue;
+
+    @Builder.Default
+    @Column(name = "reward_xp", nullable = false)
+    private Integer rewardXp = 150;
 
     @Builder.Default
     @OneToMany(mappedBy = "challenge", cascade = CascadeType.ALL, orphanRemoval = true)

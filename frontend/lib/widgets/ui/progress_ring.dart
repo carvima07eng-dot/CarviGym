@@ -6,20 +6,35 @@ class ProgressRing extends StatelessWidget {
   final double value; // 0..1
   final double size;
   final double stroke;
-  final Gradient gradient;
+  final Gradient? gradient;
   final Widget? child;
 
-  const ProgressRing({super.key, required this.value, this.size = 120, this.stroke = 12,
-    this.gradient = AppTheme.brandGradient, this.child});
+  const ProgressRing({
+    super.key,
+    required this.value,
+    this.size = 120,
+    this.stroke = 12,
+    this.gradient,
+    this.child,
+  });
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: value.clamp(0.0, 1.0)),
-    duration: const Duration(milliseconds: 1100), curve: Curves.easeOutCubic,
-    builder: (_, v, __) => SizedBox(width: size, height: size,
-      child: CustomPaint(painter: _RingPainter(v, stroke, gradient),
-        child: Center(child: child))),
-  );
+  Widget build(BuildContext context) {
+    final effectiveGradient = gradient ?? BrandTheme.of(context).brandGradient;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: value.clamp(0.0, 1.0)),
+      duration: const Duration(milliseconds: 1100),
+      curve: Curves.easeOutCubic,
+      builder: (_, v, __) => SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: _RingPainter(v, stroke, effectiveGradient),
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
 }
 
 class _RingPainter extends CustomPainter {
@@ -32,19 +47,40 @@ class _RingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final arcRect = rect.deflate(stroke / 2);
-    canvas.drawArc(arcRect, 0, math.pi * 2, false, Paint()
-      ..style = PaintingStyle.stroke..strokeWidth = stroke..color = AppTheme.surface);
+    canvas.drawArc(
+      arcRect,
+      0,
+      math.pi * 2,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..color = AppTheme.surface,
+    );
     if (value <= 0) return;
-    canvas.drawArc(arcRect, -math.pi / 2, math.pi * 2 * value, false, Paint()
-      ..style = PaintingStyle.stroke..strokeWidth = stroke..strokeCap = StrokeCap.round
-      ..shader = SweepGradient(
-          colors: (gradient as LinearGradient).colors,
-          startAngle: -math.pi / 2, endAngle: math.pi * 1.5,
-          transform: const GradientRotation(-math.pi / 2)).createShader(rect));
+    final colors =
+        gradient.colors.length >= 2 ? gradient.colors : AppTheme.brandGradient.colors;
+    canvas.drawArc(
+      arcRect,
+      -math.pi / 2,
+      math.pi * 2 * value,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..shader = SweepGradient(
+          colors: colors,
+          startAngle: 0,
+          endAngle: math.pi * 2,
+          transform: const GradientRotation(-math.pi / 2),
+        ).createShader(rect),
+    );
   }
 
   @override
-  bool shouldRepaint(_RingPainter old) => old.value != value;
+  bool shouldRepaint(_RingPainter old) =>
+      old.value != value || old.stroke != stroke || old.gradient != gradient;
 }
 
 class AnimatedCount extends StatelessWidget {
@@ -52,12 +88,19 @@ class AnimatedCount extends StatelessWidget {
   final int decimals;
   final TextStyle style;
   final String suffix;
-  const AnimatedCount(this.value, {super.key, this.decimals = 0, required this.style, this.suffix = ''});
+  const AnimatedCount(
+    this.value, {
+    super.key,
+    this.decimals = 0,
+    required this.style,
+    this.suffix = '',
+  });
 
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: value),
-    duration: const Duration(milliseconds: 1000), curve: Curves.easeOutCubic,
-    builder: (_, v, __) => Text('${v.toStringAsFixed(decimals)}$suffix', style: style),
-  );
+        tween: Tween(begin: 0, end: value),
+        duration: const Duration(milliseconds: 1000),
+        curve: Curves.easeOutCubic,
+        builder: (_, v, __) => Text('${v.toStringAsFixed(decimals)}$suffix', style: style),
+      );
 }

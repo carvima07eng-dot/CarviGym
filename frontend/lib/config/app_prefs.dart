@@ -1,8 +1,8 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../services/safe_storage.dart';
 
 /// Device-local flags that must survive logout (unlike the session keys).
 class AppPrefs {
-  static const _storage = FlutterSecureStorage();
+  static final SafeStorage _storage = SafeStorage.instance;
   static const _introKey = 'intro_seen';
 
   static bool introSeen = false;

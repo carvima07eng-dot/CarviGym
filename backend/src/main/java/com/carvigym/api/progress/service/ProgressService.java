@@ -1,5 +1,6 @@
 package com.carvigym.api.progress.service;
 
+import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.gamification.entity.Streak;
 import com.carvigym.api.gamification.repository.StreakRepository;
 import com.carvigym.api.progress.dto.*;
@@ -20,17 +21,22 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -50,6 +56,8 @@ public class ProgressService {
     static final int XP_PER_RECORD = 40;
     static final int XP_WEEKLY_GOAL = 100;
     static final int XP_PER_BADGE = 100;
+    static final int XP_PER_VERIFIED_SET = 15;
+    static final int MAX_VERIFIED_SETS = 10;
 
     private final UserProgressRepository progressRepository;
     private final XpEventRepository xpEventRepository;
@@ -58,6 +66,7 @@ public class ProgressService {
     private final WorkoutRepository workoutRepository;
     private final WorkoutSetRepository workoutSetRepository;
     private final StreakRepository streakRepository;
+    private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ levels
 
@@ -78,6 +87,11 @@ public class ProgressService {
 
     @Transactional
     public XpAwardDTO awardWorkout(Workout workout, int newBadges) {
+        return awardWorkout(workout, newBadges, countRecords(workout));
+    }
+
+    @Transactional
+    public XpAwardDTO awardWorkout(Workout workout, int newBadges, int records) {
         User user = workout.getUser();
         int sets = workout.getSets().size();
 
@@ -86,12 +100,21 @@ public class ProgressService {
         items.add(new XpItemDTO(setsLabel(sets), Math.min(sets, MAX_SETS) * XP_PER_SET));
         int volumeXp = volumeXp(workout);
         if (volumeXp > 0) items.add(new XpItemDTO("Volumen movido", volumeXp));
-        int records = countRecords(workout);
+        int verifiedSets = (int) workout.getSets().stream()
+                .filter(s -> Boolean.TRUE.equals(s.getVerified()))
+                .count();
+        if (verifiedSets > 0) {
+            int verifiedXp = Math.min(verifiedSets, MAX_VERIFIED_SETS) * XP_PER_VERIFIED_SET;
+            items.add(new XpItemDTO(
+                    verifiedSets == 1 ? "Técnica verificada" : verifiedSets + " series verificadas",
+                    verifiedXp));
+        }
         if (records > 0) {
             items.add(new XpItemDTO(records == 1 ? "Récord personal" : records + " récords personales",
                     records * XP_PER_RECORD));
         }
-        if (reachedWeeklyGoal(user, workout)) items.add(new XpItemDTO("Objetivo semanal cumplido", XP_WEEKLY_GOAL));
+        boolean hitWeeklyGoal = reachedWeeklyGoal(user, workout);
+        if (hitWeeklyGoal) items.add(new XpItemDTO("Objetivo semanal cumplido", XP_WEEKLY_GOAL));
 
         int subtotal = items.stream().mapToInt(XpItemDTO::getAmount).sum();
         double multiplier = streakRepository.findByUserId(user.getId()).map(Streak::getMultiplier).orElse(1.0);
@@ -105,13 +128,14 @@ public class ProgressService {
         }
         int total = items.stream().mapToInt(XpItemDTO::getAmount).sum();
 
-        UserProgress progress = getOrCreate(user);
+        UserProgress progress = getOrCreateForUpdate(user);
         int levelBefore = levelOf(progress.getTotalXp()).getLevel();
         progress.setTotalXp(progress.getTotalXp() + total);
         progressRepository.save(progress);
+        String description = "Entreno · " + setsLabel(sets) + (hitWeeklyGoal ? " · Objetivo semanal" : "");
         xpEventRepository.save(XpEvent.builder()
                 .user(user).amount(total).workoutId(workout.getId())
-                .description("Entreno · " + setsLabel(sets))
+                .description(description)
                 .createdAt(LocalDateTime.now())
                 .build());
 
@@ -121,6 +145,54 @@ public class ProgressService {
                 .levelBefore(levelBefore).levelAfter(level.getLevel()).level(level)
                 .league(progress.getLeague().name())
                 .build();
+    }
+
+    @Transactional
+    public void awardBonusXp(Long userId, int amount, String description) {
+        if (amount <= 0) return;
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null) return;
+        UserProgress progress = getOrCreateForUpdate(user);
+        progress.setTotalXp(progress.getTotalXp() + amount);
+        progressRepository.save(progress);
+        String trimmed = description != null && description.length() > 120
+                ? description.substring(0, 120)
+                : (description != null ? description : "Bonus XP");
+        xpEventRepository.save(XpEvent.builder()
+                .user(user)
+                .amount(amount)
+                .description(trimmed)
+                .createdAt(LocalDateTime.now())
+                .build());
+    }
+
+    /**
+     * Atomically awards a once-per-day bonus XP milestone while holding a pessimistic lock on the
+     * user's progress row so concurrent requests can never double-award daily wellness milestones.
+     */
+    @Transactional
+    public int awardUniqueDailyBonusXp(Long userId, String uniqueTag, int amount, String description,
+                                       LocalDateTime dayStart) {
+        if (amount <= 0 || uniqueTag == null || uniqueTag.isBlank()) return 0;
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null) return 0;
+        UserProgress progress = getOrCreateForUpdate(user);
+        if (xpEventRepository.existsByUserIdAndDescriptionContainingAndCreatedAtGreaterThanEqual(
+                userId, uniqueTag, dayStart)) {
+            return 0;
+        }
+        progress.setTotalXp(progress.getTotalXp() + amount);
+        progressRepository.save(progress);
+        String trimmed = description != null && description.length() > 120
+                ? description.substring(0, 120)
+                : (description != null ? description : uniqueTag);
+        xpEventRepository.saveAndFlush(XpEvent.builder()
+                .user(user)
+                .amount(amount)
+                .description(trimmed)
+                .createdAt(LocalDateTime.now())
+                .build());
+        return amount;
     }
 
     private static String setsLabel(int sets) {
@@ -133,32 +205,75 @@ public class ProgressService {
     }
 
     /** Exercises whose best estimated 1RM in this workout beats every earlier workout. */
-    private int countRecords(Workout workout) {
+    public int countRecords(Workout workout) {
         Map<Long, Double> bestHere = new HashMap<>();
         for (WorkoutSet s : workout.getSets()) {
             double e1rm = s.getEstimated1RM() != null ? s.getEstimated1RM() : 0;
             bestHere.merge(s.getExercise().getId(), e1rm, Math::max);
         }
+        if (bestHere.isEmpty()) return 0;
+
+        Map<Long, Double> previousByExercise = new HashMap<>();
+        for (Object[] row : workoutSetRepository.findBest1RMByUserAndExercisesExcludingWorkout(
+                workout.getUser().getId(), bestHere.keySet(), workout.getId())) {
+            if (row[1] != null) {
+                previousByExercise.put((Long) row[0], ((Number) row[1]).doubleValue());
+            }
+        }
         int records = 0;
         for (Map.Entry<Long, Double> e : bestHere.entrySet()) {
-            Double before = workoutSetRepository.findBest1RMByUserAndExerciseExcludingWorkout(
-                    workout.getUser().getId(), e.getKey(), workout.getId());
+            Double before = previousByExercise.get(e.getKey());
             if (before != null && before > 0 && e.getValue() > before) records++;
         }
         return records;
     }
 
-    /** True only for the workout that makes the weekly count hit the goal, so it pays once per week. */
+    /** True only once per week when the workout reaches the user's weekly goal. */
     private boolean reachedWeeklyGoal(User user, Workout workout) {
+        if (user.getWeeklyGoal() == null) return false;
         LocalDate weekStart = weekStartOf(workout.getFinishedAt().toLocalDate());
+        LocalDateTime weekStartAt = weekStart.atStartOfDay();
+        if (xpEventRepository.existsByUserIdAndDescriptionContainingAndCreatedAtGreaterThanEqual(
+                user.getId(), "Objetivo semanal", weekStartAt)) {
+            return false;
+        }
         long done = workoutRepository.countFinishedBetween(user.getId(),
-                weekStart.atStartOfDay(), weekStart.plusWeeks(1).atStartOfDay());
-        return user.getWeeklyGoal() != null && done == user.getWeeklyGoal();
+                weekStartAt, weekStart.plusWeeks(1).atStartOfDay());
+        return done >= user.getWeeklyGoal();
     }
 
     private UserProgress getOrCreate(User user) {
-        return progressRepository.findByUserId(user.getId())
-                .orElseGet(() -> progressRepository.save(UserProgress.builder().user(user).build()));
+        return progressRepository.findByUserId(user.getId()).orElseGet(() -> {
+            ensureProgressRowExists(user);
+            return progressRepository.findByUserId(user.getId())
+                    .orElseGet(() -> progressRepository.saveAndFlush(
+                            UserProgress.builder().user(user).build()));
+        });
+    }
+
+    private UserProgress getOrCreateForUpdate(User user) {
+        return progressRepository.findByUserIdForUpdate(user.getId()).orElseGet(() -> {
+            ensureProgressRowExists(user);
+            return progressRepository.findByUserIdForUpdate(user.getId())
+                    .orElseGet(() -> progressRepository.saveAndFlush(
+                            UserProgress.builder().user(user).build()));
+        });
+    }
+
+    private void ensureProgressRowExists(User user) {
+        try {
+            runInNewTransaction(() -> progressRepository.saveAndFlush(
+                    UserProgress.builder().user(userRepository.getReferenceById(user.getId())).build()));
+        } catch (DataIntegrityViolationException ignored) {
+            // Either another concurrent transaction created the row first, OR user was created
+            // in the current uncommitted outer transaction (invisible to REQUIRES_NEW).
+        }
+    }
+
+    private <T> T runInNewTransaction(Supplier<T> action) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return template.execute(status -> action.get());
     }
 
     // ------------------------------------------------------------------ queries
@@ -166,7 +281,8 @@ public class ProgressService {
     @Transactional
     public ProgressDTO getProgress(Long userId) {
         closeWeekIfNeeded();
-        UserProgress progress = getOrCreate(userRepository.findById(userId).orElseThrow());
+        UserProgress progress = getOrCreate(userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado")));
         LocalDate weekStart = weekStartOf(LocalDate.now());
         List<Standing> table = standings(progress.getLeague(), weekStart);
 
@@ -200,7 +316,8 @@ public class ProgressService {
     @Transactional
     public LeagueDTO getLeague(Long userId) {
         closeWeekIfNeeded();
-        UserProgress mine = getOrCreate(userRepository.findById(userId).orElseThrow());
+        UserProgress mine = getOrCreate(userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado")));
         League league = mine.getLeague();
         LocalDate weekStart = weekStartOf(LocalDate.now());
         List<Standing> table = standings(league, weekStart);
@@ -212,6 +329,10 @@ public class ProgressService {
         for (int i = 0; i < n; i++) {
             Standing s = table.get(i);
             User u = s.progress().getUser();
+            String standingZone = zone(league, i, n, promote, demote, s.xp());
+            if ("DEMOTE".equals(standingZone) && isProtectedByDeloadShield(u, weekStart)) {
+                standingZone = "SAFE";
+            }
             rows.add(LeagueStandingDTO.builder()
                     .position(i + 1)
                     .userId(u.getId())
@@ -220,7 +341,7 @@ public class ProgressService {
                     .profileImageUrl(u.getProfileImageUrl())
                     .weekXp(s.xp())
                     .level(levelOf(s.progress().getTotalXp()).getLevel())
-                    .zone(zone(league, i, n, promote, demote, s.xp()))
+                    .zone(standingZone)
                     .me(u.getId().equals(userId))
                     .build());
         }
@@ -252,6 +373,15 @@ public class ProgressService {
         return Math.min(MAX_ZONE, Math.max(1, (int) Math.round(members * 0.2)));
     }
 
+    static boolean isProtectedByDeloadShield(User user, LocalDate weekStart) {
+        if (user == null || user.getDeloadShieldUntil() == null || user.getDeloadShieldLastUsed() == null) {
+            return false;
+        }
+        LocalDate weekEnd = weekStart.plusDays(6);
+        return !user.getDeloadShieldUntil().isBefore(weekStart)
+                && !user.getDeloadShieldLastUsed().isAfter(weekEnd);
+    }
+
     /** Only active users go up; anyone idle for a whole week drops, whatever the league size. */
     static String zone(League league, int index, int members, int promote, int demote, long xp) {
         if (index < promote && xp > 0) return "PROMOTE";
@@ -281,19 +411,31 @@ public class ProgressService {
      * server spent switched off are skipped rather than demoting everyone for them.
      */
     @Scheduled(cron = "0 0 * * * *")
-    @Transactional
     public void closeWeekIfNeeded() {
         LocalDate current = weekStartOf(LocalDate.now());
-        LeagueState state = leagueStateRepository.findById(LeagueState.SINGLETON_ID).orElse(null);
-        if (state == null) {
-            leagueStateRepository.save(new LeagueState(LeagueState.SINGLETON_ID, current));
+        LeagueState snapshot = leagueStateRepository.findById(LeagueState.SINGLETON_ID).orElse(null);
+        if (snapshot != null && !snapshot.getWeekStart().isBefore(current)) {
             return;
         }
-        if (!state.getWeekStart().isBefore(current)) return;
+        runInNewTransaction(() -> {
+            LeagueState state = leagueStateRepository.findByIdForUpdate(LeagueState.SINGLETON_ID).orElse(null);
+            if (state == null) {
+                try {
+                    runInNewTransaction(() -> leagueStateRepository.saveAndFlush(
+                            new LeagueState(LeagueState.SINGLETON_ID, current)));
+                    return null;
+                } catch (DataIntegrityViolationException e) {
+                    state = leagueStateRepository.findByIdForUpdate(LeagueState.SINGLETON_ID).orElse(null);
+                    if (state == null) return null;
+                }
+            }
+            if (!state.getWeekStart().isBefore(current)) return null;
 
-        closeWeek(state.getWeekStart());
-        state.setWeekStart(current);
-        leagueStateRepository.save(state);
+            closeWeek(state.getWeekStart());
+            state.setWeekStart(current);
+            leagueStateRepository.save(state);
+            return null;
+        });
     }
 
     void closeWeek(LocalDate weekStart) {
@@ -314,7 +456,11 @@ public class ProgressService {
                 p.setLastResultFrom(league);
                 p.setLastResultPosition(i + 1);
                 p.setLastResultWeek(weekStart);
-                switch (zone(league, i, n, promote, demote, s.xp())) {
+                String finalZone = zone(league, i, n, promote, demote, s.xp());
+                if ("DEMOTE".equals(finalZone) && isProtectedByDeloadShield(p.getUser(), weekStart)) {
+                    finalZone = "SAFE";
+                }
+                switch (finalZone) {
                     case "PROMOTE" -> { p.setLeague(league.up()); p.setLastResult("PROMOTED"); moved++; }
                     case "DEMOTE" -> { p.setLeague(league.down()); p.setLastResult("DEMOTED"); moved++; }
                     default -> p.setLastResult("STAYED");

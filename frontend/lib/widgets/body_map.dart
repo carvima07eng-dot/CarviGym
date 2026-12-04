@@ -42,6 +42,7 @@ class _BodyView extends StatelessWidget {
       final muscles = front ? _frontMuscles : _backMuscles;
       return GestureDetector(
         onTapUp: onTap == null ? null : (d) {
+          if (scale <= 0) return;
           final p = Offset((d.localPosition.dx - dx) / scale, d.localPosition.dy / scale);
           for (final m in muscles.reversed) {
             if (m.path.contains(p)) { AppTheme.tap(); onTap!(m.code); return; }
@@ -113,7 +114,8 @@ class _BodyPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BodyPainter old) =>
-      old.ranks != ranks || old.colors != colors || old.highlighted != highlighted || old.scale != scale;
+      old.ranks != ranks || old.colors != colors || old.highlighted != highlighted ||
+      old.scale != scale || old.dx != dx || old.muscles != muscles;
 }
 
 // ---------------------------------------------------------------------------
