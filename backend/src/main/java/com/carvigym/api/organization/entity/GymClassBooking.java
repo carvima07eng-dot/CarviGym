@@ -36,4 +36,10 @@ public class GymClassBooking {
 
     @Column(name = "booked_at", nullable = false)
     private LocalDateTime bookedAt;
+
+    @Column(name = "attendance_marked_at")
+    private LocalDateTime attendanceMarkedAt;
+
+    @Column(name = "attendance_marked_by_user_id")
+    private Long attendanceMarkedByUserId;
 }

@@ -63,4 +63,7 @@ public class GymClass {
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+
+    @Column(name = "recurrence_group_id", length = 36)
+    private String recurrenceGroupId;
 }

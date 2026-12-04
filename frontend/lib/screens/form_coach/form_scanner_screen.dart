@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/theme.dart';
+import '../../features/anatomy3d/anatomy3d.dart';
 import '../../features/form_coach/camera_pose_feed.dart';
 import '../../features/form_coach/pose_analyzer.dart';
 import '../../features/form_coach/spotter_voice_listener.dart';
@@ -69,6 +70,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   ];
 
   late String _exerciseName;
+  late String? _muscleGroup;
   late FormProfile _profile;
   late FormAnalyzer _analyzer;
   final VoiceCoach _voice = VoiceCoach();
@@ -92,6 +94,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   int _cameraRetryNonce = 0;
   bool _simulateFlaw = false;
   bool _paused = false;
+  bool _showGuide3d = false;
+  Offset? _guide3dOffset;
   bool _isAppActive = true;
   bool _disposed = false;
   String? _statusNote;
@@ -122,6 +126,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _exerciseName = widget.args.exerciseName;
+    _muscleGroup = widget.args.muscleGroup;
     _profile = FormProfile.detect(
       widget.args.exerciseName,
       muscleGroup: widget.args.muscleGroup,
@@ -161,7 +166,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       unawaited(_listener.cancel());
       unawaited(_voice.pauseForListening());
       unawaited(_setKeepScreenOn(false));
-      if (mounted && (_listening || _thinkingReply)) {
+      if (mounted && (_listening || _thinkingReply || _showGuide3d)) {
         setState(() {
           _listening = false;
           _thinkingReply = false;
@@ -175,6 +180,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       unawaited(_setKeepScreenOn(true));
       if (_simulatorMode && !_paused) {
         _startSimulator();
+      }
+      if (mounted && _showGuide3d) {
+        setState(() {});
       }
     }
   }
@@ -910,6 +918,21 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     _simElapsed = 0.0;
   }
 
+  static String _defaultMuscleForProfile(FormProfile profile) => switch (profile) {
+        FormProfile.squat => 'QUADRICEPS',
+        FormProfile.deadlift => 'HAMSTRINGS',
+        FormProfile.press => 'CHEST',
+        FormProfile.curl => 'BICEPS',
+        FormProfile.pushupDip => 'CHEST',
+        FormProfile.pull => 'BACK',
+      };
+
+  String get _resolvedMuscleGroup {
+    final explicit = _muscleGroup;
+    if (explicit != null && explicit.trim().isNotEmpty) return explicit;
+    return _defaultMuscleForProfile(_profile);
+  }
+
   void _changeProfile(FormProfile next) {
     if (next == _profile) return;
     AppTheme.tap();
@@ -917,6 +940,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     setState(() {
       _profile = next;
       _exerciseName = next.label;
+      _muscleGroup = _defaultMuscleForProfile(next);
       _analyzer = FormAnalyzer(profile: next, exerciseName: _exerciseName);
     });
     _frameNotifier.value = null;
@@ -1293,8 +1317,165 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     );
   }
 
+  Widget _buildGuide3dPip(BrandTheme brand) {
+    final safePadding = MediaQuery.paddingOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 390.0;
+        final maxH = constraints.maxHeight.isFinite ? constraints.maxHeight : 780.0;
+        final isDesktop = maxW >= 840;
+        final cardW = isDesktop ? 220.0 : 140.0;
+        final cardH = isDesktop ? 260.0 : 170.0;
+        const headerH = 26.0;
+
+        const minLeft = 8.0;
+        final maxLeft = math.max(minLeft, maxW - cardW - 8.0);
+        final desiredMinTop = safePadding.top + 96.0;
+        final maxPossibleTop = math.max(8.0, maxH - cardH - safePadding.bottom - 12.0);
+        final minTop = math.min(desiredMinTop, maxPossibleTop);
+        final maxTop = math.max(minTop, maxH - cardH - safePadding.bottom - 140.0);
+
+        final defaultLeft = maxLeft;
+        final defaultTop = (maxH * 0.25).clamp(minTop, maxTop);
+        final pos = _guide3dOffset ?? Offset(defaultLeft, defaultTop);
+        final left = pos.dx.clamp(minLeft, maxLeft);
+        final top = pos.dy.clamp(minTop, maxTop);
+
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              child: GestureDetector(
+                onPanUpdate: (d) {
+                  setState(() {
+                    _guide3dOffset = Offset(
+                      (left + d.delta.dx).clamp(minLeft, maxLeft),
+                      (top + d.delta.dy).clamp(minTop, maxTop),
+                    );
+                  });
+                },
+                child: Container(
+                  key: const Key('spotter_guide_3d_pip'),
+                  width: cardW,
+                  height: cardH,
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: brand.primary.withValues(alpha: 0.60),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: brand.primary.withValues(alpha: 0.25),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(17),
+                    child: Column(
+                      children: [
+                        Container(
+                          height: headerH,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          decoration: BoxDecoration(
+                            color: AppTheme.cardHigh.withValues(alpha: 0.85),
+                            border: Border(
+                              bottom: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.08),
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.view_in_ar_rounded,
+                                size: 12,
+                                color: brand.secondary,
+                              ),
+                              const SizedBox(width: 4),
+                              const Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      'GUÍA 3D',
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.7,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Tooltip(
+                                message: 'Ocultar Guía 3D',
+                                child: InkWell(
+                                  key: const Key('spotter_guide_3d_close_btn'),
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    AppTheme.tap();
+                                    setState(() => _showGuide3d = false);
+                                  },
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(2),
+                                    child: Icon(
+                                      Icons.close_rounded,
+                                      size: 14,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.contain,
+                            child: SizedBox(
+                              width: 220,
+                              height: 234,
+                              child: MediaQuery(
+                                data: MediaQuery.of(context).copyWith(
+                                  textScaler: TextScaler.noScaling,
+                                ),
+                                child: ExerciseDemo3D(
+                                  exerciseName: _exerciseName,
+                                  muscleGroup: _resolvedMuscleGroup,
+                                  height: 234,
+                                  autoPlay: _isAppActive,
+                                  showControls: false,
+                                  interactive: false,
+                                  accentColor: brand.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final showStatusNote = _statusNote != null &&
         _statusNote!.isNotEmpty &&
         _statusNote != 'Cámara IA en vivo activa';
@@ -1582,9 +1763,22 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                             );
                           },
                         ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            _MiniPillButton(
+                              key: const Key('spotter_guide_3d_toggle'),
+                              label: 'Guía 3D',
+                              icon: Icons.view_in_ar_rounded,
+                              active: _showGuide3d,
+                              activeColor: brand.primary,
+                              onTap: () {
+                                AppTheme.tap();
+                                setState(() => _showGuide3d = !_showGuide3d);
+                              },
+                            ),
                             if (_cameraAvailable)
                               _MiniPillButton(
                                 label:
@@ -1606,8 +1800,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                 active: true,
                                 onTap: _retryCamera,
                               ),
-                            if (_simulatorMode) ...[
-                              const SizedBox(width: 6),
+                            if (_simulatorMode)
                               _MiniPillButton(
                                 label: _simulateFlaw
                                     ? 'Fallo activo'
@@ -1621,7 +1814,6 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                   () => _simulateFlaw = !_simulateFlaw,
                                 ),
                               ),
-                            ],
                           ],
                         ),
                       ],
@@ -2067,6 +2259,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                 ),
               ),
             ),
+
+            // Optional collapsible Picture-in-Picture 3D biomechanical form guide
+            if (_showGuide3d) _buildGuide3dPip(brand),
           ],
         ),
       ),
@@ -2414,6 +2609,7 @@ class _MiniPillButton extends StatelessWidget {
   final VoidCallback onTap;
 
   const _MiniPillButton({
+    super.key,
     required this.label,
     required this.icon,
     required this.active,

@@ -4,5 +4,6 @@ public enum BookingStatus {
     CONFIRMED,
     WAITLISTED,
     CANCELLED,
-    ATTENDED
+    ATTENDED,
+    NO_SHOW
 }

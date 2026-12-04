@@ -6,6 +6,7 @@ import '../../config/ranks.dart';
 import '../../config/spanish_labels.dart';
 import '../../config/theme.dart';
 import '../../models/coaching.dart';
+import '../../models/program.dart';
 import '../../models/recovery.dart';
 import '../../models/routine.dart';
 import '../../models/stats.dart';
@@ -95,6 +96,42 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
       'Rutina "${assigned.name}" asignada a ${dossier.name}',
       backgroundColor: AppTheme.success,
     );
+  }
+
+  Future<void> _openAssignProgramSheet(ClientDossier dossier, BrandTheme brand) async {
+    final outcome = await showModalBottomSheet<({TrainingProgram? program, PlanUpgradeInfo? upgradeRequired})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => Theme(
+        data: AppTheme.buildDarkTheme(brand: brand),
+        child: _AssignProgramSheet(
+          orgId: widget.orgId,
+          clientUserId: dossier.userId,
+          clientName: dossier.name,
+          initialGoal: dossier.fitnessGoal,
+          initialDaysPerWeek: dossier.targetWorkoutsPerWeek,
+        ),
+      ),
+    );
+    if (outcome == null || !mounted) return;
+    if (outcome.upgradeRequired != null) {
+      await showPlanUpgradeDialog(
+        context,
+        outcome.upgradeRequired!,
+        onUpgradeTap: () => GoRouter.maybeOf(context)?.go('/club/${widget.orgId}/b2b'),
+      );
+      return;
+    }
+    if (outcome.program != null) {
+      _refresh();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Mesociclo IA asignado y enviado por chat',
+        backgroundColor: AppTheme.success,
+      );
+    }
   }
 
   Future<void> _openNoteSheet(ClientDossier dossier, {CoachingNote? existing}) async {
@@ -206,7 +243,7 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
           ],
         ),
         body: dossierAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const ListCardsSkeleton(count: 5, height: 96),
           error: (e, _) {
             final upgrade = parsePlanUpgradeError(e);
             if (upgrade != null) {
@@ -390,6 +427,15 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
                 ),
                 icon: Icon(Icons.assignment_add, size: 16, color: brand.primary),
                 label: const Text('Asignar rutina', style: TextStyle(fontSize: 12.5)),
+              ),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _openAssignProgramSheet(d, brand),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  side: BorderSide(color: brand.secondary.withValues(alpha: 0.65)),
+                ),
+                icon: Icon(Icons.auto_awesome_rounded, size: 16, color: brand.secondary),
+                label: const Text('Asignar Mesociclo IA', style: TextStyle(fontSize: 12.5)),
               ),
               OutlinedButton.icon(
                 onPressed: _busy ? null : () => _openEditGoalsSheet(d),
@@ -1686,9 +1732,11 @@ class _DossierAssignRoutineSheetState extends ConsumerState<_DossierAssignRoutin
 
   @override
   Widget build(BuildContext context) {
-    final templates = ref.watch(coachingTemplatesProvider(widget.orgId)).valueOrNull ?? const <Routine>[];
+    final templatesAsync = ref.watch(coachingTemplatesProvider(widget.orgId));
+    final templates = templatesAsync.valueOrNull ?? const <Routine>[];
     final personalAsync = ref.watch(myRoutinesProvider);
     final personal = personalAsync.valueOrNull ?? const <Routine>[];
+    final isLoading = templatesAsync.isLoading || personalAsync.isLoading;
     final seenIds = <int>{};
     final combined = <Routine>[
       for (final r in templates)
@@ -1741,7 +1789,13 @@ class _DossierAssignRoutineSheetState extends ConsumerState<_DossierAssignRoutin
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
                 ),
-              if (combined.isEmpty)
+              if (combined.isEmpty && isLoading)
+                const ListCardsSkeleton(
+                  count: 3,
+                  height: 64,
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                )
+              else if (combined.isEmpty)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 14),
                   child: Text(
@@ -1775,6 +1829,242 @@ class _DossierAssignRoutineSheetState extends ConsumerState<_DossierAssignRoutin
                     },
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AssignProgramSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final int clientUserId;
+  final String clientName;
+  final String? initialGoal;
+  final int? initialDaysPerWeek;
+
+  const _AssignProgramSheet({
+    required this.orgId,
+    required this.clientUserId,
+    required this.clientName,
+    this.initialGoal,
+    this.initialDaysPerWeek,
+  });
+
+  @override
+  ConsumerState<_AssignProgramSheet> createState() => _AssignProgramSheetState();
+}
+
+class _AssignProgramSheetState extends ConsumerState<_AssignProgramSheet> {
+  final _nameCtrl = TextEditingController();
+  final _noteCtrl = TextEditingController();
+  late String _goal;
+  int _durationWeeks = 6;
+  late int _daysPerWeek;
+  bool _includeDeload = true;
+  bool _submitting = false;
+  String? _nameError;
+  String? _noteError;
+  String? _error;
+
+  static const _goals = [
+    ('HYPERTROPHY', 'Hipertrofia'),
+    ('STRENGTH', 'Fuerza'),
+    ('FAT_LOSS', 'Definición'),
+    ('ATHLETIC', 'Atlético'),
+    ('POWERBUILDING', 'Powerbuilding'),
+  ];
+  static const _durations = [4, 6, 8, 12];
+  static const _daysOptions = [3, 4, 5, 6];
+
+  @override
+  void initState() {
+    super.initState();
+    final rawGoal = widget.initialGoal?.trim().toUpperCase();
+    _goal = switch (rawGoal) {
+      'STRENGTH' => 'STRENGTH',
+      'FAT_LOSS' || 'LOSE_WEIGHT' => 'FAT_LOSS',
+      'ATHLETIC' || 'ENDURANCE' => 'ATHLETIC',
+      'POWERBUILDING' => 'POWERBUILDING',
+      _ => 'HYPERTROPHY',
+    };
+    final d = widget.initialDaysPerWeek ?? 4;
+    _daysPerWeek = d.clamp(3, 6);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final name = _nameCtrl.text.trim();
+    final note = _noteCtrl.text.trim();
+    setState(() {
+      _nameError = name.length > 120 ? 'Máximo 120 caracteres' : null;
+      _noteError = note.length > 300 ? 'Máximo 300 caracteres' : null;
+      _error = null;
+    });
+    if (_nameError != null || _noteError != null) return;
+
+    setState(() => _submitting = true);
+    try {
+      final program = await ref.read(coachingRepositoryProvider).assignProgram(
+            widget.orgId,
+            widget.clientUserId,
+            goal: _goal,
+            name: name.isEmpty ? null : name,
+            durationWeeks: _durationWeeks,
+            daysPerWeek: _daysPerWeek,
+            includeDeloadWeek: _includeDeload,
+            coachNote: note.isEmpty ? null : note,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop((program: program, upgradeRequired: null));
+    } catch (e) {
+      if (!mounted) return;
+      final upgrade = parsePlanUpgradeError(e);
+      if (upgrade != null) {
+        Navigator.of(context).pop((program: null, upgradeRequired: upgrade));
+      } else {
+        setState(() {
+          _error = apiErrorMessage(e);
+          _submitting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Asignar Mesociclo IA · ${widget.clientName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Genera un mesociclo periodizado personalizado y notifícalo automáticamente por chat directo.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _nameCtrl,
+                onChanged: (_) {
+                  if (_nameError != null) setState(() => _nameError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: 'Nombre del mesociclo (opcional)',
+                  hintText: 'Ej: Hipertrofia 6 Semanas Pro',
+                  errorText: _nameError,
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text('Objetivo principal', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final g in _goals)
+                    ChoiceChip(
+                      label: Text(g.$2),
+                      selected: _goal == g.$1,
+                      onSelected: (_) => setState(() => _goal = g.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Text('Duración del mesociclo', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final w in _durations)
+                    ChoiceChip(
+                      label: Text('$w semanas'),
+                      selected: _durationWeeks == w,
+                      onSelected: (_) => setState(() => _durationWeeks = w),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Text('Frecuencia semanal', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final d in _daysOptions)
+                    ChoiceChip(
+                      label: Text('$d días/sem'),
+                      selected: _daysPerWeek == d,
+                      onSelected: (_) => setState(() => _daysPerWeek = d),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _includeDeload,
+                onChanged: (v) => setState(() => _includeDeload = v),
+                title: const Text('Incluir semana de descarga (Deload)', style: TextStyle(fontSize: 13)),
+                subtitle: const Text(
+                  'Reduce volumen y fatiga acumulada al cierre del bloque.',
+                  style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _noteCtrl,
+                maxLines: 2,
+                onChanged: (_) {
+                  if (_noteError != null) setState(() => _noteError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: 'Nota del entrenador (opcional)',
+                  hintText: 'Ej: Prioriza técnica >85% con Spotter IA y RPE 8',
+                  errorText: _noteError,
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: brand.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: brand.primary.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  '$_durationWeeks semanas · $_daysPerWeek días/sem (${_durationWeeks * _daysPerWeek} sesiones)${_includeDeload ? ' · Con Deload' : ''}',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: brand.secondary),
+                ),
+              ),
+              const SizedBox(height: 12),
+              GradientButton(
+                label: 'Generar y asignar mesociclo IA',
+                icon: Icons.auto_awesome_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
             ],
           ),
         ),

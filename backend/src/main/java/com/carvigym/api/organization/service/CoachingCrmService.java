@@ -10,6 +10,9 @@ import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.organization.dto.*;
 import com.carvigym.api.organization.entity.*;
 import com.carvigym.api.organization.repository.*;
+import com.carvigym.api.program.dto.GenerateProgramRequest;
+import com.carvigym.api.program.dto.TrainingProgramDTO;
+import com.carvigym.api.program.service.ProgramService;
 import com.carvigym.api.routine.dto.RoutineCreateRequest;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.routine.entity.Routine;
@@ -60,6 +63,7 @@ public class CoachingCrmService {
     private final StreakService streakService;
     private final ChatService chatService;
     private final UserRepository userRepository;
+    private final ProgramService programService;
 
     @Transactional(readOnly = true)
     public CoachingRosterDTO getRoster(User actor, Long orgId, Long coachUserIdFilter, String filter, String search) {
@@ -494,6 +498,34 @@ public class CoachingCrmService {
         memberRepository.save(client);
 
         return toNudgeDTO(nudge);
+    }
+
+    @Transactional
+    public TrainingProgramDTO assignProgram(User actor, Long orgId, Long clientUserId, GenerateProgramRequest req) {
+        OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
+        Organization org = staff.getOrganization();
+        accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
+
+        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
+        TrainingProgramDTO program = programService.generateProgramForUser(client.getUser(), req, org, actor);
+
+        LocalDateTime now = LocalDateTime.now();
+        client.setLastCoachCheckinAt(now);
+        memberRepository.save(client);
+
+        if (!clientUserId.equals(actor.getId())) {
+            String noteSuffix = req.getCoachNote() != null && !req.getCoachNote().isBlank()
+                    ? " · Nota: " + req.getCoachNote().trim() : "";
+            String msg = "[" + org.getName() + " · Coach] Te he asignado un nuevo mesociclo periodizado: \""
+                    + program.getName() + "\" (" + program.getDurationWeeks() + " semanas · "
+                    + program.getDaysPerWeek() + " días/sem)" + noteSuffix;
+            if (msg.length() > ChatService.MAX_MESSAGE_LENGTH) {
+                msg = msg.substring(0, ChatService.MAX_MESSAGE_LENGTH);
+            }
+            chatService.sendMessage(actor.getId(), clientUserId, msg);
+        }
+
+        return program;
     }
 
     @Transactional(readOnly = true)

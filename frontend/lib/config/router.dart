@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../providers/auth_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/workout_provider.dart';
+import '../screens/anatomy/anatomy_studio_screen.dart';
 import '../screens/auth/login_screen.dart';
 import '../screens/auth/register_screen.dart';
 import '../screens/boss/boss_fight_screen.dart';
@@ -28,6 +29,7 @@ import '../screens/profile/athlete_card_screen.dart';
 import '../screens/profile/edit_profile_screen.dart';
 import '../screens/profile/profile_screen.dart';
 import '../screens/profile/user_profile_screen.dart';
+import '../screens/program/mesocycle_planner_screen.dart';
 import '../screens/progress/league_screen.dart';
 import '../screens/ranking/ranking_screen.dart';
 import '../screens/routine/create_routine_screen.dart';
@@ -162,6 +164,12 @@ final routerProvider = Provider<GoRouter>((ref) {
               ),
             ),
           ),
+          GoRoute(
+              path: '/anatomy',
+              pageBuilder: (_, state) => _fadeUp(state, const AnatomyStudioScreen())),
+          GoRoute(
+              path: '/programs',
+              pageBuilder: (_, state) => _fadeUp(state, const MesocyclePlannerScreen())),
           GoRoute(
               path: '/wellness',
               pageBuilder: (_, state) => _fadeUp(state, const WellnessScreen())),

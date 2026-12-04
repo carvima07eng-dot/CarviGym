@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/coaching.dart';
 import '../models/organization.dart';
+import '../models/program.dart';
 import '../models/routine.dart';
 import 'api_client.dart';
 
@@ -139,6 +140,37 @@ class CoachingRepository {
       },
     );
     return CoachingNudge.fromJson(_asMap(res.data));
+  }
+
+  Future<TrainingProgram> assignProgram(
+    int orgId,
+    int clientUserId, {
+    required String goal,
+    String? name,
+    String? description,
+    int durationWeeks = 6,
+    int daysPerWeek = 4,
+    String? experienceLevel,
+    bool includeDeloadWeek = true,
+    String? coachNote,
+  }) async {
+    final res = await _dio.post(
+      '/organizations/$orgId/coaching/clients/$clientUserId/assign-program',
+      data: {
+        'goal': goal.trim().toUpperCase(),
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        if (description != null && description.trim().isNotEmpty)
+          'description': description.trim(),
+        'durationWeeks': durationWeeks,
+        'daysPerWeek': daysPerWeek,
+        if (experienceLevel != null && experienceLevel.trim().isNotEmpty)
+          'experienceLevel': experienceLevel.trim(),
+        'includeDeloadWeek': includeDeloadWeek,
+        if (coachNote != null && coachNote.trim().isNotEmpty)
+          'coachNote': coachNote.trim(),
+      },
+    );
+    return TrainingProgram.fromJson(_asMap(res.data));
   }
 
   Future<List<Routine>> getTemplates(int orgId) async {

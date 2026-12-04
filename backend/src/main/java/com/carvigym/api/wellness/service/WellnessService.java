@@ -187,6 +187,24 @@ public class WellnessService {
         });
     }
 
+    /**
+     * Syncs body weight from today's body measurement entry into today's DailyWellnessLog
+     * without fabricating fake sleep, wellbeing check-ins, or meals.
+     */
+    @Transactional
+    public void syncTodayWeightFromMeasurement(User user, Double weightKg) {
+        if (weightKg == null || !Double.isFinite(weightKg)) return;
+        LocalDate today = LocalDate.now();
+        DailyWellnessLog log = getOrCreateLog(user, today);
+        Double prev = log.getBodyWeightKg();
+        log.setBodyWeightKg(weightKg);
+        if (prev == null || Math.abs(prev - weightKg) >= 0.05) {
+            applyRecommendedTargetsPreservingCoachOverrides(user, log, weightKg);
+        }
+        log.setUpdatedAt(LocalDateTime.now());
+        logRepository.save(log);
+    }
+
     private void recalculateNutritionTotals(DailyWellnessLog log, Long userId, LocalDate date) {
         List<NutritionEntry> entries = nutritionEntryRepository.findByUserIdAndLogDateOrderByCreatedAtAsc(userId, date);
         int kcal = 0, p = 0, c = 0, f = 0;

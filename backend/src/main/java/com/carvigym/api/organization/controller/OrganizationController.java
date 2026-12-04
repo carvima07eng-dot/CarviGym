@@ -143,6 +143,32 @@ public class OrganizationController {
         return ResponseEntity.status(HttpStatus.CREATED).body(organizationService.createClass(user, orgId, request));
     }
 
+    @PostMapping("/{orgId}/classes/recurring")
+    public ResponseEntity<List<GymClassDTO>> createRecurringClasses(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @Valid @RequestBody CreateRecurringClassesRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(organizationService.createRecurringClasses(user, orgId, request));
+    }
+
+    @GetMapping("/{orgId}/classes/{classId}/roster")
+    public ResponseEntity<ClassRosterDTO> getClassRoster(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long classId) {
+        return ResponseEntity.ok(organizationService.getClassRoster(user, orgId, classId));
+    }
+
+    @PutMapping("/{orgId}/classes/{classId}/attendance")
+    public ResponseEntity<ClassRosterDTO> markClassAttendance(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long classId,
+            @Valid @RequestBody MarkAttendanceRequest request) {
+        return ResponseEntity.ok(organizationService.markClassAttendance(user, orgId, classId, request));
+    }
+
     @DeleteMapping("/{orgId}/classes/{classId}")
     public ResponseEntity<Void> cancelClass(
             @AuthenticationPrincipal User user,
@@ -292,6 +318,17 @@ public class OrganizationController {
             @AuthenticationPrincipal User user,
             @PathVariable Long orgId) {
         OrganizationExportService.ExportPayload payload = exportService.exportExecutiveReportHtml(user, orgId);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + payload.filename() + "\"")
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
+                .body(payload.content().getBytes(StandardCharsets.UTF_8));
+    }
+
+    @GetMapping("/{orgId}/export/qr-poster.html")
+    public ResponseEntity<byte[]> exportQrPosterHtml(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId) {
+        OrganizationExportService.ExportPayload payload = exportService.exportQrPosterHtml(user, orgId);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + payload.filename() + "\"")
                 .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))

@@ -27,4 +27,5 @@ public class GymClassDTO {
     private long waitlistCount;
     private BookingStatus myBookingStatus;
     private boolean full;
+    private String recurrenceGroupId;
 }

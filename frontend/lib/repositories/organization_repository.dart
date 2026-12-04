@@ -211,6 +211,59 @@ class OrganizationRepository {
     return GymClassItem.fromJson(_asMap(res.data));
   }
 
+  Future<List<GymClassItem>> createRecurringClasses(
+    int orgId, {
+    required String title,
+    String? description,
+    required String category,
+    required String coachName,
+    int? coachUserId,
+    String? room,
+    int capacity = 20,
+    int durationMinutes = 50,
+    required String startDate,
+    required String startTimeOfDay,
+    required List<int> daysOfWeek,
+    int weeks = 4,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/classes/recurring', data: {
+      'title': title.trim(),
+      if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
+      'category': category.trim(),
+      'coachName': coachName.trim(),
+      if (coachUserId != null) 'coachUserId': coachUserId,
+      if (room != null && room.trim().isNotEmpty) 'room': room.trim(),
+      'capacity': capacity,
+      'durationMinutes': durationMinutes,
+      'startDate': startDate.trim(),
+      'startTimeOfDay': startTimeOfDay.trim(),
+      'daysOfWeek': daysOfWeek,
+      'weeks': weeks,
+    });
+    return _asMapList(res.data).map(GymClassItem.fromJson).toList();
+  }
+
+  Future<ClassRoster> getClassRoster(int orgId, int classId) async {
+    final res = await _dio.get('/organizations/$orgId/classes/$classId/roster');
+    return ClassRoster.fromJson(_asMap(res.data));
+  }
+
+  Future<ClassRoster> markClassAttendance(
+    int orgId,
+    int classId, {
+    required int userId,
+    required bool attended,
+  }) async {
+    final res = await _dio.put(
+      '/organizations/$orgId/classes/$classId/attendance',
+      data: {
+        'userId': userId,
+        'attended': attended,
+      },
+    );
+    return ClassRoster.fromJson(_asMap(res.data));
+  }
+
   Future<void> cancelClass(int orgId, int classId) =>
       _dio.delete('/organizations/$orgId/classes/$classId');
 
@@ -397,6 +450,14 @@ class OrganizationRepository {
   Future<String> exportExecutiveReportHtml(int orgId) async {
     final res = await _dio.get<String>(
       '/organizations/$orgId/export/executive-report.html',
+      options: Options(responseType: ResponseType.plain),
+    );
+    return res.data ?? '';
+  }
+
+  Future<String> exportQrPosterHtml(int orgId) async {
+    final res = await _dio.get<String>(
+      '/organizations/$orgId/export/qr-poster.html',
       options: Options(responseType: ResponseType.plain),
     );
     return res.data ?? '';

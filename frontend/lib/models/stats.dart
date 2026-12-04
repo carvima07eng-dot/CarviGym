@@ -1,3 +1,6 @@
+import '../widgets/charts/strength_standards_card.dart';
+import '../widgets/charts/workout_heatmap.dart';
+
 class ProgressionData {
   final String date;
   final double weight;
@@ -79,5 +82,175 @@ class PersonalRecord {
         maxReps: (json['maxReps'] as num?)?.toInt() ?? 0,
         verified: json['verified'] as bool? ?? false,
         bestFormScore: (json['bestFormScore'] as num?)?.toInt(),
+      );
+}
+
+class HeatmapDay {
+  final String date;
+  final int workouts;
+  final int sets;
+  final double volumeKg;
+  final int intensityLevel;
+  final int? readinessScore;
+
+  const HeatmapDay({
+    required this.date,
+    this.workouts = 0,
+    this.sets = 0,
+    this.volumeKg = 0.0,
+    this.intensityLevel = 0,
+    this.readinessScore,
+  });
+
+  DateTime? get parsedDate => DateTime.tryParse(date);
+
+  HeatmapDayItem toHeatmapDayItem() => HeatmapDayItem(
+        date: parsedDate ?? DateTime.now(),
+        workoutCount: workouts,
+        volumeKg: volumeKg,
+        totalSets: sets,
+        intensity: intensityLevel,
+      );
+
+  factory HeatmapDay.fromJson(Map<String, dynamic> j) => HeatmapDay(
+        date: j['date']?.toString() ?? '',
+        workouts: (j['workouts'] as num?)?.toInt() ?? 0,
+        sets: (j['sets'] as num?)?.toInt() ?? 0,
+        volumeKg: (j['volumeKg'] as num?)?.toDouble() ?? 0.0,
+        intensityLevel: (j['intensityLevel'] as num?)?.toInt() ?? 0,
+        readinessScore: (j['readinessScore'] as num?)?.toInt(),
+      );
+}
+
+class TrainingHeatmap {
+  final int weeks;
+  final String? startDate;
+  final String? endDate;
+  final int totalWorkouts;
+  final double totalVolumeKg;
+  final int activeDays;
+  final int longestStreakInWindow;
+  final double bestDayVolumeKg;
+  final List<HeatmapDay> days;
+
+  const TrainingHeatmap({
+    this.weeks = 16,
+    this.startDate,
+    this.endDate,
+    this.totalWorkouts = 0,
+    this.totalVolumeKg = 0.0,
+    this.activeDays = 0,
+    this.longestStreakInWindow = 0,
+    this.bestDayVolumeKg = 0.0,
+    this.days = const [],
+  });
+
+  DateTime? get parsedEndDate =>
+      endDate == null ? null : DateTime.tryParse(endDate!);
+
+  List<HeatmapDayItem> toHeatmapDayItems() => days
+      .where((d) => d.parsedDate != null)
+      .map((d) => d.toHeatmapDayItem())
+      .toList();
+
+  factory TrainingHeatmap.fromJson(Map<String, dynamic> j) => TrainingHeatmap(
+        weeks: (j['weeks'] as num?)?.toInt() ?? 16,
+        startDate: j['startDate']?.toString(),
+        endDate: j['endDate']?.toString(),
+        totalWorkouts: (j['totalWorkouts'] as num?)?.toInt() ?? 0,
+        totalVolumeKg: (j['totalVolumeKg'] as num?)?.toDouble() ?? 0.0,
+        activeDays: (j['activeDays'] as num?)?.toInt() ?? 0,
+        longestStreakInWindow: (j['longestStreakInWindow'] as num?)?.toInt() ?? 0,
+        bestDayVolumeKg: (j['bestDayVolumeKg'] as num?)?.toDouble() ?? 0.0,
+        days: ((j['days'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => HeatmapDay.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class LiftStandard {
+  final String liftKey;
+  final String liftName;
+  final String muscleGroup;
+  final double best1RmKg;
+  final double bodyWeightRatio;
+  final String tier;
+  final double tierProgressPct;
+  final String? nextTierName;
+  final double kgToNextTier;
+  final bool verified;
+
+  const LiftStandard({
+    required this.liftKey,
+    required this.liftName,
+    required this.muscleGroup,
+    this.best1RmKg = 0.0,
+    this.bodyWeightRatio = 0.0,
+    this.tier = 'NOVICE',
+    this.tierProgressPct = 0.0,
+    this.nextTierName,
+    this.kgToNextTier = 0.0,
+    this.verified = false,
+  });
+
+  LiftStandardItem toLiftStandardItem() => LiftStandardItem(
+        name: liftName,
+        estimated1RmKg: best1RmKg,
+        bodyWeightRatio: bodyWeightRatio,
+        tier: tier,
+        nextTier: nextTierName,
+        kgToNextTier:
+            kgToNextTier.isFinite && kgToNextTier > 0 ? kgToNextTier : null,
+        tierProgress: tierProgressPct.isFinite
+            ? (tierProgressPct / 100.0).clamp(0.0, 1.0)
+            : 0.0,
+        verified: verified,
+      );
+
+  factory LiftStandard.fromJson(Map<String, dynamic> j) => LiftStandard(
+        liftKey: j['liftKey']?.toString() ?? '',
+        liftName: j['liftName']?.toString() ?? '',
+        muscleGroup: j['muscleGroup']?.toString() ?? '',
+        best1RmKg: (j['best1RmKg'] as num?)?.toDouble() ?? 0.0,
+        bodyWeightRatio: (j['bodyWeightRatio'] as num?)?.toDouble() ?? 0.0,
+        tier: j['tier']?.toString() ?? 'NOVICE',
+        tierProgressPct: (j['tierProgressPct'] as num?)?.toDouble() ?? 0.0,
+        nextTierName: j['nextTierName']?.toString(),
+        kgToNextTier: (j['kgToNextTier'] as num?)?.toDouble() ?? 0.0,
+        verified: j['verified'] as bool? ?? false,
+      );
+}
+
+class StrengthStandards {
+  final double bodyWeightKg;
+  final int overallScore;
+  final String overallTier;
+  final double powerTotalKg;
+  final double dotsScore;
+  final List<LiftStandard> lifts;
+
+  const StrengthStandards({
+    this.bodyWeightKg = 0.0,
+    this.overallScore = 0,
+    this.overallTier = 'NOVICE',
+    this.powerTotalKg = 0.0,
+    this.dotsScore = 0.0,
+    this.lifts = const [],
+  });
+
+  List<LiftStandardItem> toLiftStandardItems() =>
+      lifts.map((l) => l.toLiftStandardItem()).toList();
+
+  factory StrengthStandards.fromJson(Map<String, dynamic> j) => StrengthStandards(
+        bodyWeightKg: (j['bodyWeightKg'] as num?)?.toDouble() ?? 0.0,
+        overallScore: (j['overallScore'] as num?)?.toInt() ?? 0,
+        overallTier: j['overallTier']?.toString() ?? 'NOVICE',
+        powerTotalKg: (j['powerTotalKg'] as num?)?.toDouble() ?? 0.0,
+        dotsScore: (j['dotsScore'] as num?)?.toDouble() ?? 0.0,
+        lifts: ((j['lifts'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => LiftStandard.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
       );
 }

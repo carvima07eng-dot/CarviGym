@@ -65,6 +65,27 @@ Color pickOnColor(Color background) {
   return darkRatio >= whiteRatio ? AppTheme.background : Colors.white;
 }
 
+/// Reusable WCAG AA compliant error [SnackBar] pairing [AppTheme.error] background
+/// with [pickOnColor(AppTheme.error)] foreground (`#0A0A12` = 6.34:1 contrast).
+SnackBar errorSnackBar(
+  String message, {
+  Duration duration = const Duration(seconds: 4),
+}) {
+  final fg = pickOnColor(AppTheme.error);
+  return SnackBar(
+    backgroundColor: AppTheme.error,
+    duration: duration,
+    content: Text(
+      message,
+      style: TextStyle(
+        fontFamily: AppTheme.fontBody,
+        fontWeight: FontWeight.w600,
+        color: fg,
+      ),
+    ),
+  );
+}
+
 /// Picks either [Colors.white] or [AppTheme.background] based on worst-case contrast across gradient [stops].
 Color pickOnGradient(List<Color> stops) {
   if (stops.isEmpty) return Colors.white;
@@ -422,7 +443,7 @@ class AppTheme {
         surface: surface,
         onSurface: textPrimary,
         error: error,
-        onError: Colors.white,
+        onError: pickOnColor(error),
       ),
       scaffoldBackgroundColor: background,
       textTheme: base.textTheme.apply(
@@ -528,7 +549,7 @@ class AppTheme {
       tabBarTheme: TabBarThemeData(
         indicatorColor: p,
         labelColor: textPrimary,
-        unselectedLabelColor: textMuted,
+        unselectedLabelColor: textSecondary,
         dividerColor: Colors.transparent,
         indicatorSize: TabBarIndicatorSize.label,
         labelStyle: const TextStyle(

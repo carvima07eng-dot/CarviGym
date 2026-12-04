@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/boss.dart';
 import '../../models/ranking.dart';
 import '../../providers/auth_provider.dart';
@@ -58,6 +59,7 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
   Widget _leaderboard() {
     final lb = ref.watch(leaderboardProvider(_muscle));
     final myId = ref.watch(authStateProvider).valueOrNull?.userId;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return ResponsiveContainer(
       maxWidth: 1080,
       child: Column(children: [
@@ -65,12 +67,15 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
           scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
           children: [for (final m in muscleNames.keys) Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(label: Text(muscleName(m)), selected: _muscle == m,
-              onSelected: (_) { AppTheme.tap(); setState(() => _muscle = m); }),
+            child: ChoiceChip(
+              label: Text(muscleName(m), maxLines: 1, overflow: TextOverflow.ellipsis),
+              selected: _muscle == m,
+              onSelected: (_) { AppTheme.tap(); setState(() => _muscle = m); },
+            ),
           )],
         )),
         Expanded(child: lb.when(
-          loading: () => const SkeletonList(),
+          loading: () => const ListCardsSkeleton(count: 5, height: 74),
           error: (e, _) => ErrorState(apiErrorMessage(e),
             onRetry: () => ref.invalidate(leaderboardProvider(_muscle))),
           data: (list) {
@@ -81,13 +86,18 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
             final podium = list.take(3).toList();
             final rest = list.skip(3).toList();
             return RefreshIndicator(
+              color: BrandTheme.of(context).primary,
+              backgroundColor: AppTheme.card,
               onRefresh: () => ref.refresh(leaderboardProvider(_muscle).future),
               child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 120), children: [
                 _Podium(entries: podium, myId: myId),
                 const SizedBox(height: 12),
                 for (final (i, e) in rest.indexed)
-                  _LeaderRow(entry: e, isMe: e.userId == myId)
-                    .animate().fadeIn(delay: (40 * i.clamp(0, 8)).ms).slideX(begin: 0.08),
+                  if (disableAnimations)
+                    _LeaderRow(entry: e, isMe: e.userId == myId)
+                  else
+                    _LeaderRow(entry: e, isMe: e.userId == myId)
+                      .animate().fadeIn(delay: (40 * i.clamp(0, 8)).ms).slideX(begin: 0.08),
               ]),
             );
           },
@@ -97,22 +107,38 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
   }
 }
 
-class _MyRanks extends ConsumerWidget {
+class _MyRanks extends ConsumerStatefulWidget {
   final ValueChanged<String> onViewLeaderboard;
   const _MyRanks({required this.onViewLeaderboard});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_MyRanks> createState() => _MyRanksState();
+}
+
+class _MyRanksState extends ConsumerState<_MyRanks> {
+  bool _use3d = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final ranks = ref.watch(myRanksProvider);
     final boss = ref.watch(currentBossProvider).valueOrNull;
     return ranks.when(
-      loading: () => const SkeletonList(),
+      loading: () => const ResponsiveContainer(
+        maxWidth: 1080,
+        child: ListCardsSkeleton(count: 5, height: 84),
+      ),
       error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myRanksProvider)),
       data: (list) {
         final byMuscle = {for (final r in list) r.muscleGroup: r};
         final ordered = [...muscleNames.keys]..sort((a, b) =>
             (byMuscle[b]?.rankPoints ?? -1).compareTo(byMuscle[a]?.rankPoints ?? -1));
+        final tierByMuscle = {for (final r in list) r.muscleGroup: r.currentRank};
+
         return RefreshIndicator(
+          color: brand.primary,
+          backgroundColor: AppTheme.card,
           onRefresh: () async {
             await Future.wait([
               ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
@@ -123,13 +149,93 @@ class _MyRanks extends ConsumerWidget {
             maxWidth: 1080,
             child: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 120), children: [
               _BossRaidBanner(boss: boss),
-              AppCard(padding: const EdgeInsets.fromLTRB(8, 16, 8, 12), child: Column(children: [
-                BodyMap(height: 300, ranks: {for (final r in list) r.muscleGroup: r.currentRank},
-                  onMuscleTap: (m) => showMuscleRankSheet(context, m, byMuscle[m],
-                    onViewLeaderboard: () => onViewLeaderboard(m))),
-                const SizedBox(height: 12),
-                const _TierLegend(),
-              ])),
+              AppCard(
+                padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _use3d ? Icons.view_in_ar_rounded : Icons.accessibility_new_rounded,
+                          size: 17,
+                          color: brand.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Mapa de rangos',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: AppTheme.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppTheme.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _MapModePill(
+                                label: '3D',
+                                active: _use3d,
+                                brand: brand,
+                                onTap: () {
+                                  AppTheme.tap();
+                                  setState(() => _use3d = true);
+                                },
+                              ),
+                              const SizedBox(width: 2),
+                              _MapModePill(
+                                label: '2D',
+                                active: !_use3d,
+                                brand: brand,
+                                onTap: () {
+                                  AppTheme.tap();
+                                  setState(() => _use3d = false);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    if (_use3d)
+                      AnatomyViewer3D.ranks(
+                        tierByMuscle,
+                        height: 310,
+                        accentColor: brand.primary,
+                        onMuscleTap: (m) {
+                          final backendCode = AnatomyMuscleGroups.toBackendCode(m);
+                          showMuscleRankSheet(
+                            context,
+                            backendCode,
+                            byMuscle[backendCode],
+                            onViewLeaderboard: () => widget.onViewLeaderboard(backendCode),
+                          );
+                        },
+                      )
+                    else
+                      BodyMap(
+                        height: 300,
+                        ranks: tierByMuscle,
+                        onMuscleTap: (m) => showMuscleRankSheet(
+                          context,
+                          m,
+                          byMuscle[m],
+                          onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    const _TierLegend(),
+                  ],
+                ),
+              ),
               if (list.isEmpty)
                 AppCard(onTap: () => context.go('/workout'), child: const Row(children: [
                   IconBadge(Icons.bolt_rounded),
@@ -137,14 +243,71 @@ class _MyRanks extends ConsumerWidget {
                   Expanded(child: Text('Completa tu primer entrenamiento para desbloquear tus rangos.')),
                 ])),
               for (final (i, m) in ordered.indexed)
-                _MuscleRankTile(muscle: m, rank: byMuscle[m],
-                  onTap: () => showMuscleRankSheet(context, m, byMuscle[m],
-                    onViewLeaderboard: () => onViewLeaderboard(m)))
-                  .animate().fadeIn(delay: (30 * i.clamp(0, 8)).ms).slideY(begin: 0.1),
+                if (disableAnimations)
+                  _MuscleRankTile(
+                    muscle: m,
+                    rank: byMuscle[m],
+                    onTap: () => showMuscleRankSheet(
+                      context,
+                      m,
+                      byMuscle[m],
+                      onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                    ),
+                  )
+                else
+                  _MuscleRankTile(
+                    muscle: m,
+                    rank: byMuscle[m],
+                    onTap: () => showMuscleRankSheet(
+                      context,
+                      m,
+                      byMuscle[m],
+                      onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                    ),
+                  ).animate().fadeIn(delay: (30 * i.clamp(0, 8)).ms).slideY(begin: 0.1),
             ]),
           ),
         );
       },
+    );
+  }
+}
+
+class _MapModePill extends StatelessWidget {
+  final String label;
+  final bool active;
+  final BrandTheme brand;
+  final VoidCallback onTap;
+
+  const _MapModePill({
+    required this.label,
+    required this.active,
+    required this.brand,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return Pressable(
+      onTap: onTap,
+      pressedScale: 0.95,
+      child: AnimatedContainer(
+        duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? brand.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            color: active ? brand.onPrimary : AppTheme.textSecondary,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -307,7 +470,7 @@ class _MuscleRankTile extends StatelessWidget {
           ]),
           const SizedBox(height: 8),
           if (r == null)
-            const Text('Sin entrenar', style: TextStyle(color: AppTheme.textMuted, fontSize: 12))
+            const Text('Sin entrenar', style: TextStyle(color: AppTheme.textSecondary, fontSize: 12))
           else RankProgressBar(rankCode: r.currentRank, points: r.rankPoints),
         ])),
       ]),
@@ -351,12 +514,31 @@ class _PodiumSpot extends StatelessWidget {
   Widget build(BuildContext context) {
     final e = entry;
     final colors = _colors[place]!;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final pillar = Container(
+      height: height,
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [colors.first.withValues(alpha: 0.55), colors.last.withValues(alpha: 0.15)],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      alignment: Alignment.topCenter,
+      padding: const EdgeInsets.only(top: 8),
+      child: Text('$place', style: AppTheme.display(34)),
+    );
     return GestureDetector(
       onTap: e == null || isMe ? null : () => context.push('/user/${e.userId}'),
       child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.end, children: [
       if (e != null) ...[
-        if (place == 1) const Icon(Icons.emoji_events_rounded, color: AppTheme.warning, size: 26)
-          .animate(onPlay: (c) => c.repeat(reverse: true)).moveY(end: -4, duration: 800.ms),
+        if (place == 1)
+          disableAnimations
+              ? const Icon(Icons.emoji_events_rounded, color: AppTheme.warning, size: 26)
+              : const Icon(Icons.emoji_events_rounded, color: AppTheme.warning, size: 26)
+                  .animate(onPlay: (c) => c.repeat(reverse: true)).moveY(end: -4, duration: 800.ms),
         Container(
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(shape: BoxShape.circle, gradient: LinearGradient(colors: colors)),
@@ -369,16 +551,10 @@ class _PodiumSpot extends StatelessWidget {
           style: const TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
         const SizedBox(height: 6),
       ],
-      Container(
-        height: height, margin: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(colors: [colors.first.withValues(alpha: 0.55), colors.last.withValues(alpha: 0.15)],
-            begin: Alignment.topCenter, end: Alignment.bottomCenter),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(16))),
-        alignment: Alignment.topCenter, padding: const EdgeInsets.only(top: 8),
-        child: Text('$place', style: AppTheme.display(34)),
-      ).animate().scaleY(begin: 0, alignment: Alignment.bottomCenter, duration: 600.ms,
-        delay: (100 * place).ms, curve: Curves.easeOutBack),
+      disableAnimations
+          ? pillar
+          : pillar.animate().scaleY(begin: 0, alignment: Alignment.bottomCenter, duration: 600.ms,
+              delay: (100 * place).ms, curve: Curves.easeOutBack),
     ]));
   }
 }
@@ -390,14 +566,14 @@ class _LeaderRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AppCard(
-    glow: isMe ? AppTheme.primary : null,
+    glow: isMe ? BrandTheme.of(context).primary : null,
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     margin: const EdgeInsets.only(bottom: 8),
     onTap: isMe ? null : () => context.push('/user/${entry.userId}'),
     child: Row(children: [
       ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 30),
-        child: Text('${entry.position}', style: AppTheme.display(20, color: AppTheme.textMuted)),
+        child: Text('${entry.position}', style: AppTheme.display(20, color: AppTheme.textSecondary)),
       ),
       const SizedBox(width: 4),
       AvatarWidget(imageUrl: entry.profileImageUrl, name: entry.name, radius: 18),

@@ -136,4 +136,11 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
     @Query("SELECT COUNT(ws) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
             "AND ws.workout.finishedAt IS NOT NULL AND ws.verified = true")
     long countVerifiedSetsByUser(@Param("userId") Long userId);
+
+    @Query("SELECT ws.workout.id, COUNT(ws) FROM WorkoutSet ws " +
+            "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt >= :start AND ws.workout.finishedAt < :end " +
+            "GROUP BY ws.workout.id")
+    List<Object[]> countSetsByWorkoutBetween(@Param("userId") Long userId,
+                                             @Param("start") LocalDateTime start,
+                                             @Param("end") LocalDateTime end);
 }

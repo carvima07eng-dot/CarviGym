@@ -6,6 +6,7 @@ import 'boss_provider.dart';
 import 'coaching_provider.dart';
 import 'gamification_provider.dart';
 import 'organization_provider.dart';
+import 'program_provider.dart';
 import 'progress_provider.dart';
 import 'ranking_provider.dart';
 import 'stats_provider.dart';
@@ -544,7 +545,14 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
       ..invalidate(muscleDistributionProvider)
       ..invalidate(progressionProvider)
       ..invalidate(wrappedProvider)
+      ..invalidate(trainingHeatmapProvider)
+      ..invalidate(trainingHeatmapForWeeksProvider)
+      ..invalidate(strengthStandardsProvider)
       ..invalidate(workoutHistoryProvider)
+      ..invalidate(paginatedWorkoutHistoryProvider)
+      ..invalidate(activeProgramProvider)
+      ..invalidate(programsProvider)
+      ..invalidate(programDetailProvider)
       ..invalidate(progressProvider)
       ..invalidate(leagueProvider)
       ..invalidate(recoveryProvider)
@@ -634,6 +642,134 @@ final workoutHistoryProvider =
   if (uid == null) return const [];
   final result = await ref.read(workoutRepositoryProvider).getHistory(page: page);
   return result.content;
+});
+
+class PaginatedHistoryState {
+  final List<WorkoutSummary> items;
+  final int page;
+  final bool hasMore;
+  final bool isLoading;
+  final bool loadingMore;
+  final Object? error;
+
+  const PaginatedHistoryState({
+    this.items = const [],
+    this.page = 0,
+    this.hasMore = false,
+    this.isLoading = false,
+    this.loadingMore = false,
+    this.error,
+  });
+
+  bool get hasError => error != null;
+  bool get isEmpty => !isLoading && items.isEmpty;
+
+  PaginatedHistoryState copyWith({
+    List<WorkoutSummary>? items,
+    int? page,
+    bool? hasMore,
+    bool? isLoading,
+    bool? loadingMore,
+    Object? error,
+    bool clearError = false,
+  }) =>
+      PaginatedHistoryState(
+        items: items ?? this.items,
+        page: page ?? this.page,
+        hasMore: hasMore ?? this.hasMore,
+        isLoading: isLoading ?? this.isLoading,
+        loadingMore: loadingMore ?? this.loadingMore,
+        error: clearError ? null : (error ?? this.error),
+      );
+}
+
+class PaginatedWorkoutHistoryNotifier extends StateNotifier<PaginatedHistoryState> {
+  static const int _pageSize = 20;
+
+  final Ref _ref;
+  final bool _loggedIn;
+  int _generation = 0;
+  bool _refreshing = false;
+
+  PaginatedWorkoutHistoryNotifier(this._ref, {required bool loggedIn})
+      : _loggedIn = loggedIn,
+        super(
+          loggedIn
+              ? const PaginatedHistoryState(isLoading: true)
+              : const PaginatedHistoryState(),
+        ) {
+    if (loggedIn) {
+      _loadPage(0, reset: true);
+    }
+  }
+
+  bool get hasMore => state.hasMore;
+  bool get loadingMore => state.loadingMore;
+
+  Future<void> _loadPage(int page, {required bool reset}) async {
+    final gen = reset ? ++_generation : _generation;
+    if (reset) _refreshing = true;
+    try {
+      final res = await _ref
+          .read(workoutRepositoryProvider)
+          .getHistory(page: page, size: _pageSize);
+      if (!mounted || gen != _generation) return;
+      if (reset) {
+        state = PaginatedHistoryState(
+          items: List<WorkoutSummary>.unmodifiable(res.content),
+          page: res.page,
+          hasMore: !res.last,
+          isLoading: false,
+          loadingMore: false,
+        );
+      } else {
+        final seen = {for (final w in state.items) w.id};
+        final merged = <WorkoutSummary>[
+          ...state.items,
+          for (final w in res.content)
+            if (seen.add(w.id)) w,
+        ];
+        state = state.copyWith(
+          items: List<WorkoutSummary>.unmodifiable(merged),
+          page: res.page,
+          hasMore: !res.last,
+          isLoading: false,
+          loadingMore: false,
+          clearError: true,
+        );
+      }
+    } catch (e) {
+      if (!mounted || gen != _generation) return;
+      state = state.copyWith(isLoading: false, loadingMore: false, error: e);
+    } finally {
+      if (reset && gen == _generation) {
+        _refreshing = false;
+      }
+    }
+  }
+
+  Future<void> refresh() async {
+    if (!_loggedIn || !mounted) return;
+    if (state.items.isEmpty) {
+      state = state.copyWith(isLoading: true, loadingMore: false, clearError: true);
+    } else if (state.loadingMore) {
+      state = state.copyWith(loadingMore: false, clearError: true);
+    }
+    await _loadPage(0, reset: true);
+  }
+
+  Future<void> loadMore() async {
+    if (!_loggedIn || !mounted) return;
+    if (!state.hasMore || state.loadingMore || state.isLoading || _refreshing) return;
+    state = state.copyWith(loadingMore: true, clearError: true);
+    await _loadPage(state.page + 1, reset: false);
+  }
+}
+
+final paginatedWorkoutHistoryProvider = StateNotifierProvider.autoDispose<
+    PaginatedWorkoutHistoryNotifier, PaginatedHistoryState>((ref) {
+  final uid = ref.watch(currentUserIdProvider);
+  return PaginatedWorkoutHistoryNotifier(ref, loggedIn: uid != null);
 });
 
 // ---------------------------------------------------------------------------

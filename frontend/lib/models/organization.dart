@@ -160,6 +160,8 @@ class OrganizationSummary {
   }
 }
 
+typedef GymClass = GymClassItem;
+
 class GymClassItem {
   final int id;
   final String title;
@@ -173,8 +175,9 @@ class GymClassItem {
   final int capacity;
   final int confirmedCount;
   final int waitlistCount;
-  final String? myBookingStatus; // CONFIRMED | WAITLISTED | CANCELLED | ATTENDED
+  final String? myBookingStatus; // CONFIRMED | WAITLISTED | CANCELLED | ATTENDED | NO_SHOW
   final bool full;
+  final String? recurrenceGroupId;
 
   const GymClassItem({
     required this.id,
@@ -191,9 +194,11 @@ class GymClassItem {
     required this.waitlistCount,
     this.myBookingStatus,
     required this.full,
+    this.recurrenceGroupId,
   });
 
   bool get isBooked => myBookingStatus == 'CONFIRMED' || myBookingStatus == 'WAITLISTED';
+  bool get isRecurring => recurrenceGroupId != null && recurrenceGroupId!.isNotEmpty;
 
   factory GymClassItem.fromJson(Map<String, dynamic> j) => GymClassItem(
         id: (j['id'] as num?)?.toInt() ?? 0,
@@ -210,6 +215,7 @@ class GymClassItem {
         waitlistCount: (j['waitlistCount'] as num?)?.toInt() ?? 0,
         myBookingStatus: j['myBookingStatus']?.toString(),
         full: j['full'] as bool? ?? false,
+        recurrenceGroupId: j['recurrenceGroupId']?.toString(),
       );
 }
 
@@ -1118,5 +1124,83 @@ class QuoteRequest {
         notes: j['notes']?.toString(),
         status: j['status']?.toString() ?? 'NEW',
         createdAt: _parseDateTime(j['createdAt']),
+      );
+}
+
+class ClassAttendee {
+  final int userId;
+  final String displayName;
+  final String username;
+  final String? profileImageUrl;
+  final String status; // CONFIRMED | WAITLISTED | CANCELLED | ATTENDED | NO_SHOW
+  final String? membershipStatus;
+  final DateTime? bookedAt;
+  final DateTime? attendanceMarkedAt;
+
+  const ClassAttendee({
+    required this.userId,
+    required this.displayName,
+    required this.username,
+    this.profileImageUrl,
+    required this.status,
+    this.membershipStatus,
+    this.bookedAt,
+    this.attendanceMarkedAt,
+  });
+
+  String get name => displayName.trim().isNotEmpty ? displayName : username;
+  bool get isAttended => status == 'ATTENDED';
+  bool get isNoShow => status == 'NO_SHOW';
+  bool get isWaitlisted => status == 'WAITLISTED';
+  bool get isConfirmed => status == 'CONFIRMED';
+
+  factory ClassAttendee.fromJson(Map<String, dynamic> j) {
+    final username = j['username']?.toString() ?? '';
+    final display = j['displayName']?.toString();
+    return ClassAttendee(
+      userId: (j['userId'] as num?)?.toInt() ?? 0,
+      displayName:
+          (display != null && display.trim().isNotEmpty) ? display : username,
+      username: username,
+      profileImageUrl: j['profileImageUrl']?.toString(),
+      status: j['status']?.toString() ?? 'CONFIRMED',
+      membershipStatus: j['membershipStatus']?.toString(),
+      bookedAt: _parseDateTime(j['bookedAt']),
+      attendanceMarkedAt: _parseDateTime(j['attendanceMarkedAt']),
+    );
+  }
+}
+
+class ClassRoster {
+  final GymClassItem classInfo;
+  final int confirmedCount;
+  final int waitlistCount;
+  final int attendedCount;
+  final int noShowCount;
+  final List<ClassAttendee> attendees;
+
+  const ClassRoster({
+    required this.classInfo,
+    this.confirmedCount = 0,
+    this.waitlistCount = 0,
+    this.attendedCount = 0,
+    this.noShowCount = 0,
+    this.attendees = const [],
+  });
+
+  factory ClassRoster.fromJson(Map<String, dynamic> j) => ClassRoster(
+        classInfo: GymClassItem.fromJson(
+          j['classInfo'] is Map
+              ? Map<String, dynamic>.from(j['classInfo'] as Map)
+              : const {},
+        ),
+        confirmedCount: (j['confirmedCount'] as num?)?.toInt() ?? 0,
+        waitlistCount: (j['waitlistCount'] as num?)?.toInt() ?? 0,
+        attendedCount: (j['attendedCount'] as num?)?.toInt() ?? 0,
+        noShowCount: (j['noShowCount'] as num?)?.toInt() ?? 0,
+        attendees: ((j['attendees'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => ClassAttendee.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
       );
 }

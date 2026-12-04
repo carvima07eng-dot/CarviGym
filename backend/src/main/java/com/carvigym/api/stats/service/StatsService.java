@@ -1,6 +1,7 @@
 package com.carvigym.api.stats.service;
 
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.common.util.OneRMCalculator;
 import com.carvigym.api.exercise.entity.MuscleGroup;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.ranking.dto.UserRankDTO;
@@ -8,6 +9,12 @@ import com.carvigym.api.ranking.service.RankingService;
 import com.carvigym.api.stats.dto.*;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import com.carvigym.api.wellness.entity.BodyMeasurement;
+import com.carvigym.api.wellness.entity.DailyWellnessLog;
+import com.carvigym.api.wellness.repository.BodyMeasurementRepository;
+import com.carvigym.api.wellness.repository.DailyWellnessLogRepository;
+import com.carvigym.api.wellness.service.WellnessService;
+import com.carvigym.api.workout.entity.Workout;
 import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutRepository;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
@@ -15,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -27,11 +35,15 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class StatsService {
 
+    private static final double DEFAULT_BODY_WEIGHT_KG = 75.0;
+
     private final WorkoutSetRepository workoutSetRepository;
     private final WorkoutRepository workoutRepository;
     private final ExerciseRepository exerciseRepository;
     private final UserRepository userRepository;
     private final RankingService rankingService;
+    private final DailyWellnessLogRepository wellnessLogRepository;
+    private final BodyMeasurementRepository bodyMeasurementRepository;
 
     public List<ProgressionDataDTO> getProgression(Long userId, Long exerciseId) {
         exerciseRepository.findById(exerciseId)
@@ -164,5 +176,367 @@ public class StatsService {
                 .ranks(ranks)
                 .topPRs(topPRs)
                 .build();
+    }
+
+    // ------------------------------------------------------------------ 16-Week Training Heatmap
+
+    public TrainingHeatmapDTO getTrainingHeatmap(Long userId, int requestedWeeks) {
+        int weeks = Math.max(4, Math.min(52, requestedWeeks));
+        LocalDate endDate = LocalDate.now();
+        int totalWindowDays = weeks * 7;
+        LocalDate startDate = endDate.minusDays(totalWindowDays - 1L);
+
+        LocalDateTime startDt = startDate.atStartOfDay();
+        LocalDateTime endDt = endDate.plusDays(1).atStartOfDay();
+
+        List<Workout> finished = workoutRepository.findFinishedBetween(userId, startDt, endDt);
+        Map<Long, Integer> setsByWorkout = new HashMap<>();
+        if (!finished.isEmpty()) {
+            for (Object[] row : workoutSetRepository.countSetsByWorkoutBetween(userId, startDt, endDt)) {
+                setsByWorkout.put(((Number) row[0]).longValue(), ((Number) row[1]).intValue());
+            }
+        }
+
+        Map<LocalDate, Integer> workoutsByDay = new HashMap<>();
+        Map<LocalDate, Integer> setsByDay = new HashMap<>();
+        Map<LocalDate, Double> volumeByDay = new HashMap<>();
+        for (Workout w : finished) {
+            if (w.getFinishedAt() == null) continue;
+            LocalDate day = w.getFinishedAt().toLocalDate();
+            if (day.isBefore(startDate) || day.isAfter(endDate)) continue;
+            workoutsByDay.merge(day, 1, Integer::sum);
+            setsByDay.merge(day, setsByWorkout.getOrDefault(w.getId(), 0), Integer::sum);
+            double vol = w.getTotalVolume() != null ? w.getTotalVolume() : 0.0;
+            volumeByDay.merge(day, vol, Double::sum);
+        }
+
+        Map<LocalDate, Integer> readinessByDay = new HashMap<>();
+        for (DailyWellnessLog log : wellnessLogRepository.findByUserIdAndLogDateBetweenOrderByLogDateAsc(
+                userId, startDate, endDate)) {
+            if (Boolean.TRUE.equals(log.getWellbeingCheckInLogged())) {
+                readinessByDay.put(log.getLogDate(), WellnessService.computeReadinessScore(log));
+            }
+        }
+
+        double bestDayVolume = 0.0;
+        for (double v : volumeByDay.values()) {
+            if (v > bestDayVolume) bestDayVolume = v;
+        }
+
+        int totalWorkouts = 0;
+        double totalVolume = 0.0;
+        int activeDays = 0;
+        int longestStreak = 0;
+        int runningStreak = 0;
+
+        List<HeatmapDayDTO> days = new ArrayList<>(totalWindowDays);
+        for (int i = 0; i < totalWindowDays; i++) {
+            LocalDate day = startDate.plusDays(i);
+            int wCount = workoutsByDay.getOrDefault(day, 0);
+            int sCount = setsByDay.getOrDefault(day, 0);
+            double vol = round1(volumeByDay.getOrDefault(day, 0.0));
+            int intensity = computeHeatmapIntensity(wCount, sCount, vol, bestDayVolume);
+
+            if (wCount > 0) {
+                totalWorkouts += wCount;
+                totalVolume += vol;
+                activeDays++;
+                runningStreak++;
+                if (runningStreak > longestStreak) longestStreak = runningStreak;
+            } else {
+                runningStreak = 0;
+            }
+
+            days.add(HeatmapDayDTO.builder()
+                    .date(day)
+                    .workouts(wCount)
+                    .sets(sCount)
+                    .volumeKg(vol)
+                    .intensityLevel(intensity)
+                    .readinessScore(readinessByDay.get(day))
+                    .build());
+        }
+
+        return TrainingHeatmapDTO.builder()
+                .weeks(weeks)
+                .startDate(startDate)
+                .endDate(endDate)
+                .totalWorkouts(totalWorkouts)
+                .totalVolumeKg(round1(totalVolume))
+                .activeDays(activeDays)
+                .longestStreakInWindow(longestStreak)
+                .bestDayVolumeKg(round1(bestDayVolume))
+                .days(days)
+                .build();
+    }
+
+    private static int computeHeatmapIntensity(int workouts, int sets, double volumeKg, double bestDayVolume) {
+        if (workouts <= 0) return 0;
+        if (bestDayVolume > 0 && volumeKg > 0) {
+            double ratio = volumeKg / bestDayVolume;
+            if (ratio >= 0.75) return 4;
+            if (ratio >= 0.50) return 3;
+            if (ratio >= 0.25) return 2;
+            return 1;
+        }
+        if (sets >= 15) return 4;
+        if (sets >= 10) return 3;
+        if (sets >= 5) return 2;
+        return 1;
+    }
+
+    // ------------------------------------------------------------------ Big 6 Strength Standards
+
+    private record LiftSpec(String key, String displayName, MuscleGroup muscleGroup, double[] thresholds) {}
+    private record BestLiftHit(double best1RmKg, boolean verified) {}
+
+    private static final String[] TIER_NAMES = {
+            "NOVICE", "BEGINNER", "INTERMEDIATE", "ADVANCED", "ELITE", "WORLD_CLASS"
+    };
+    private static final double[] TIER_SCORE_ANCHORS = {0.0, 20.0, 45.0, 70.0, 90.0, 100.0};
+
+    private static final List<LiftSpec> BIG_SIX_LIFTS = List.of(
+            new LiftSpec("SQUAT", "Sentadilla", MuscleGroup.QUADRICEPS, new double[]{1.00, 1.50, 2.00, 2.50, 3.00}),
+            new LiftSpec("BENCH", "Press Banca", MuscleGroup.CHEST, new double[]{0.75, 1.15, 1.50, 1.85, 2.25}),
+            new LiftSpec("DEADLIFT", "Peso Muerto", MuscleGroup.HAMSTRINGS, new double[]{1.25, 1.75, 2.25, 2.75, 3.25}),
+            new LiftSpec("OHP", "Press Militar", MuscleGroup.SHOULDERS, new double[]{0.50, 0.75, 1.00, 1.25, 1.55}),
+            new LiftSpec("ROW", "Remo con Barra", MuscleGroup.BACK, new double[]{0.65, 1.00, 1.30, 1.60, 1.95}),
+            new LiftSpec("PULL_UP", "Dominadas", MuscleGroup.BACK, new double[]{0.85, 1.15, 1.40, 1.70, 2.00})
+    );
+
+    public StrengthStandardsDTO getStrengthStandards(Long userId) {
+        double bodyWeightKg = resolveLatestBodyWeightKg(userId);
+
+        Map<String, BestLiftHit> bestHits = new HashMap<>();
+        for (WorkoutSet ws : workoutSetRepository.findFinishedSetsOrderedByBest1RM(userId)) {
+            if (ws.getExercise() == null) continue;
+            String liftKey = matchBigSixLiftKey(ws.getExercise().getName());
+            if (liftKey == null) continue;
+
+            double e1rm = ws.getEstimated1RM() != null ? ws.getEstimated1RM() : 0.0;
+            if (e1rm <= 0.0 && ws.getWeight() != null && ws.getReps() != null && ws.getReps() > 0) {
+                if (ws.getWeight() > 0) {
+                    e1rm = OneRMCalculator.calculate(ws.getWeight(), ws.getReps());
+                } else if ("PULL_UP".equals(liftKey)) {
+                    e1rm = OneRMCalculator.calculate(bodyWeightKg, ws.getReps());
+                }
+            }
+            if (e1rm <= 0.0) continue;
+
+            boolean verified = Boolean.TRUE.equals(ws.getVerified());
+            BestLiftHit prev = bestHits.get(liftKey);
+            if (prev == null || e1rm > prev.best1RmKg()
+                    || (Math.abs(e1rm - prev.best1RmKg()) < 0.01 && verified && !prev.verified())) {
+                bestHits.put(liftKey, new BestLiftHit(e1rm, verified));
+            }
+        }
+
+        List<LiftStandardDTO> lifts = new ArrayList<>(BIG_SIX_LIFTS.size());
+        double scoreSum = 0.0;
+        double squat1Rm = 0.0;
+        double bench1Rm = 0.0;
+        double deadlift1Rm = 0.0;
+
+        for (LiftSpec spec : BIG_SIX_LIFTS) {
+            BestLiftHit hit = bestHits.get(spec.key());
+            double best1Rm = hit != null ? round1(hit.best1RmKg()) : 0.0;
+            boolean verified = hit != null && hit.verified();
+            double rawRatio = best1Rm > 0 ? best1Rm / bodyWeightKg : 0.0;
+
+            LiftStandardDTO dto = evaluateLiftStandard(spec, best1Rm, rawRatio, bodyWeightKg, verified);
+            lifts.add(dto);
+            scoreSum += computeLiftScore(rawRatio, spec.thresholds());
+
+            if ("SQUAT".equals(spec.key())) squat1Rm = best1Rm;
+            else if ("BENCH".equals(spec.key())) bench1Rm = best1Rm;
+            else if ("DEADLIFT".equals(spec.key())) deadlift1Rm = best1Rm;
+        }
+
+        int overallScore = (int) Math.max(0, Math.min(100, Math.round(scoreSum / BIG_SIX_LIFTS.size())));
+        String overallTier = overallTierForScore(overallScore);
+        double powerTotalKg = round1(squat1Rm + bench1Rm + deadlift1Rm);
+        double dotsScore = computeDotsScore(powerTotalKg, bodyWeightKg);
+
+        return StrengthStandardsDTO.builder()
+                .bodyWeightKg(round1(bodyWeightKg))
+                .overallScore(overallScore)
+                .overallTier(overallTier)
+                .powerTotalKg(powerTotalKg)
+                .dotsScore(dotsScore)
+                .lifts(lifts)
+                .build();
+    }
+
+    private double resolveLatestBodyWeightKg(Long userId) {
+        Optional<BodyMeasurement> measOpt = bodyMeasurementRepository
+                .findFirstByUserIdAndWeightKgIsNotNullOrderByMeasuredOnDesc(userId);
+        Optional<DailyWellnessLog> logOpt = wellnessLogRepository
+                .findFirstByUserIdAndBodyWeightKgIsNotNullOrderByLogDateDesc(userId);
+
+        Double chosen = null;
+        if (measOpt.isPresent() && logOpt.isPresent()) {
+            BodyMeasurement m = measOpt.get();
+            DailyWellnessLog l = logOpt.get();
+            if (m.getMeasuredOn().isAfter(l.getLogDate())) {
+                chosen = m.getWeightKg();
+            } else if (l.getLogDate().isAfter(m.getMeasuredOn())) {
+                chosen = l.getBodyWeightKg();
+            } else if (l.getLogDate().equals(LocalDate.now())) {
+                // Today's BodyMeasurement always syncs forward to DailyWellnessLog, whereas
+                // subsequent DailyWellnessLog weight edits do not sync back.
+                chosen = l.getBodyWeightKg();
+            } else if (l.getUpdatedAt() != null && m.getCreatedAt() != null && l.getUpdatedAt().isAfter(m.getCreatedAt())) {
+                chosen = l.getBodyWeightKg();
+            } else {
+                chosen = m.getWeightKg();
+            }
+        } else if (measOpt.isPresent()) {
+            chosen = measOpt.get().getWeightKg();
+        } else if (logOpt.isPresent()) {
+            chosen = logOpt.get().getBodyWeightKg();
+        }
+        if (chosen == null || !Double.isFinite(chosen) || chosen <= 0) {
+            return DEFAULT_BODY_WEIGHT_KG;
+        }
+        return Math.max(30.0, Math.min(250.0, chosen));
+    }
+
+    public static String matchBigSixLiftKey(String rawName) {
+        if (rawName == null || rawName.isBlank()) return null;
+        String n = Normalizer.normalize(rawName, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT)
+                .trim();
+
+        // 1. Squat (exclude Bulgarian / Hack / Front / Sumo / Goblet variants)
+        if ((n.contains("sentadilla") || n.contains("squat"))
+                && !n.contains("bulgara") && !n.contains("bulgarian")
+                && !n.contains("hack") && !n.contains("frontal") && !n.contains("front")
+                && !n.contains("sumo") && !n.contains("goblet") && !n.contains("split")) {
+            return "SQUAT";
+        }
+        // 2. Bench Press (barbell flat bench; exclude dumbbell / incline / decline / close-grip / machine)
+        if ((n.contains("press banca") || n.contains("press de banca") || n.contains("bench press"))
+                && !n.contains("mancuerna") && !n.contains("dumbbell")
+                && !n.contains("inclinado") && !n.contains("incline")
+                && !n.contains("declinado") && !n.contains("decline")
+                && !n.contains("cerrado") && !n.contains("close")
+                && !n.contains("maquina") && !n.contains("machine")) {
+            return "BENCH";
+        }
+        // 3. Deadlift (conventional / sumo; exclude Romanian / RDL / stiff-leg)
+        if ((n.contains("peso muerto") || n.contains("deadlift"))
+                && !n.contains("rumano") && !n.contains("romanian")
+                && !n.contains("rdl") && !n.contains("rigidas") && !n.contains("stiff")) {
+            return "DEADLIFT";
+        }
+        // 4. Overhead / Military Press (barbell; exclude dumbbell & machine variants)
+        if ((n.contains("press militar") || n.contains("overhead press")
+                || n.contains("military press") || n.equals("ohp"))
+                && !n.contains("mancuerna") && !n.contains("dumbbell")
+                && !n.contains("maquina") && !n.contains("machine")) {
+            return "OHP";
+        }
+        // 5. Barbell Row
+        if (n.contains("remo con barra") || n.contains("barbell row")
+                || n.contains("pendlay row") || n.contains("bent over row")) {
+            return "ROW";
+        }
+        // 6. Pull-ups / Chin-ups (exclude assisted machine variants)
+        if ((n.contains("dominada") || n.contains("pull up") || n.contains("pull-up")
+                || n.contains("pullup") || n.contains("chin up") || n.contains("chin-up"))
+                && !n.contains("asistida") && !n.contains("assisted")
+                && !n.contains("maquina") && !n.contains("machine")) {
+            return "PULL_UP";
+        }
+        return null;
+    }
+
+    private static LiftStandardDTO evaluateLiftStandard(LiftSpec spec, double best1RmKg, double rawRatio,
+                                                        double bodyWeightKg, boolean verified) {
+        double[] t = spec.thresholds();
+        int tierIdx = 0;
+        while (tierIdx < t.length && rawRatio >= t[tierIdx] - 1e-9) {
+            tierIdx++;
+        }
+        String tier = TIER_NAMES[tierIdx];
+        String nextTierName;
+        double progressPct;
+        double kgToNext;
+
+        if (tierIdx >= t.length) {
+            nextTierName = null;
+            progressPct = 100.0;
+            kgToNext = 0.0;
+        } else {
+            nextTierName = TIER_NAMES[tierIdx + 1];
+            double lower = tierIdx == 0 ? 0.0 : t[tierIdx - 1];
+            double upper = t[tierIdx];
+            double rawPct = upper > lower ? ((rawRatio - lower) / (upper - lower)) * 100.0 : 0.0;
+            progressPct = round1(Math.max(0.0, Math.min(99.9, rawPct)));
+            double targetKg = upper * bodyWeightKg;
+            double gap = targetKg - best1RmKg;
+            kgToNext = gap > 0.0 ? Math.max(0.1, round1(gap)) : 0.0;
+        }
+
+        return LiftStandardDTO.builder()
+                .liftKey(spec.key())
+                .liftName(spec.displayName())
+                .muscleGroup(spec.muscleGroup().name())
+                .best1RmKg(best1RmKg)
+                .bodyWeightRatio(round2(rawRatio))
+                .tier(tier)
+                .tierProgressPct(progressPct)
+                .nextTierName(nextTierName)
+                .kgToNextTier(kgToNext)
+                .verified(verified)
+                .build();
+    }
+
+    private static double computeLiftScore(double ratio, double[] t) {
+        if (ratio <= 0.0) return 0.0;
+        if (ratio >= t[t.length - 1]) return 100.0;
+        double prevR = 0.0;
+        for (int i = 0; i < t.length; i++) {
+            if (ratio < t[i]) {
+                double frac = (ratio - prevR) / (t[i] - prevR);
+                return TIER_SCORE_ANCHORS[i] + frac * (TIER_SCORE_ANCHORS[i + 1] - TIER_SCORE_ANCHORS[i]);
+            }
+            prevR = t[i];
+        }
+        return 100.0;
+    }
+
+    private static String overallTierForScore(int score) {
+        if (score >= 95) return "WORLD_CLASS";
+        if (score >= 82) return "ELITE";
+        if (score >= 65) return "ADVANCED";
+        if (score >= 40) return "INTERMEDIATE";
+        if (score >= 18) return "BEGINNER";
+        return "NOVICE";
+    }
+
+    /** Official IPF DOTS score formula (clamped to valid polynomial domain 40..210 kg). */
+    public static double computeDotsScore(double powerTotalKg, double bodyWeightKg) {
+        if (powerTotalKg <= 0 || bodyWeightKg <= 0) return 0.0;
+        double bw = Math.max(40.0, Math.min(210.0, bodyWeightKg));
+        double bw2 = bw * bw;
+        double bw3 = bw2 * bw;
+        double bw4 = bw3 * bw;
+        double denom = -0.0000010930 * bw4
+                + 0.0007391293 * bw3
+                - 0.1918759221 * bw2
+                + 24.0900756 * bw
+                - 307.75076;
+        if (denom <= 0) return 0.0;
+        return round1((powerTotalKg * 500.0) / denom);
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 100.0) / 100.0;
     }
 }

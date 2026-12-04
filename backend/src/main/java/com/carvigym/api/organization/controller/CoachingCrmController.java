@@ -2,6 +2,8 @@ package com.carvigym.api.organization.controller;
 
 import com.carvigym.api.organization.dto.*;
 import com.carvigym.api.organization.service.CoachingCrmService;
+import com.carvigym.api.program.dto.GenerateProgramRequest;
+import com.carvigym.api.program.dto.TrainingProgramDTO;
 import com.carvigym.api.routine.dto.RoutineCreateRequest;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.user.entity.User;
@@ -100,6 +102,16 @@ public class CoachingCrmController {
             @Valid @RequestBody CreateCoachingNudgeRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(coachingCrmService.sendNudge(user, orgId, clientUserId, request));
+    }
+
+    @PostMapping("/clients/{clientUserId}/assign-program")
+    public ResponseEntity<TrainingProgramDTO> assignProgram(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long clientUserId,
+            @Valid @RequestBody GenerateProgramRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(coachingCrmService.assignProgram(user, orgId, clientUserId, request));
     }
 
     @GetMapping("/templates")

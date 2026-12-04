@@ -31,6 +31,8 @@ class _ShortcutItem {
 }
 
 const _shortcuts = [
+  _ShortcutItem('/anatomy', Icons.accessibility_new_rounded, 'Estudio 3D'),
+  _ShortcutItem('/programs', Icons.calendar_month_rounded, 'Mesociclos IA'),
   _ShortcutItem('/club', Icons.apartment_rounded, 'Clubs & B2B'),
   _ShortcutItem('/form-scanner', Icons.videocam_rounded, 'Spotter IA', pushRoute: true),
   _ShortcutItem('/wellness', Icons.favorite_rounded, 'Nutrición & Wellness'),
@@ -54,6 +56,8 @@ class HomeScreen extends ConsumerWidget {
     if (location.startsWith('/workout') ||
         location.startsWith('/chat/') ||
         location.startsWith('/wellness') ||
+        location.startsWith('/anatomy') ||
+        location.startsWith('/programs') ||
         location.endsWith('/b2b') ||
         location.contains('/coaching/') ||
         _isImmersiveRoute(location)) {
@@ -92,47 +96,55 @@ class HomeScreen extends ConsumerWidget {
     final immersive = _isImmersiveRoute(location);
 
     if (isDesktop) {
-      return Scaffold(
-        body: Row(
-          children: [
-            if (!immersive)
-              _DesktopSidebar(
-                location: location,
-                workoutActive: workoutActive,
-                onNavigate: (route, {bool push = false}) {
-                  AppTheme.tap();
-                  if (push) {
-                    context.push(route);
-                  } else {
-                    context.go(route);
-                  }
-                },
-                onWorkout: () {
-                  AppTheme.impact();
-                  context.go('/workout');
-                },
-              ),
-            Expanded(child: child),
-          ],
+      return CommandPaletteShortcuts(
+        child: Scaffold(
+          body: Row(
+            children: [
+              if (!immersive)
+                _DesktopSidebar(
+                  location: location,
+                  workoutActive: workoutActive,
+                  onNavigate: (route, {bool push = false}) {
+                    AppTheme.tap();
+                    if (push) {
+                      context.push(route);
+                    } else {
+                      context.go(route);
+                    }
+                  },
+                  onWorkout: () {
+                    AppTheme.impact();
+                    context.go('/workout');
+                  },
+                  onSearch: () {
+                    AppTheme.tap();
+                    showCommandPalette(context, ref);
+                  },
+                ),
+              Expanded(child: child),
+            ],
+          ),
         ),
       );
     }
 
     final index = _tabFor(location);
-    return Scaffold(
-      extendBody: true,
-      body: child,
-      bottomNavigationBar: index == null
-          ? null
-          : _BottomBar(
-              index: index,
-              workoutActive: workoutActive,
-              onTab: (i) => context.go(_tabs[i].route),
-              onWorkout: () {
-                AppTheme.impact();
-                context.go('/workout');
-              },
-            ),
+    return CommandPaletteShortcuts(
+      child: Scaffold(
+        extendBody: true,
+        body: child,
+        bottomNavigationBar: index == null
+            ? null
+            : _BottomBar(
+                index: index,
+                workoutActive: workoutActive,
+                onTab: (i) => context.go(_tabs[i].route),
+                onWorkout: () {
+                  AppTheme.impact();
+                  context.go('/workout');
+                },
+              ),
+      ),
     );
   }
 }
@@ -142,12 +154,14 @@ class _DesktopSidebar extends StatelessWidget {
   final bool workoutActive;
   final void Function(String route, {bool push}) onNavigate;
   final VoidCallback onWorkout;
+  final VoidCallback onSearch;
 
   const _DesktopSidebar({
     required this.location,
     required this.workoutActive,
     required this.onNavigate,
     required this.onWorkout,
+    required this.onSearch,
   });
 
   bool _isPrimaryActive(String route) {
@@ -308,7 +322,72 @@ class _DesktopSidebar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 12),
+
+                  // Quick Command Palette Trigger Pill (Ctrl+K)
+                  Semantics(
+                    button: true,
+                    label: 'Buscar · Ctrl+K',
+                    child: Pressable(
+                      key: const Key('sidebar_command_palette_trigger'),
+                      onTap: onSearch,
+                      pressedScale: 0.98,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: AppTheme.card.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: AppTheme.border.withValues(alpha: 0.95),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.search_rounded,
+                              size: 16,
+                              color: AppTheme.textSecondary,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Buscar',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppTheme.border),
+                              ),
+                              child: const Text(
+                                'Ctrl+K',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.textSecondary,
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
 
                   // Primary Navigation
                   const Padding(

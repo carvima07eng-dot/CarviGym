@@ -34,6 +34,8 @@ public interface OrganizationMemberRepository extends JpaRepository<Organization
     @EntityGraph(attributePaths = {"organization", "user", "assignedCoach"})
     Optional<OrganizationMember> findByOrganizationIdAndUserId(Long organizationId, Long userId);
 
+    List<OrganizationMember> findByOrganizationIdAndUserIdIn(Long organizationId, Collection<Long> userIds);
+
     @EntityGraph(attributePaths = {"organization", "user", "assignedCoach"})
     Optional<OrganizationMember> findByOrganizationIdAndPassToken(Long organizationId, String passToken);
 

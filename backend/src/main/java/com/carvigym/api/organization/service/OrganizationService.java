@@ -12,6 +12,7 @@ import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.organization.dto.*;
 import com.carvigym.api.organization.entity.*;
 import com.carvigym.api.organization.repository.*;
+import com.carvigym.api.program.repository.TrainingProgramRepository;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.routine.entity.Routine;
 import com.carvigym.api.routine.entity.RoutineExercise;
@@ -40,6 +41,7 @@ import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -55,6 +57,9 @@ public class OrganizationService {
     private static final int TRIAL_DURATION_DAYS = 14;
     private static final LocalDate SUSPENDED_SENTINEL_DATE = LocalDate.of(1970, 1, 1);
     private static final Set<String> ALLOWED_STAFF_CHECKIN_METHODS = Set.of("QR", "MANUAL", "KIOSK", "NFC");
+    private static final int MAX_RECURRING_CLASSES_PER_BATCH = 40;
+    private static final List<BookingStatus> OCCUPIED_BOOKING_STATUSES = List.of(
+            BookingStatus.CONFIRMED, BookingStatus.ATTENDED, BookingStatus.NO_SHOW);
 
     private final OrganizationAccessGuard accessGuard;
     private final OrganizationRepository organizationRepository;
@@ -66,6 +71,7 @@ public class OrganizationService {
     private final CoachingNoteRepository coachingNoteRepository;
     private final CoachingNudgeRepository coachingNudgeRepository;
     private final OrganizationQuoteRequestRepository quoteRequestRepository;
+    private final TrainingProgramRepository trainingProgramRepository;
     private final ChallengeRepository challengeRepository;
     private final ChallengeParticipantRepository challengeParticipantRepository;
     private final WorkoutRepository workoutRepository;
@@ -770,6 +776,202 @@ public class OrganizationService {
     }
 
     @Transactional
+    public List<GymClassDTO> createRecurringClasses(User actor, Long orgId, CreateRecurringClassesRequest req) {
+        OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
+        User coachUser = null;
+        if (req.getCoachUserId() != null) {
+            coachUser = memberRepository.findByOrganizationIdAndUserId(orgId, req.getCoachUserId())
+                    .filter(m -> m.getRole().canManageOperations() && m.getMembershipStatus().isStaffOperational())
+                    .map(OrganizationMember::getUser)
+                    .orElseThrow(() -> new BadRequestException("El entrenador indicado no es personal activo de este club."));
+        }
+
+        LocalDate today = LocalDate.now();
+        LocalDate startDate = req.getStartDate();
+        if (startDate.isBefore(today)) {
+            throw new BadRequestException("La fecha de inicio de la serie recurrente debe ser hoy o futura.");
+        }
+        LocalTime startTimeOfDay;
+        try {
+            startTimeOfDay = LocalTime.parse(req.getStartTimeOfDay().trim());
+        } catch (Exception ex) {
+            throw new BadRequestException("Formato de hora inválido. Usa HH:mm.");
+        }
+
+        Set<Integer> allowedDays = new LinkedHashSet<>();
+        for (Integer d : req.getDaysOfWeek()) {
+            if (d == null || d < 1 || d > 7) {
+                throw new BadRequestException("Los días de la semana deben estar entre 1 (Lunes) y 7 (Domingo).");
+            }
+            allowedDays.add(d);
+        }
+        if (allowedDays.isEmpty()) {
+            throw new BadRequestException("Selecciona al menos un día de la semana.");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        int spanDays = req.getWeeks() * 7;
+        List<LocalDateTime> occurrences = new ArrayList<>();
+        for (int offset = 0; offset < spanDays; offset++) {
+            LocalDate date = startDate.plusDays(offset);
+            if (allowedDays.contains(date.getDayOfWeek().getValue())) {
+                LocalDateTime slot = date.atTime(startTimeOfDay);
+                if (!slot.isAfter(now)) {
+                    throw new BadRequestException("Todas las sesiones recurrentes deben programarse en el futuro.");
+                }
+                occurrences.add(slot);
+            }
+        }
+
+        if (occurrences.isEmpty()) {
+            throw new BadRequestException("No se generaron sesiones con la configuración indicada.");
+        }
+        if (occurrences.size() > MAX_RECURRING_CLASSES_PER_BATCH) {
+            throw new BadRequestException("El máximo permitido por lote es de " + MAX_RECURRING_CLASSES_PER_BATCH + " sesiones recurrentes.");
+        }
+
+        String recurrenceGroupId = UUID.randomUUID().toString();
+        String title = req.getTitle().trim();
+        String description = OrganizationAccessGuard.trimOrNull(req.getDescription());
+        String category = req.getCategory().trim().toUpperCase(Locale.ROOT);
+        String coachName = req.getCoachName().trim();
+        String room = OrganizationAccessGuard.trimOrNull(req.getRoom());
+        int duration = req.getDurationMinutes() != null ? req.getDurationMinutes() : 50;
+        int capacity = req.getCapacity() != null ? req.getCapacity() : 20;
+
+        List<GymClass> toSave = new ArrayList<>(occurrences.size());
+        for (LocalDateTime slot : occurrences) {
+            toSave.add(GymClass.builder()
+                    .organization(staff.getOrganization())
+                    .title(title)
+                    .description(description)
+                    .category(category)
+                    .coachName(coachName)
+                    .coachUser(coachUser)
+                    .room(room)
+                    .startTime(slot)
+                    .durationMinutes(duration)
+                    .capacity(capacity)
+                    .cancelled(false)
+                    .recurrenceGroupId(recurrenceGroupId)
+                    .createdBy(actor)
+                    .createdAt(now)
+                    .build());
+        }
+        List<GymClass> saved = classRepository.saveAllAndFlush(toSave);
+
+        publishOrgEventAfterCommit(orgId, "RECURRING_CLASSES_CREATED",
+                "Serie programada: " + saved.size() + " sesiones de " + title,
+                actor.getId(), saved.get(0).getId(), null, null);
+
+        return mapClasses(saved, actor.getId());
+    }
+
+    @Transactional(readOnly = true)
+    public ClassRosterDTO getClassRoster(User actor, Long orgId, Long classId) {
+        accessGuard.requireStaff(orgId, actor.getId());
+        GymClass gymClass = classRepository.findByIdAndOrganizationId(classId, orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Clase no encontrada"));
+        return buildClassRosterDTO(orgId, gymClass, actor.getId());
+    }
+
+    @Transactional
+    public ClassRosterDTO markClassAttendance(User actor, Long orgId, Long classId, MarkAttendanceRequest req) {
+        accessGuard.requireStaff(orgId, actor.getId());
+        GymClass gymClass = classRepository.findByIdAndOrganizationIdForUpdate(classId, orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Clase no encontrada"));
+        if (Boolean.TRUE.equals(gymClass.getCancelled())) {
+            throw new BadRequestException("No se puede marcar asistencia en una clase cancelada.");
+        }
+        GymClassBooking booking = bookingRepository.findByGymClassIdAndUserId(classId, req.getUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("Reserva no encontrada para este socio en esta clase."));
+
+        if (booking.getStatus() == BookingStatus.CANCELLED || booking.getStatus() == BookingStatus.WAITLISTED) {
+            throw new BadRequestException("Solo se puede registrar asistencia a reservas confirmadas.");
+        }
+
+        BookingStatus nextStatus = Boolean.TRUE.equals(req.getAttended())
+                ? BookingStatus.ATTENDED : BookingStatus.NO_SHOW;
+        booking.setStatus(nextStatus);
+        booking.setAttendanceMarkedAt(LocalDateTime.now());
+        booking.setAttendanceMarkedByUserId(actor.getId());
+        bookingRepository.saveAndFlush(booking);
+
+        publishOrgEventAfterCommit(orgId, "CLASS_ATTENDANCE_MARKED",
+                "Asistencia registrada (" + nextStatus.name() + ") en " + gymClass.getTitle(),
+                actor.getId(), classId, null, null);
+
+        return buildClassRosterDTO(orgId, gymClass, actor.getId());
+    }
+
+    private ClassRosterDTO buildClassRosterDTO(Long orgId, GymClass gymClass, Long actorId) {
+        List<GymClassBooking> allBookings = bookingRepository.findByGymClassIdOrderByBookedAtAsc(gymClass.getId());
+        List<GymClassBooking> activeBookings = allBookings.stream()
+                .filter(b -> b.getStatus() != BookingStatus.CANCELLED)
+                .toList();
+
+        List<Long> userIds = activeBookings.stream().map(b -> b.getUser().getId()).distinct().toList();
+        Map<Long, MembershipStatus> membershipMap = new HashMap<>();
+        if (!userIds.isEmpty()) {
+            for (OrganizationMember m : memberRepository.findByOrganizationIdAndUserIdIn(orgId, userIds)) {
+                membershipMap.put(m.getUser().getId(), m.getMembershipStatus());
+            }
+        }
+
+        long confirmedCount = 0;
+        long waitlistCount = 0;
+        long attendedCount = 0;
+        long noShowCount = 0;
+        List<ClassAttendeeDTO> attendees = new ArrayList<>(activeBookings.size());
+
+        for (GymClassBooking b : activeBookings) {
+            switch (b.getStatus()) {
+                case CONFIRMED -> confirmedCount++;
+                case WAITLISTED -> waitlistCount++;
+                case ATTENDED -> attendedCount++;
+                case NO_SHOW -> noShowCount++;
+                default -> {}
+            }
+            User u = b.getUser();
+            attendees.add(ClassAttendeeDTO.builder()
+                    .userId(u.getId())
+                    .displayName(OrganizationAccessGuard.displayName(u))
+                    .username(u.getUsername())
+                    .profileImageUrl(u.getProfileImageUrl())
+                    .status(b.getStatus())
+                    .membershipStatus(membershipMap.get(u.getId()))
+                    .bookedAt(b.getBookedAt())
+                    .attendanceMarkedAt(b.getAttendanceMarkedAt())
+                    .build());
+        }
+
+        attendees.sort(Comparator
+                .comparingInt((ClassAttendeeDTO a) -> rosterStatusOrder(a.getStatus()))
+                .thenComparing(ClassAttendeeDTO::getBookedAt, Comparator.nullsLast(Comparator.naturalOrder())));
+
+        GymClassDTO classInfo = mapClasses(List.of(gymClass), actorId).get(0);
+        return ClassRosterDTO.builder()
+                .classInfo(classInfo)
+                .confirmedCount(confirmedCount)
+                .waitlistCount(waitlistCount)
+                .attendedCount(attendedCount)
+                .noShowCount(noShowCount)
+                .attendees(attendees)
+                .build();
+    }
+
+    private static int rosterStatusOrder(BookingStatus status) {
+        if (status == null) return 99;
+        return switch (status) {
+            case ATTENDED -> 0;
+            case CONFIRMED -> 1;
+            case NO_SHOW -> 2;
+            case WAITLISTED -> 3;
+            case CANCELLED -> 4;
+        };
+    }
+
+    @Transactional
     public void cancelClass(User actor, Long orgId, Long classId) {
         accessGuard.requireStaff(orgId, actor.getId());
         GymClass gymClass = classRepository.findByIdAndOrganizationIdForUpdate(classId, orgId)
@@ -801,8 +1003,7 @@ public class OrganizationService {
             return mapClasses(List.of(gymClass), user.getId()).get(0);
         }
 
-        long confirmedCount = bookingRepository.countByGymClassIdAndStatusIn(
-                classId, List.of(BookingStatus.CONFIRMED, BookingStatus.ATTENDED));
+        long confirmedCount = bookingRepository.countByGymClassIdAndStatusIn(classId, OCCUPIED_BOOKING_STATUSES);
         BookingStatus nextStatus = confirmedCount < gymClass.getCapacity()
                 ? BookingStatus.CONFIRMED : BookingStatus.WAITLISTED;
 
@@ -812,6 +1013,8 @@ public class OrganizationService {
                 .build());
         booking.setStatus(nextStatus);
         booking.setBookedAt(LocalDateTime.now());
+        booking.setAttendanceMarkedAt(null);
+        booking.setAttendanceMarkedByUserId(null);
         bookingRepository.save(booking);
 
         publishOrgEventAfterCommit(orgId, "CLASS_BOOKED",
@@ -829,8 +1032,8 @@ public class OrganizationService {
         GymClassBooking booking = bookingRepository.findByGymClassIdAndUserId(classId, user.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("No tienes reserva en esta clase"));
 
-        if (booking.getStatus() == BookingStatus.ATTENDED) {
-            throw new BadRequestException("No puedes cancelar una clase a la que ya asististe.");
+        if (booking.getStatus() == BookingStatus.ATTENDED || booking.getStatus() == BookingStatus.NO_SHOW) {
+            throw new BadRequestException("No puedes cancelar una reserva cuya asistencia ya ha sido registrada.");
         }
         if (gymClass.getStartTime().isBefore(LocalDateTime.now())) {
             throw new BadRequestException("No puedes cancelar una reserva de una clase ya iniciada o finalizada.");
@@ -852,7 +1055,7 @@ public class OrganizationService {
 
     private void promoteNextEligibleWaitlist(Long orgId, GymClass gymClass) {
         long confirmedCount = bookingRepository.countByGymClassIdAndStatusIn(
-                gymClass.getId(), List.of(BookingStatus.CONFIRMED, BookingStatus.ATTENDED));
+                gymClass.getId(), OCCUPIED_BOOKING_STATUSES);
         if (confirmedCount >= gymClass.getCapacity()) {
             return;
         }
@@ -1486,6 +1689,7 @@ public class OrganizationService {
             challengeParticipantRepository.deleteByOrganizationId(orgId);
             challengeRepository.deleteByOrganizationId(orgId);
             quoteRequestRepository.clearOrganizationId(orgId);
+            trainingProgramRepository.clearOrganizationId(orgId);
             routineRepository.clearOrganizationTemplates(orgId);
             routineRepository.clearAssignedByOrg(orgId);
             organizationRepository.clearParentOrganization(orgId);
@@ -1668,14 +1872,16 @@ public class OrganizationService {
         if (classes.isEmpty()) return List.of();
         List<Long> ids = classes.stream().map(GymClass::getId).toList();
         List<GymClassBooking> bookings = bookingRepository.findByGymClassIdInAndStatusIn(
-                ids, List.of(BookingStatus.CONFIRMED, BookingStatus.WAITLISTED, BookingStatus.ATTENDED));
+                ids, List.of(BookingStatus.CONFIRMED, BookingStatus.WAITLISTED, BookingStatus.ATTENDED, BookingStatus.NO_SHOW));
 
         Map<Long, Long> confirmedCounts = new HashMap<>();
         Map<Long, Long> waitlistCounts = new HashMap<>();
         Map<Long, BookingStatus> myStatus = new HashMap<>();
         for (GymClassBooking b : bookings) {
             Long cid = b.getGymClass().getId();
-            if (b.getStatus() == BookingStatus.CONFIRMED || b.getStatus() == BookingStatus.ATTENDED) {
+            if (b.getStatus() == BookingStatus.CONFIRMED
+                    || b.getStatus() == BookingStatus.ATTENDED
+                    || b.getStatus() == BookingStatus.NO_SHOW) {
                 confirmedCounts.merge(cid, 1L, Long::sum);
             } else if (b.getStatus() == BookingStatus.WAITLISTED) {
                 waitlistCounts.merge(cid, 1L, Long::sum);
@@ -1703,6 +1909,7 @@ public class OrganizationService {
                     .waitlistCount(wait)
                     .myBookingStatus(myStatus.get(c.getId()))
                     .full(conf >= c.getCapacity())
+                    .recurrenceGroupId(c.getRecurrenceGroupId())
                     .build();
         }).toList();
     }

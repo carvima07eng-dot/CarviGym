@@ -80,4 +80,16 @@ public class StatsController {
                                                            @PathVariable Long userId) {
         return ResponseEntity.ok(statsService.compareWithUser(user.getId(), userId));
     }
+
+    @GetMapping("/heatmap")
+    public ResponseEntity<TrainingHeatmapDTO> getTrainingHeatmap(
+            @AuthenticationPrincipal User user,
+            @RequestParam(defaultValue = "16") int weeks) {
+        return ResponseEntity.ok(statsService.getTrainingHeatmap(user.getId(), weeks));
+    }
+
+    @GetMapping("/strength-standards")
+    public ResponseEntity<StrengthStandardsDTO> getStrengthStandards(@AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(statsService.getStrengthStandards(user.getId()));
+    }
 }

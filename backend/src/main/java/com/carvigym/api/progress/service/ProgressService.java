@@ -195,6 +195,35 @@ public class ProgressService {
         return amount;
     }
 
+    /**
+     * Atomically awards a one-time milestone XP reward (idempotent across all time) while holding
+     * a pessimistic write lock on the user's progress row.
+     */
+    @Transactional
+    public int awardUniqueMilestoneXp(Long userId, String uniqueTag, int amount, String description) {
+        if (amount <= 0 || uniqueTag == null || uniqueTag.isBlank()) return 0;
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null) return 0;
+        UserProgress progress = getOrCreateForUpdate(user);
+        if (xpEventRepository.existsByUserIdAndDescriptionContaining(userId, uniqueTag)) {
+            return 0;
+        }
+        progress.setTotalXp(progress.getTotalXp() + amount);
+        progressRepository.save(progress);
+        String base = description != null && !description.isBlank() ? description : uniqueTag;
+        if (!base.contains(uniqueTag)) {
+            base = uniqueTag + " " + base;
+        }
+        String trimmed = base.length() > 120 ? base.substring(0, 120) : base;
+        xpEventRepository.saveAndFlush(XpEvent.builder()
+                .user(user)
+                .amount(amount)
+                .description(trimmed)
+                .createdAt(LocalDateTime.now())
+                .build());
+        return amount;
+    }
+
     private static String setsLabel(int sets) {
         return sets + (sets == 1 ? " serie" : " series");
     }

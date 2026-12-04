@@ -6,9 +6,11 @@ import '../../config/app_prefs.dart';
 import '../../config/leagues.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/boss.dart';
 import '../../models/gamification.dart';
 import '../../models/organization.dart';
+import '../../models/program.dart';
 import '../../models/progress.dart';
 import '../../models/recovery.dart';
 import '../../models/ranking.dart';
@@ -18,6 +20,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/boss_provider.dart';
 import '../../providers/gamification_provider.dart';
 import '../../providers/organization_provider.dart';
+import '../../providers/program_provider.dart';
 import '../../providers/progress_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/stats_provider.dart';
@@ -86,6 +89,7 @@ class DashboardScreen extends ConsumerWidget {
       ref.refresh(currentBossProvider.future),
       ref.refresh(myOrganizationsProvider.future),
       ref.refresh(wellnessOverviewProvider.future),
+      ref.refresh(activeProgramProvider.future),
     ];
     await Future.wait(futures.map((f) => f.then<void>((_) {}, onError: (_) {})));
   }
@@ -152,7 +156,7 @@ class DashboardScreen extends ConsumerWidget {
           backgroundColor: AppTheme.card,
           onRefresh: () => _refresh(ref),
           child: profile.when(
-            loading: () => const _DashboardSkeleton(),
+            loading: () => const DashboardSkeleton(),
             error: (e, _) => ListView(children: [
               SizedBox(
                 height: 460,
@@ -216,6 +220,10 @@ class DashboardScreen extends ConsumerWidget {
                                           .animate(interval: 35.ms)
                                           .fadeIn(duration: 280.ms)
                                           .slideY(begin: 0.04, curve: Curves.easeOut),
+                                      const Padding(
+                                        padding: EdgeInsets.only(top: 10),
+                                        child: _ActiveMesocycleCard(),
+                                      ),
                                       const SizedBox(height: 6),
                                       const _SuggestionCard(),
                                       const _BodySection(),
@@ -279,6 +287,10 @@ class DashboardScreen extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           ...aboveFold,
+                          const Padding(
+                            padding: EdgeInsets.only(top: 10),
+                            child: _ActiveMesocycleCard(),
+                          ),
                           const _BossBanner(),
                           const _SuggestionCard(),
                           const _BiomechanicsCard(),
@@ -335,7 +347,12 @@ class _Header extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(_greeting, style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12.5)),
+                  Text(
+                    _greeting,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                  ),
                   Text(
                     user.name,
                     style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
@@ -345,16 +362,41 @@ class _Header extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
+            Semantics(
+              button: true,
+              label: 'Búsqueda rápida',
+              child: Tooltip(
+                message: 'Búsqueda rápida (Ctrl+K)',
+                child: Pressable(
+                  key: const Key('dashboard_command_search_btn'),
+                  onTap: () {
+                    AppTheme.tap();
+                    showCommandPalette(context, ref);
+                  },
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: AppTheme.card,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: brand.primary.withValues(alpha: 0.35)),
+                    ),
+                    child: Icon(Icons.search_rounded, size: 19, color: brand.secondary),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
             Pressable(
               onTap: () => context.push('/coach'),
               child: const CoachAvatar(size: 38),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Pressable(
               onTap: () => context.push('/badges'),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
                 decoration: BoxDecoration(
                   color: AppTheme.card,
                   borderRadius: BorderRadius.circular(20),
@@ -377,7 +419,10 @@ class _Header extends ConsumerWidget {
                               : const LinearGradient(colors: [AppTheme.textMuted, AppTheme.textMuted])),
                     ),
                     const SizedBox(width: 4),
-                    Text('$streak', style: AppTheme.display(20)),
+                    AnimatedCounter(
+                      value: streak.toDouble(),
+                      style: AppTheme.display(20),
+                    ),
                   ],
                 ),
               ),
@@ -475,7 +520,7 @@ class _ProgressStrip extends ConsumerWidget {
     final progress = ref.watch(progressProvider);
     final brand = BrandTheme.of(context);
     return progress.when(
-      loading: () => const Skeleton(height: 84, radius: 22),
+      loading: () => const ShimmerBox(height: 84, radius: 22),
       error: (_, __) => AppCard(
         margin: EdgeInsets.zero,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
@@ -640,7 +685,14 @@ class _WeeklyHero extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('$done/$goal', style: AppTheme.display(28)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: AnimatedCounter(
+                    value: done.toDouble(),
+                    suffix: '/$goal',
+                    style: AppTheme.display(28),
+                  ),
+                ),
                 Text('SEMANA', style: AppTheme.label.copyWith(fontSize: 9)),
               ],
             ),
@@ -723,7 +775,12 @@ class _QuickStats extends ConsumerWidget {
               const SizedBox(height: 8),
               FittedBox(
                 fit: BoxFit.scaleDown,
-                child: AnimatedCount(value, decimals: decimals, suffix: suffix, style: AppTheme.display(25)),
+                child: AnimatedCounter(
+                  value: value,
+                  decimals: decimals,
+                  suffix: suffix,
+                  style: AppTheme.display(25),
+                ),
               ),
               const SizedBox(height: 2),
               FittedBox(
@@ -1171,6 +1228,151 @@ class _LiveBentoGrid extends ConsumerWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActiveMesocycleCard extends ConsumerWidget {
+  const _ActiveMesocycleCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final TrainingProgram? program = ref.watch(activeProgramProvider).valueOrNull;
+    final brand = BrandTheme.of(context);
+
+    if (program == null) {
+      return Pressable(
+        key: const Key('dashboard_programs_shortcut'),
+        onTap: () {
+          AppTheme.tap();
+          context.push('/programs');
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppTheme.card.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: brand.primary.withValues(alpha: 0.30)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.calendar_month_rounded, size: 17, color: brand.secondary),
+              const SizedBox(width: 9),
+              const Expanded(
+                child: Text(
+                  'Mesociclos IA · Planifica tu bloque de entrenamiento',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.arrow_forward_rounded, size: 16, color: brand.primary),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final adherence = program.adherencePct.isFinite
+        ? program.adherencePct.clamp(0.0, 100.0).round()
+        : 0;
+    final nextDay = program.nextDay;
+    final nextTitle = nextDay?.title.trim();
+    final nextSuffix = (nextTitle != null && nextTitle.isNotEmpty)
+        ? ' · Siguiente: $nextTitle'
+        : (program.isCompleted ? ' · ¡Completado!' : '');
+
+    return AppCard(
+      key: const Key('dashboard_active_mesocycle_card'),
+      variant: AppCardVariant.glass,
+      glow: brand.primary,
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.all(14),
+      onTap: () {
+        AppTheme.tap();
+        context.push('/programs');
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              IconBadge(Icons.calendar_month_rounded, size: 38, gradient: brand.brandGradient),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'MESOCICLO IA ACTIVO',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.label.copyWith(fontSize: 9.5, color: brand.secondary),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: brand.primary.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: brand.primary.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            program.goalLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: brand.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      program.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(Icons.chevron_right_rounded, color: AppTheme.textSecondary),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Semana ${program.currentWeek}/${program.durationWeeks} · $adherence% adherencia$nextSuffix',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: AppTheme.textSecondary,
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 8),
+          AnimatedProgressBar(
+            value: program.progress,
+            height: 7,
+            gradient: brand.brandGradient,
+          ),
         ],
       ),
     );
@@ -1638,6 +1840,7 @@ class _BodySection extends ConsumerStatefulWidget {
 
 class _BodySectionState extends ConsumerState<_BodySection> {
   bool _recoveryMode = false;
+  bool _use3d = true;
 
   @override
   Widget build(BuildContext context) {
@@ -1646,6 +1849,29 @@ class _BodySectionState extends ConsumerState<_BodySection> {
     final best = ranks.isEmpty ? null : ranks.reduce((a, b) => a.rankPoints >= b.rankPoints ? a : b);
     final recovery = ref.watch(recoveryProvider).valueOrNull;
     final byRecovery = recovery?.byMuscle ?? const <String, MuscleRecovery>{};
+    final brand = BrandTheme.of(context);
+
+    final recoveryMap = <String, double>{
+      for (final m in muscleNames.keys) m: (byRecovery[m]?.recovery ?? 100).toDouble(),
+      for (final e in byRecovery.entries) e.key: e.value.recovery.toDouble(),
+    };
+    recoveryMap.putIfAbsent('LOWER_BACK', () => recoveryMap['BACK'] ?? 100.0);
+
+    final rankTierMap = <String, String>{
+      for (final r in ranks) r.muscleGroup: r.currentRank,
+    };
+    if (rankTierMap.containsKey('BACK')) {
+      rankTierMap.putIfAbsent('LOWER_BACK', () => rankTierMap['BACK']!);
+    }
+
+    void handle3dTap(String muscle) {
+      final code = AnatomyMuscleGroups.toBackendCode(muscle);
+      if (_recoveryMode) {
+        showMuscleRecoverySheet(context, code, byRecovery[code]);
+      } else {
+        showMuscleRankSheet(context, code, byMuscle[code]);
+      }
+    }
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SectionHeader('Tu cuerpo', action: 'Ranking', onAction: () => context.go('/ranking')),
@@ -1664,20 +1890,81 @@ class _BodySectionState extends ConsumerState<_BodySection> {
               setState(() => _recoveryMode = v.first);
             },
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _ModeTogglePill(
+                is3d: _use3d,
+                brand: brand,
+                onChanged: (next3d) {
+                  AppTheme.tap();
+                  setState(() => _use3d = next3d);
+                },
+              ),
+              Pressable(
+                key: const Key('dashboard_anatomy_studio_btn'),
+                onTap: () {
+                  AppTheme.tap();
+                  context.push('/anatomy');
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: brand.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: brand.primary.withValues(alpha: 0.42)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.view_in_ar_rounded, size: 14, color: brand.secondary),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Estudio 3D →',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: brand.secondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 350),
-            child: BodyMap(
-              key: ValueKey(_recoveryMode),
-              height: 280,
-              ranks: {for (final r in ranks) r.muscleGroup: r.currentRank},
-              colors: _recoveryMode
-                  ? {for (final m in muscleNames.keys) m: recoveryColor(byRecovery[m]?.recovery ?? 100)}
-                  : null,
-              onMuscleTap: (m) => _recoveryMode
-                  ? showMuscleRecoverySheet(context, m, byRecovery[m])
-                  : showMuscleRankSheet(context, m, byMuscle[m]),
-            ),
+            duration: const Duration(milliseconds: 300),
+            child: _use3d
+                ? (_recoveryMode
+                    ? AnatomyViewer3D.recovery(
+                        recoveryMap,
+                        key: const ValueKey('anatomy3d-recovery'),
+                        height: 300,
+                        onMuscleTap: handle3dTap,
+                      )
+                    : AnatomyViewer3D.ranks(
+                        rankTierMap,
+                        key: const ValueKey('anatomy3d-ranks'),
+                        height: 300,
+                        onMuscleTap: handle3dTap,
+                      ))
+                : BodyMap(
+                    key: ValueKey('body2d-$_recoveryMode'),
+                    height: 280,
+                    ranks: rankTierMap,
+                    colors: _recoveryMode
+                        ? {for (final m in muscleNames.keys) m: recoveryColor(byRecovery[m]?.recovery ?? 100)}
+                        : null,
+                    onMuscleTap: (m) => _recoveryMode
+                        ? showMuscleRecoverySheet(context, m, byRecovery[m])
+                        : showMuscleRankSheet(context, m, byMuscle[m]),
+                  ),
           ),
           const SizedBox(height: 14),
           if (_recoveryMode) ...[
@@ -1713,6 +2000,66 @@ class _BodySectionState extends ConsumerState<_BodySection> {
         ]),
       ),
     ]);
+  }
+}
+
+class _ModeTogglePill extends StatelessWidget {
+  final bool is3d;
+  final BrandTheme brand;
+  final ValueChanged<bool> onChanged;
+
+  const _ModeTogglePill({
+    required this.is3d,
+    required this.brand,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _seg(label: '3D', active: is3d, key: const Key('body_toggle_3d'), onTap: () => onChanged(true)),
+          _seg(label: '2D', active: !is3d, key: const Key('body_toggle_2d'), onTap: () => onChanged(false)),
+        ],
+      ),
+    );
+  }
+
+  Widget _seg({
+    required String label,
+    required bool active,
+    required Key key,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          gradient: active ? brand.brandGradient : null,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            color: active ? brand.onBrandGradient : AppTheme.textSecondary,
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1864,22 +2211,4 @@ class _ChallengeSection extends ConsumerWidget {
       ),
     ]);
   }
-}
-
-class _DashboardSkeleton extends StatelessWidget {
-  const _DashboardSkeleton();
-
-  @override
-  Widget build(BuildContext context) => ListView(
-        padding: const EdgeInsets.all(20),
-        children: const [
-          Skeleton(height: 48, radius: 24),
-          SizedBox(height: 20),
-          Skeleton(height: 210, radius: 28),
-          SizedBox(height: 16),
-          Skeleton(height: 96, radius: 20),
-          SizedBox(height: 16),
-          Skeleton(height: 340, radius: 22),
-        ],
-      );
 }

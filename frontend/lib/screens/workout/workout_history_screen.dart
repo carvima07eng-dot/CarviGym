@@ -2,18 +2,37 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../config/ranks.dart';
 import '../../config/theme.dart';
 import '../../models/workout.dart';
 import '../../models/workout_set.dart';
+import '../../providers/stats_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/workout_repository.dart';
+import '../../widgets/charts/workout_heatmap.dart';
+import '../../widgets/technique_sheet.dart';
 import '../../widgets/ui/ui.dart';
 
-class WorkoutHistoryScreen extends ConsumerWidget {
+class WorkoutHistoryScreen extends ConsumerStatefulWidget {
   const WorkoutHistoryScreen({super.key});
 
-  void _openDetail(BuildContext context, WidgetRef ref, int workoutId, DateTime? date) {
+  @override
+  ConsumerState<WorkoutHistoryScreen> createState() => _WorkoutHistoryScreenState();
+}
+
+class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
+  String? _selectedDateKey;
+  int _heatmapResetNonce = 0;
+
+  void _clearDateFilter() {
+    setState(() {
+      _selectedDateKey = null;
+      _heatmapResetNonce++;
+    });
+  }
+
+  void _openDetail(BuildContext context, int workoutId, DateTime? date) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -22,75 +41,336 @@ class WorkoutHistoryScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _refresh() async {
+    if (_selectedDateKey != null && mounted) {
+      _clearDateFilter();
+    }
+    await Future.wait([
+      ref.read(paginatedWorkoutHistoryProvider.notifier).refresh(),
+      ref.refresh(trainingHeatmapProvider.future).then<void>((_) {}, onError: (_) {}),
+    ]);
+  }
+
+  static DateTime? _parseLocalDateTime(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final dt = DateTime.tryParse(raw.trim());
+    return dt?.toLocal();
+  }
+
+  static bool _matchesDateKey(WorkoutSummary w, String selectedKey) {
+    final finishedLocal = _parseLocalDateTime(w.finishedAt);
+    if (finishedLocal != null && formatHeatmapDateKey(finishedLocal) == selectedKey) {
+      return true;
+    }
+    final startedLocal = _parseLocalDateTime(w.startedAt);
+    return startedLocal != null && formatHeatmapDateKey(startedLocal) == selectedKey;
+  }
+
+  static String _formatFilterDate(String key) {
+    final dt = DateTime.tryParse(key);
+    if (dt == null) return key;
+    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final history = ref.watch(workoutHistoryProvider(0));
+  Widget build(BuildContext context) {
+    final history = ref.watch(paginatedWorkoutHistoryProvider);
+    final heatmap = ref.watch(trainingHeatmapProvider).valueOrNull;
+    final brand = BrandTheme.of(context);
+
+    Widget body;
+    if (history.isLoading && history.items.isEmpty) {
+      body = const ResponsiveContainer(
+        maxWidth: 920,
+        child: ListCardsSkeleton(count: 6, height: 92),
+      );
+    } else if (history.hasError && history.items.isEmpty) {
+      body = ErrorState(
+        apiErrorMessage(history.error!),
+        onRetry: () => ref.read(paginatedWorkoutHistoryProvider.notifier).refresh(),
+      );
+    } else if (history.isEmpty) {
+      body = EmptyState(
+        icon: Icons.history_rounded,
+        title: 'Aún no hay entrenos',
+        message: 'Tu historial aparecerá aquí en cuanto termines el primero.',
+        actionLabel: 'Entrenar ahora',
+        onAction: () => context.go('/workout'),
+      );
+    } else {
+      final filtered = _selectedDateKey == null
+          ? history.items
+          : history.items.where((w) => _matchesDateKey(w, _selectedDateKey!)).toList();
+
+      body = RefreshIndicator(
+        color: brand.primary,
+        backgroundColor: AppTheme.card,
+        onRefresh: _refresh,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+          children: [
+            ResponsiveContainer(
+              maxWidth: 920,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (heatmap != null) ...[
+                    WorkoutHeatmapCard(
+                      key: ValueKey('history-heatmap-$_heatmapResetNonce'),
+                      days: heatmap.toHeatmapDayItems(),
+                      totalWorkouts: heatmap.totalWorkouts,
+                      activeDays: heatmap.activeDays,
+                      longestStreak: heatmap.longestStreakInWindow,
+                      totalVolumeKg: heatmap.totalVolumeKg,
+                      weeks: heatmap.weeks,
+                      endDate: heatmap.parsedEndDate,
+                      onDaySelected: (day) {
+                        final key = day.dateKey;
+                        setState(() {
+                          _selectedDateKey = _selectedDateKey == key ? null : key;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  if (_selectedDateKey != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          InputChip(
+                            key: const Key('history_date_filter_chip'),
+                            avatar: Icon(Icons.filter_alt_rounded, size: 16, color: brand.secondary),
+                            label: Text(
+                              'Fecha: ${_formatFilterDate(_selectedDateKey!)} (${filtered.length})',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                            deleteButtonTooltipMessage: 'Quitar filtro de fecha',
+                            onDeleted: _clearDateFilter,
+                            backgroundColor: brand.primary.withValues(alpha: 0.14),
+                            side: BorderSide(color: brand.primary.withValues(alpha: 0.45)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (filtered.isEmpty && _selectedDateKey != null)
+                    AppCard(
+                      child: Column(
+                        children: [
+                          const Icon(
+                            Icons.event_busy_rounded,
+                            size: 28,
+                            color: AppTheme.textSecondary,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            history.hasMore
+                                ? 'No hay entrenos cargados el ${_formatFilterDate(_selectedDateKey!)}. Pulsa «Cargar más» para buscar en páginas anteriores.'
+                                : 'No hay entrenos cargados el ${_formatFilterDate(_selectedDateKey!)}.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                          ),
+                          const SizedBox(height: 10),
+                          TextButton.icon(
+                            onPressed: _clearDateFilter,
+                            icon: const Icon(Icons.clear_all_rounded, size: 18),
+                            label: const Text('Ver todos los entrenos'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    for (final w in filtered) _buildWorkoutCard(context, w, brand),
+
+                  // Pagination footer
+                  if (history.loadingMore)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          ),
+                          SizedBox(width: 10),
+                          Text(
+                            'Cargando más entrenos…',
+                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (history.hasError && history.items.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Center(
+                        child: TextButton.icon(
+                          onPressed: () =>
+                              ref.read(paginatedWorkoutHistoryProvider.notifier).loadMore(),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Error al cargar · Reintentar'),
+                        ),
+                      ),
+                    )
+                  else if (history.hasMore)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, bottom: 8),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          key: const Key('history_load_more_btn'),
+                          onPressed: () {
+                            AppTheme.tap();
+                            ref.read(paginatedWorkoutHistoryProvider.notifier).loadMore();
+                          },
+                          icon: const Icon(Icons.expand_more_rounded, size: 20),
+                          label: const Text('Cargar más'),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Historial')),
-      body: history.when(
-        loading: () => const SkeletonList(),
-        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(workoutHistoryProvider(0))),
-        data: (workouts) {
-          if (workouts.isEmpty) {
-            return EmptyState(icon: Icons.history_rounded, title: 'Aún no hay entrenos',
-              message: 'Tu historial aparecerá aquí en cuanto termines el primero.',
-              actionLabel: 'Entrenar ahora', onAction: () => context.go('/workout'));
-          }
-          return RefreshIndicator(
-            onRefresh: () => ref.refresh(workoutHistoryProvider(0).future),
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-              itemCount: workouts.length,
-              itemBuilder: (_, i) {
-                final w = workouts[i];
-                final date = w.startedAt != null ? DateTime.tryParse(w.startedAt!) : null;
-                return AppCard(
-                  padding: const EdgeInsets.all(14),
-                  onTap: () => _openDetail(context, ref, w.id, date),
-                  child: Row(children: [
-                    Container(
-                      width: 58, height: 64,
-                      decoration: BoxDecoration(gradient: AppTheme.brandGradient,
-                        borderRadius: BorderRadius.circular(16)),
-                      child: date == null ? const Icon(Icons.fitness_center_rounded)
-                        : Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            Text('${date.day}', style: AppTheme.display(26)),
-                            Text(DateFormat('MMM').format(date).toUpperCase(),
-                              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
-                          ]),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(date == null ? 'Entrenamiento'
-                          : toBeginningOfSentenceCase(DateFormat("EEEE · HH:mm").format(date)),
-                        style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 8),
-                      Wrap(spacing: 12, runSpacing: 4, children: [
-                        _info(Icons.timer_outlined, '${w.durationMinutes ?? 0} min'),
-                        _info(Icons.repeat_rounded, '${w.totalSets} series'),
-                        _info(Icons.fitness_center_rounded, '${w.exerciseCount} ejercicios'),
-                      ]),
-                    ])),
-                    Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                      Text((w.totalVolume / 1000).toStringAsFixed(1), style: AppTheme.display(24)),
-                      Text('TONELADAS', style: AppTheme.label.copyWith(fontSize: 8)),
-                    ]),
-                  ]),
-                );
-              },
+      body: body,
+    );
+  }
+
+  Widget _buildWorkoutCard(BuildContext context, WorkoutSummary w, BrandTheme brand) {
+    final date = _parseLocalDateTime(w.startedAt) ?? _parseLocalDateTime(w.finishedAt);
+    final hasRoutine = w.routineName != null && w.routineName!.trim().isNotEmpty;
+    final dateHeadline = date == null
+        ? 'Entrenamiento'
+        : toBeginningOfSentenceCase(DateFormat('EEEE · HH:mm').format(date));
+
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      onTap: () => _openDetail(context, w.id, date),
+      child: Row(
+        children: [
+          Container(
+            width: 58,
+            height: 64,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            decoration: BoxDecoration(
+              gradient: brand.brandGradient,
+              borderRadius: BorderRadius.circular(16),
             ),
-          );
-        },
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: date == null
+                    ? Icon(Icons.fitness_center_rounded, color: brand.onBrandGradient)
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            '${date.day}',
+                            style: AppTheme.display(26, color: brand.onBrandGradient),
+                          ),
+                          Text(
+                            DateFormat('MMM').format(date).toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: brand.onBrandGradient,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hasRoutine) ...[
+                  Text(
+                    w.routineName!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    dateHeadline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                  ),
+                ] else
+                  Text(
+                    dateHeadline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    _info(Icons.timer_outlined, '${w.durationMinutes ?? 0} min'),
+                    _info(Icons.repeat_rounded, '${w.totalSets} series'),
+                    _info(Icons.fitness_center_rounded, '${w.exerciseCount} ejercicios'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text((w.totalVolume / 1000).toStringAsFixed(1), style: AppTheme.display(24)),
+              Text(
+                'TONELADAS',
+                style: AppTheme.label.copyWith(fontSize: 8.5, color: AppTheme.textSecondary),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
-  Widget _info(IconData icon, String text) => Row(mainAxisSize: MainAxisSize.min, children: [
-    Icon(icon, size: 14, color: AppTheme.textSecondary),
-    const SizedBox(width: 4),
-    Text(text, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-  ]);
+  Widget _info(IconData icon, String text) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: AppTheme.textSecondary),
+          const SizedBox(width: 4),
+          Text(text, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+        ],
+      );
+}
+
+class _GroupedExerciseSets {
+  final int exerciseId;
+  final String exerciseName;
+  final String muscleGroup;
+  final List<WorkoutSet> sets;
+
+  _GroupedExerciseSets({
+    required this.exerciseId,
+    required this.exerciseName,
+    required this.muscleGroup,
+    required this.sets,
+  });
 }
 
 class _WorkoutDetailSheet extends ConsumerStatefulWidget {
@@ -112,82 +392,271 @@ class _WorkoutDetailSheetState extends ConsumerState<_WorkoutDetailSheet> {
   }
 
   void _retry() => setState(() {
-    _future = ref.read(workoutRepositoryProvider).getWorkout(widget.workoutId);
-  });
+        _future = ref.read(workoutRepositoryProvider).getWorkout(widget.workoutId);
+      });
+
+  static String _fmtWeight(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final title = widget.date == null
         ? 'Entrenamiento'
         : toBeginningOfSentenceCase(DateFormat('EEEE d MMM · HH:mm').format(widget.date!));
+
     return SafeArea(
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.82),
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.84),
         child: FutureBuilder<Workout>(
           future: _future,
           builder: (context, snap) {
             if (snap.connectionState == ConnectionState.waiting) {
-              return const Padding(
-                padding: EdgeInsets.all(36),
-                child: Center(child: CircularProgressIndicator()),
-              );
+              return const _WorkoutDetailSkeleton();
             }
             if (snap.hasError || !snap.hasData) {
               return Padding(
                 padding: const EdgeInsets.all(16),
-                child: ErrorState(apiErrorMessage(snap.error ?? 'Error al cargar'), onRetry: _retry),
+                child: ErrorState(
+                  apiErrorMessage(snap.error ?? 'Error al cargar'),
+                  onRetry: _retry,
+                ),
               );
             }
             final w = snap.data!;
-            final grouped = <String, List<WorkoutSet>>{};
+            final groupsByKey = <String, _GroupedExerciseSets>{};
             for (final s in w.sets) {
-              grouped.putIfAbsent(s.exerciseName, () => []).add(s);
+              final k = '${s.exerciseId}:${s.exerciseName}';
+              groupsByKey
+                  .putIfAbsent(
+                    k,
+                    () => _GroupedExerciseSets(
+                      exerciseId: s.exerciseId,
+                      exerciseName: s.exerciseName,
+                      muscleGroup: s.muscleGroup,
+                      sets: <WorkoutSet>[],
+                    ),
+                  )
+                  .sets
+                  .add(s);
             }
+            final groups = groupsByKey.values.toList();
+            final hasRoutine = w.routineName != null && w.routineName!.trim().isNotEmpty;
+
             return ListView(
               shrinkWrap: true,
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
               children: [
+                if (hasRoutine) ...[
+                  Text(
+                    w.routineName!.trim(),
+                    style: AppTheme.label.copyWith(color: brand.secondary, fontSize: 11),
+                  ),
+                  const SizedBox(height: 2),
+                ],
                 Text(title, style: AppTheme.display(28)),
                 const SizedBox(height: 8),
-                Wrap(spacing: 12, runSpacing: 6, children: [
-                  _pill(Icons.timer_outlined, '${w.durationMinutes ?? 0} min'),
-                  _pill(Icons.repeat_rounded, '${w.sets.length} series'),
-                  _pill(Icons.stacked_bar_chart_rounded, '${w.totalVolume.toStringAsFixed(0)} kg'),
-                ]),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 6,
+                  children: [
+                    _pill(Icons.timer_outlined, '${w.durationMinutes ?? 0} min', brand.secondary),
+                    _pill(Icons.repeat_rounded, '${w.sets.length} series', brand.secondary),
+                    _pill(
+                      Icons.stacked_bar_chart_rounded,
+                      '${w.totalVolume.toStringAsFixed(0)} kg',
+                      brand.secondary,
+                    ),
+                  ],
+                ),
                 if (w.notes != null && w.notes!.trim().isNotEmpty) ...[
                   const SizedBox(height: 12),
                   AppCard(
                     padding: const EdgeInsets.all(12),
-                    child: Text(w.notes!.trim(), style: const TextStyle(color: AppTheme.textSecondary)),
+                    child: Text(
+                      w.notes!.trim(),
+                      style: const TextStyle(color: AppTheme.textSecondary),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 14),
-                if (grouped.isEmpty)
-                  const Text('Sin series registradas.', style: TextStyle(color: AppTheme.textSecondary))
+                if (groups.isEmpty)
+                  const Text(
+                    'Sin series registradas.',
+                    style: TextStyle(color: AppTheme.textSecondary),
+                  )
                 else
-                  for (final entry in grouped.entries)
+                  for (final group in groups)
                     AppCard(
                       padding: const EdgeInsets.all(14),
                       margin: const EdgeInsets.only(bottom: 10),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(entry.key, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                        const SizedBox(height: 8),
-                        for (final (idx, s) in entry.value.indexed)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: Row(children: [
-                              SizedBox(
-                                width: 26,
-                                child: Text('${idx + 1}.',
-                                  style: const TextStyle(color: AppTheme.textMuted, fontWeight: FontWeight.w700)),
+                      onTap: () => showTechniqueSheet(
+                        context,
+                        exerciseId: group.exerciseId,
+                        name: group.exerciseName,
+                        muscleGroup: group.muscleGroup,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      group.exerciseName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    if (group.muscleGroup.isNotEmpty)
+                                      Text(
+                                        muscleName(group.muscleGroup),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: AppTheme.textSecondary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
-                              Expanded(child: Text('${s.weight} kg × ${s.reps}')),
-                              if (s.estimated1RM != null)
-                                Text('1RM ${s.estimated1RM!.toStringAsFixed(1)} kg',
-                                  style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12)),
-                            ]),
+                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 17,
+                                color: brand.secondary,
+                              ),
+                            ],
                           ),
-                      ]),
+                          const SizedBox(height: 8),
+                          for (final (idx, s) in group.sets.indexed)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(minWidth: 26),
+                                        child: Text(
+                                          '${idx + 1}.',
+                                          style: const TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: Text(
+                                          '${_fmtWeight(s.weight)} kg × ${s.reps}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      if (s.estimated1RM != null)
+                                        Text(
+                                          '1RM ${s.estimated1RM!.toStringAsFixed(1)} kg',
+                                          style: const TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontSize: 12,
+                                            fontFeatures: [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  if (s.rpe != null || s.verified || s.formScore != null) ...[
+                                    const SizedBox(height: 4),
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 26),
+                                      child: Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        children: [
+                                          if (s.verified || s.formScore != null)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: (s.verified
+                                                        ? AppTheme.success
+                                                        : AppTheme.accent)
+                                                    .withValues(alpha: 0.16),
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(
+                                                  color: (s.verified
+                                                          ? AppTheme.success
+                                                          : AppTheme.accent)
+                                                      .withValues(alpha: 0.55),
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (s.verified) ...[
+                                                    const Icon(
+                                                      Icons.verified_rounded,
+                                                      size: 11,
+                                                      color: AppTheme.success,
+                                                    ),
+                                                    const SizedBox(width: 3),
+                                                  ],
+                                                  Text(
+                                                    s.verified
+                                                        ? (s.formScore != null
+                                                            ? 'Verificada ${s.formScore}%'
+                                                            : 'VERIF.')
+                                                        : 'Técnica ${s.formScore}%',
+                                                    style: TextStyle(
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.w800,
+                                                      color: s.verified
+                                                          ? AppTheme.success
+                                                          : AppTheme.accent,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          if (s.rpe != null)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: AppTheme.cardHigh,
+                                                borderRadius: BorderRadius.circular(7),
+                                                border: Border.all(color: AppTheme.border),
+                                              ),
+                                              child: Text(
+                                                'RPE ${s.rpe}',
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppTheme.textSecondary,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
               ],
             );
@@ -197,16 +666,70 @@ class _WorkoutDetailSheetState extends ConsumerState<_WorkoutDetailSheet> {
     );
   }
 
-  Widget _pill(IconData icon, String text) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
-      color: AppTheme.cardHigh,
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, size: 14, color: AppTheme.accent),
-      const SizedBox(width: 5),
-      Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-    ]),
-  );
+  Widget _pill(IconData icon, String text, Color accent) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppTheme.cardHigh,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: accent),
+            const SizedBox(width: 5),
+            Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+}
+
+class _WorkoutDetailSkeleton extends StatelessWidget {
+  const _WorkoutDetailSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      key: const Key('workout_detail_shimmer'),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ShimmerBox(width: 190, height: 24, radius: 8),
+          const SizedBox(height: 12),
+          const Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              ShimmerBox(width: 78, height: 28, radius: 12),
+              ShimmerBox(width: 82, height: 28, radius: 12),
+              ShimmerBox(width: 90, height: 28, radius: 12),
+            ],
+          ),
+          const SizedBox(height: 18),
+          for (var i = 0; i < 2; i++) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.card.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+              ),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ShimmerBox(width: 150, height: 16, radius: 7),
+                  SizedBox(height: 12),
+                  ShimmerBox(height: 14, radius: 6),
+                  SizedBox(height: 8),
+                  ShimmerBox(width: 210, height: 14, radius: 6),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

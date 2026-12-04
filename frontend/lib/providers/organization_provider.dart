@@ -114,3 +114,12 @@ final orgQuotesProvider =
   if (uid == null) return const [];
   return ref.read(organizationRepositoryProvider).getQuotes(orgId);
 });
+
+typedef ClassRosterKey = (int orgId, int classId);
+
+final classRosterProvider =
+    FutureProvider.autoDispose.family<ClassRoster, ClassRosterKey>((ref, key) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return Completer<ClassRoster>().future;
+  return ref.read(organizationRepositoryProvider).getClassRoster(key.$1, key.$2);
+});

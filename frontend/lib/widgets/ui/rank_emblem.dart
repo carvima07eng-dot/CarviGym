@@ -12,10 +12,22 @@ class RankEmblem extends StatelessWidget {
 
   const RankEmblem(this.rankCode, {super.key, this.size = 48, this.glow = true, this.locked = false});
 
+  /// WCAG AA compliant foreground color for tier emblems based on the metallic gradient stops.
+  static Color foregroundFor(TierStyle style) => pickOnGradient(style.colors);
+
   @override
   Widget build(BuildContext context) {
     final info = RankInfo.of(rankCode);
     final style = info.style;
+    final foreground = foregroundFor(style);
+    final isDarkFg = foreground == AppTheme.background;
+    final numeralShadow = Shadow(
+      color: isDarkFg
+          ? Colors.white.withValues(alpha: 0.28)
+          : Colors.black.withValues(alpha: 0.45),
+      offset: Offset(0, isDarkFg ? 0.6 : 1.0),
+      blurRadius: isDarkFg ? 1.0 : 2.5,
+    );
     return SizedBox(
       width: size, height: size,
       child: DecoratedBox(
@@ -26,14 +38,25 @@ class RankEmblem extends StatelessWidget {
             : null,
         ),
         child: CustomPaint(
-          painter: _HexPainter(locked ? const [AppTheme.cardHigh, AppTheme.surface] : style.colors),
+          painter: _HexPainter(
+            locked ? const [AppTheme.cardHigh, AppTheme.surface] : style.colors,
+            glossy: !locked,
+          ),
           child: Center(child: locked
-            ? Icon(Icons.lock, size: size * 0.36, color: AppTheme.textMuted)
+            ? Icon(Icons.lock, size: size * 0.36, color: AppTheme.textSecondary)
             : info.division == 0
-              ? Icon(info.tier == RankTier.elite ? Icons.auto_awesome : Icons.diamond,
-                  size: size * 0.42, color: Colors.white)
-              : Text(info.numeral, style: AppTheme.display(size * 0.36,
-                  color: Colors.white.withValues(alpha: 0.95)))),
+              ? Icon(
+                  info.tier == RankTier.elite ? Icons.auto_awesome : Icons.diamond,
+                  size: size * 0.42,
+                  color: foreground,
+                  shadows: [numeralShadow],
+                )
+              : Text(
+                  info.numeral,
+                  style: AppTheme.display(size * 0.36, color: foreground).copyWith(
+                    shadows: [numeralShadow],
+                  ),
+                )),
         ),
       ),
     );
@@ -42,7 +65,8 @@ class RankEmblem extends StatelessWidget {
 
 class _HexPainter extends CustomPainter {
   final List<Color> colors;
-  _HexPainter(this.colors);
+  final bool glossy;
+  _HexPainter(this.colors, {this.glossy = true});
 
   Path _hex(Rect r) {
     final c = r.center;
@@ -68,16 +92,18 @@ class _HexPainter extends CustomPainter {
           colors: [colors.last.withValues(alpha: 0.95), colors.first.withValues(alpha: 0.75)],
           begin: Alignment.topLeft, end: Alignment.bottomRight)
           .createShader(inner));
-    // Top-left shine
-    canvas.drawPath(_hex(inner), Paint()
-      ..shader = LinearGradient(
-          colors: [Colors.white.withValues(alpha: 0.35), Colors.transparent],
-          begin: Alignment.topLeft, end: Alignment.center)
-          .createShader(inner));
+    // Top-left shine on unlocked metallic tiers
+    if (glossy) {
+      canvas.drawPath(_hex(inner), Paint()
+        ..shader = LinearGradient(
+            colors: [Colors.white.withValues(alpha: 0.35), Colors.transparent],
+            begin: Alignment.topLeft, end: Alignment.center)
+            .createShader(inner));
+    }
   }
 
   @override
-  bool shouldRepaint(_HexPainter old) => old.colors != colors;
+  bool shouldRepaint(_HexPainter old) => old.colors != colors || old.glossy != glossy;
 }
 
 /// Horizontal bar showing progress from the current rank to the next one.

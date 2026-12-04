@@ -50,3 +50,24 @@ final personalRecordsProvider = FutureProvider<List<PersonalRecord>>((ref) async
   if (uid == null) return const [];
   return ref.read(statsRepositoryProvider).getPersonalRecords();
 });
+
+final trainingHeatmapProvider =
+    FutureProvider.autoDispose<TrainingHeatmap>((ref) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return const TrainingHeatmap();
+  return ref.read(statsRepositoryProvider).getTrainingHeatmap(weeks: 16);
+});
+
+final trainingHeatmapForWeeksProvider =
+    FutureProvider.autoDispose.family<TrainingHeatmap, int>((ref, weeks) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return TrainingHeatmap(weeks: weeks);
+  return ref.read(statsRepositoryProvider).getTrainingHeatmap(weeks: weeks);
+});
+
+final strengthStandardsProvider =
+    FutureProvider.autoDispose<StrengthStandards>((ref) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return const StrengthStandards();
+  return ref.read(statsRepositoryProvider).getStrengthStandards();
+});

@@ -15,11 +15,13 @@ import '../../providers/exercise_provider.dart';
 import '../../providers/routine_provider.dart';
 import '../../providers/workout_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../services/workout_sound_service.dart';
 import '../../widgets/exercise_photo.dart';
 import '../../widgets/exercise_picker.dart';
 import '../../widgets/technique_sheet.dart';
 import '../../widgets/ui/ui.dart';
 import '../../widgets/workout/plate_calculator_sheet.dart';
+import '../../widgets/workout/warmup_calculator_sheet.dart';
 import '../form_coach/form_scanner_screen.dart';
 
 typedef FormScanLauncher = Future<FormScanResult?> Function(
@@ -284,6 +286,7 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
   String? _prBanner;
   Timer? _bannerTimer;
   bool _finishing = false;
+  bool _manualRestStop = false;
 
   @override
   void dispose() {
@@ -293,13 +296,20 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
   }
 
   void _celebratePR(WorkoutSet set) {
-    AppTheme.celebrate();
+    unawaited(ref.read(workoutSoundServiceProvider).playPrCelebration());
     _confetti.play();
     setState(() => _prBanner = '${set.exerciseName} · ${set.estimated1RM!.toStringAsFixed(1)} kg');
     _bannerTimer?.cancel();
     _bannerTimer = Timer(const Duration(milliseconds: 2600), () {
       if (mounted) setState(() => _prBanner = null);
     });
+  }
+
+  void _stopRestSilently() {
+    if (ref.read(restTimerProvider).active) {
+      _manualRestStop = true;
+      ref.read(restTimerProvider.notifier).stop();
+    }
   }
 
   Future<void> _addExercise() async {
@@ -328,7 +338,7 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
       if (discard == true && mounted) {
         setState(() => _finishing = true);
         try {
-          ref.read(restTimerProvider.notifier).stop();
+          _stopRestSilently();
           await ref.read(activeWorkoutProvider.notifier).discard();
         } catch (e) {
           if (mounted) {
@@ -358,7 +368,7 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
     setState(() => _finishing = true);
     final router = GoRouter.of(context);
     try {
-      ref.read(restTimerProvider.notifier).stop();
+      _stopRestSilently();
       final result = await ref.read(activeWorkoutProvider.notifier).finish();
       router.go('/workout/summary', extra: result);
     } catch (e) {
@@ -371,30 +381,66 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<RestTimerState>(restTimerProvider, (prev, next) {
+      if (next.active) {
+        _manualRestStop = false;
+      } else if (prev != null && prev.active) {
+        if (_manualRestStop) {
+          _manualRestStop = false;
+        } else {
+          unawaited(ref.read(workoutSoundServiceProvider).playRestFinished());
+        }
+      }
+    });
+
     final s = widget.session;
     final exercises = s.orderedExercises;
     final rest = ref.watch(restTimerProvider);
+    final soundsEnabled = ref.watch(workoutSoundsEnabledProvider);
     final isAutoRegulated =
         s.deloadShieldActive || (s.readinessScore != null && s.readinessScore! < 55);
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 4,
         leading: IconButton(
           icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
           tooltip: 'Minimizar',
           onPressed: () => context.go('/'),
         ),
-        title: _ElapsedTimer(startedAt: s.workout.startedAt),
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: _ElapsedTimer(startedAt: s.workout.startedAt),
+        ),
         actions: [
+          IconButton(
+            key: const Key('workout_sound_toggle_btn'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            tooltip: soundsEnabled
+                ? 'Silenciar sonidos de entreno'
+                : 'Activar sonidos de entreno',
+            icon: Icon(
+              soundsEnabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              color: soundsEnabled ? AppTheme.accent : AppTheme.textSecondary,
+              size: 21,
+            ),
+            onPressed: () {
+              AppTheme.tap();
+              unawaited(ref.read(workoutSoundsEnabledProvider.notifier).toggle());
+            },
+          ),
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: const EdgeInsets.only(right: 10),
             child: SizedBox(
               height: 38,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.success,
                   foregroundColor: AppTheme.background,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                 ),
                 onPressed: _finishing ? null : _finish,
                 child: _finishing
@@ -471,7 +517,11 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
               child: c,
             ),
             child: rest.active
-                ? _RestTimerBar(key: const ValueKey('rest'), state: rest)
+                ? _RestTimerBar(
+                    key: const ValueKey('rest'),
+                    state: rest,
+                    onSkip: _stopRestSilently,
+                  )
                 : const SizedBox.shrink(key: ValueKey('none')),
           ),
         ),
@@ -708,6 +758,71 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
     }
   }
 
+  Future<void> _openWarmupCalculator() async {
+    if (_saving) return;
+    AppTheme.tap();
+    final currentWeight = double.tryParse(_weight.text.replaceAll(',', '.')) ??
+        widget.exercise.targetWeight ??
+        60.0;
+    final currentReps = int.tryParse(_reps.text) ??
+        int.tryParse(widget.exercise.targetReps?.split('-').first ?? '') ??
+        5;
+    final inferredEquipment = ExerciseSwapService.inferEquipment(widget.exercise.name);
+    final initialBarKg = inferredEquipment == EquipmentType.barbell ? 20.0 : 0.0;
+    await showWarmupCalculatorSheet(
+      context,
+      initialWeightKg: currentWeight,
+      workingReps: currentReps.clamp(1, 30),
+      initialBarWeightKg: initialBarKg,
+      exerciseName: widget.exercise.name,
+      onAddWarmupSets: (sets) => unawaited(_logWarmupSets(sets)),
+    );
+  }
+
+  Future<void> _logWarmupSets(List<WarmupSet> warmupSets) async {
+    if (_saving || warmupSets.isEmpty || !mounted) return;
+    setState(() => _saving = true);
+    var added = 0;
+    try {
+      final notifier = ref.read(activeWorkoutProvider.notifier);
+      for (final ws in warmupSets) {
+        await notifier.addSet(
+          WorkoutSetRequest(
+            exerciseId: widget.exercise.exerciseId,
+            weight: ws.weightKg,
+            reps: ws.reps,
+          ),
+        );
+        added++;
+      }
+      if (!mounted) return;
+      unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              added == 1
+                  ? '1 serie de calentamiento añadida'
+                  : '$added series de calentamiento añadidas',
+            ),
+          ),
+        );
+    } catch (e) {
+      if (mounted) {
+        final errMsg = apiErrorMessage(e);
+        final message = added > 0
+            ? 'Se añadieron $added/${warmupSets.length} series antes del error: $errMsg'
+            : errMsg;
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   Future<void> _openSwapSheet() async {
     AppTheme.tap();
     List<SwapCandidate> candidates;
@@ -861,8 +976,9 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
       if (session != null && session.isPR(set)) {
         widget.onPR(set);
       } else {
-        AppTheme.impact();
+        unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
       }
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ref.read(restTimerProvider.notifier).start(widget.exercise.restSeconds);
       setState(() {
         _lastBurstXp = set.verified ? 20 : 5;
@@ -935,7 +1051,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
         ]),
         const SizedBox(height: 10),
 
-        // Quick smart tools bar: AI Form Scanner, "Máquina Ocupada" Swap, Plate Calculator
+        // Quick smart tools bar: AI Form Scanner, "Máquina Ocupada" Swap, Plate Calculator, Warm-Up Generator
         Wrap(spacing: 8, runSpacing: 8, children: [
           _ActionChip(
             icon: Icons.videocam_rounded,
@@ -954,6 +1070,13 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
             label: 'Discos',
             color: AppTheme.primary,
             onTap: _openPlateCalculator,
+          ),
+          _ActionChip(
+            key: Key('warmup_chip_${ex.exerciseId}'),
+            icon: Icons.local_fire_department_rounded,
+            label: 'Calentamiento',
+            color: AppTheme.fire,
+            onTap: _openWarmupCalculator,
           ),
         ]),
         const SizedBox(height: 10),
@@ -1186,7 +1309,13 @@ class _ActionChip extends StatelessWidget {
   final Color color;
   final VoidCallback onTap;
 
-  const _ActionChip({required this.icon, required this.label, required this.color, required this.onTap});
+  const _ActionChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1589,7 +1718,8 @@ class _PRBanner extends StatelessWidget {
 
 class _RestTimerBar extends ConsumerWidget {
   final RestTimerState state;
-  const _RestTimerBar({super.key, required this.state});
+  final VoidCallback onSkip;
+  const _RestTimerBar({super.key, required this.state, required this.onSkip});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1631,7 +1761,7 @@ class _RestTimerBar extends ConsumerWidget {
         const SizedBox(width: 6),
         _chip('+15', () => timer.add(15)),
         const SizedBox(width: 6),
-        IconButton(onPressed: timer.stop, icon: const Icon(Icons.skip_next_rounded), tooltip: 'Saltar'),
+        IconButton(onPressed: onSkip, icon: const Icon(Icons.skip_next_rounded), tooltip: 'Saltar'),
       ]),
     );
   }

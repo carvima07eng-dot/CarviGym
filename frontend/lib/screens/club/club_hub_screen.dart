@@ -14,6 +14,7 @@ import '../../providers/organization_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/gamification_repository.dart';
 import '../../repositories/organization_repository.dart';
+import '../../services/report_exporter.dart';
 import '../../widgets/club/member_pass_sheet.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/ui/ui.dart';
@@ -69,8 +70,17 @@ const _kDefaultPlans = <SubscriptionPlan>[
   ),
 ];
 
+typedef ClubExportRunner = Future<ExportSaveResult> Function({
+  required String filename,
+  required String content,
+  required bool openInBrowser,
+});
+
 class ClubHubScreen extends ConsumerStatefulWidget {
-  const ClubHubScreen({super.key});
+  @visibleForTesting
+  final ClubExportRunner? exportRunner;
+
+  const ClubHubScreen({super.key, this.exportRunner});
 
   @override
   ConsumerState<ClubHubScreen> createState() => _ClubHubScreenState();
@@ -79,6 +89,7 @@ class ClubHubScreen extends ConsumerStatefulWidget {
 class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   bool _showShowcase = false;
   bool _busy = false;
+  bool _exportingPoster = false;
   bool _annualPricing = true;
 
   // Dual-mode ROI simulator: false = Gym Retention, true = Corporate HR Wellbeing
@@ -383,6 +394,82 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     );
   }
 
+  Future<void> _exportQrPoster(OrganizationSummary org, BrandTheme clubBrand) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _exportingPoster = true;
+    });
+    try {
+      final html = await ref.read(organizationRepositoryProvider).exportQrPosterHtml(org.id);
+      final slug = org.slug.isNotEmpty ? org.slug : 'club-${org.id}';
+      final runner = widget.exportRunner ?? ReportExporter.saveAndOpenReport;
+      final res = await runner(
+        filename: 'poster-qr-$slug.html',
+        content: html,
+        openInBrowser: true,
+      );
+      if (!mounted) return;
+      setState(() => _exportingPoster = false);
+      if (res.savedPath != null) {
+        AppTheme.celebrate();
+        showBrandedSnackBar(
+          context,
+          'Póster QR A4 guardado en ${res.savedPath}',
+          backgroundColor: AppTheme.success,
+          duration: const Duration(seconds: 4),
+        );
+      } else {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => Theme(
+            data: AppTheme.buildDarkTheme(brand: clubBrand),
+            child: AlertDialog(
+              title: Text('Póster QR A4 · ${org.name}'),
+              content: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    html.length > 2600 ? '${html.substring(0, 2600)}\n...' : html,
+                    style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: html));
+                    Navigator.pop(ctx);
+                    if (mounted) {
+                      showBrandedSnackBar(
+                        context,
+                        'Póster QR copiado al portapapeles',
+                        backgroundColor: AppTheme.success,
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy_rounded, size: 16),
+                  label: const Text('Copiar todo'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _exportingPoster = false;
+        });
+      }
+    }
+  }
+
   Future<void> _leaveOrganization(OrganizationSummary org) async {
     final isSoloOwner = org.myRole == 'OWNER' && org.memberCount <= 1;
     final confirmed = await showDialog<bool>(
@@ -508,7 +595,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       body: RefreshIndicator(
         onRefresh: _refresh,
         child: myOrgsAsync.when(
-          loading: () => const SkeletonList(),
+          loading: () => const ClubSkeleton(),
           error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: _refresh),
           data: (orgs) {
             if (orgs.isEmpty || _showShowcase) {
@@ -590,7 +677,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               const SizedBox(height: 14),
 
               detailAsync.when(
-                loading: () => const Skeleton(height: 220, radius: 24),
+                loading: () => const ClubSkeleton(padding: EdgeInsets.zero),
                 error: (e, _) => ErrorState(
                   apiErrorMessage(e),
                   onRetry: () => ref.invalidate(organizationDetailProvider(activeId)),
@@ -884,34 +971,30 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               onPressed: () => context.push('/club/${org.id}/b2b'),
             ),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => context.push('/club/${org.id}/kiosk'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    ),
-                    icon: Icon(Icons.qr_code_scanner_rounded, size: 16, color: clubBrand.secondary),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('Quiosco Recepción'),
-                    ),
-                  ),
+                ActionChip(
+                  avatar: Icon(Icons.qr_code_scanner_rounded, size: 16, color: clubBrand.secondary),
+                  label: const Text('Quiosco Recepción'),
+                  onPressed: () => context.push('/club/${org.id}/kiosk'),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => context.push('/club/${org.id}/wallboard'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    ),
-                    icon: Icon(Icons.tv_rounded, size: 16, color: clubBrand.primary),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('TV Wallboard'),
-                    ),
-                  ),
+                ActionChip(
+                  avatar: Icon(Icons.tv_rounded, size: 16, color: clubBrand.primary),
+                  label: const Text('TV Wallboard'),
+                  onPressed: () => context.push('/club/${org.id}/wallboard'),
+                ),
+                ActionChip(
+                  avatar: _exportingPoster
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.qr_code_2_rounded, size: 16, color: AppTheme.accent),
+                  label: const Text('Póster QR'),
+                  onPressed: _busy ? null : () => _exportQrPoster(org, clubBrand),
                 ),
               ],
             ),
@@ -1970,20 +2053,24 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
-                        child: _clubStat(
-                          'INGRESOS PROTEGIDOS',
-                          '+${annualRevenueSaved.toStringAsFixed(0)} €/año',
-                          '~${membersSavedPerMonth.toStringAsFixed(1)} bajas evitadas/mes',
-                          AppTheme.success,
+                        child: _clubStatAnimated(
+                          label: 'INGRESOS PROTEGIDOS',
+                          value: annualRevenueSaved,
+                          prefix: '+',
+                          suffix: ' €/año',
+                          sub: '~${membersSavedPerMonth.toStringAsFixed(1)} bajas evitadas/mes',
+                          color: AppTheme.success,
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: _clubStat(
-                          'RETORNO ESTIMADO',
-                          '${gymRoiMultiple.toStringAsFixed(1)}x ROI',
-                          'Plan sugerido: $gymTierPrice €/mes',
-                          AppTheme.accent,
+                        child: _clubStatAnimated(
+                          label: 'RETORNO ESTIMADO',
+                          value: gymRoiMultiple,
+                          decimals: 1,
+                          suffix: 'x ROI',
+                          sub: 'Plan sugerido: $gymTierPrice €/mes',
+                          color: AppTheme.accent,
                         ),
                       ),
                     ],
@@ -2028,20 +2115,24 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
-                        child: _clubStat(
-                          'AHORRO ANUAL RRHH',
-                          '+${hrAnnualSavings.toStringAsFixed(0)} €/año',
-                          '~${annualDaysSaved.toStringAsFixed(0)} días recuperados/año',
-                          AppTheme.success,
+                        child: _clubStatAnimated(
+                          label: 'AHORRO ANUAL RRHH',
+                          value: hrAnnualSavings,
+                          prefix: '+',
+                          suffix: ' €/año',
+                          sub: '~${annualDaysSaved.toStringAsFixed(0)} días recuperados/año',
+                          color: AppTheme.success,
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: _clubStat(
-                          'RETORNO BIENESTAR',
-                          '${hrRoiMultiple.toStringAsFixed(1)}x ROI',
-                          'Licencia est.: $hrTierPrice €/mes',
-                          AppTheme.accent,
+                        child: _clubStatAnimated(
+                          label: 'RETORNO BIENESTAR',
+                          value: hrRoiMultiple,
+                          decimals: 1,
+                          suffix: 'x ROI',
+                          sub: 'Licencia est.: $hrTierPrice €/mes',
+                          color: AppTheme.accent,
                         ),
                       ),
                     ],
@@ -2224,6 +2315,56 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       ),
     );
   }
+
+  Widget _clubStatAnimated({
+    required String label,
+    required double value,
+    required String sub,
+    required Color color,
+    String prefix = '',
+    String suffix = '',
+    int decimals = 0,
+  }) =>
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppTheme.surface.withValues(alpha: 0.8),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTheme.label.copyWith(fontSize: 9.5),
+            ),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: AnimatedCounter(
+                value: value,
+                prefix: prefix,
+                suffix: suffix,
+                decimals: decimals,
+                duration: const Duration(milliseconds: 320),
+                style: AppTheme.display(24, color: color),
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              sub,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+            ),
+          ],
+        ),
+      );
 
   Widget _clubStat(String label, String value, String sub, Color color) => Container(
         padding: const EdgeInsets.all(12),
@@ -3001,9 +3142,10 @@ class _DepartmentChallengeStandingsSheetState
               future: _future,
               builder: (context, snap) {
                 if (snap.connectionState == ConnectionState.waiting) {
-                  return const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
-                    child: Center(child: CircularProgressIndicator()),
+                  return const ListCardsSkeleton(
+                    count: 3,
+                    height: 60,
+                    padding: EdgeInsets.symmetric(vertical: 8),
                   );
                 }
                 if (snap.hasError) {

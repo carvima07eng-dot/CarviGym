@@ -7,9 +7,11 @@ import '../../config/theme.dart';
 import '../../providers/social_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
+import '../../widgets/ui/ui.dart';
 
 class CreatePostScreen extends ConsumerStatefulWidget {
-  const CreatePostScreen({super.key});
+  final ImagePicker? imagePicker;
+  const CreatePostScreen({super.key, this.imagePicker});
   @override
   ConsumerState<CreatePostScreen> createState() => _CreatePostScreenState();
 }
@@ -21,11 +23,16 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   bool _loading = false;
 
   @override
-  void dispose() { _contentCtrl.dispose(); super.dispose(); }
+  void dispose() {
+    _contentCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _pickImage() async {
+    if (_loading) return;
     try {
-      final picked = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1200);
+      final picker = widget.imagePicker ?? ImagePicker();
+      final picked = await picker.pickImage(source: ImageSource.gallery, maxWidth: 1200);
       if (picked == null || !mounted) return;
       final bytes = await picked.readAsBytes();
       if (!mounted) return;
@@ -36,82 +43,159 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo cargar la imagen: ${apiErrorMessage(e)}'),
-            backgroundColor: AppTheme.error));
+          errorSnackBar('No se pudo cargar la imagen: ${apiErrorMessage(e)}'),
+        );
       }
     }
   }
 
   Future<void> _post() async {
+    if (_loading) return;
     if (_contentCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Escribe algo para publicar')));
+        errorSnackBar('Escribe algo para publicar'),
+      );
       return;
     }
     setState(() => _loading = true);
     try {
       await ref.read(socialRepositoryProvider).createPost(
-        content: _contentCtrl.text.trim(), image: _image,
-      );
+            content: _contentCtrl.text.trim(),
+            image: _image,
+          );
       if (!mounted) return;
       ref.invalidate(feedProvider(0));
-      if (context.canPop()) {
-        context.pop();
+      ref.invalidate(paginatedFeedProvider('friends'));
+      final router = GoRouter.maybeOf(context);
+      if (router != null) {
+        if (router.canPop()) {
+          router.pop();
+        } else {
+          router.go('/feed');
+        }
       } else {
-        context.go('/feed');
+        Navigator.of(context).maybePop();
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error));
+        ScaffoldMessenger.of(context).showSnackBar(errorSnackBar(apiErrorMessage(e)));
       }
     }
     if (mounted) setState(() => _loading = false);
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Nueva Publicación'),
-      actions: [
-        TextButton(onPressed: _loading ? null : _post,
-          child: _loading ? const SizedBox(height: 20, width: 20,
-            child: CircularProgressIndicator(strokeWidth: 2))
-            : const Text('Publicar', style: TextStyle(fontWeight: FontWeight.bold))),
-      ],
-    ),
-    body: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
-      child: Column(children: [
-        TextField(
-          controller: _contentCtrl, maxLines: 5, maxLength: 1000,
-          decoration: const InputDecoration(hintText: '¿Qué quieres compartir?', border: InputBorder.none),
-        ),
-        if (_imageBytes != null) ...[
-          const SizedBox(height: 12),
-          Stack(children: [
-            ClipRRect(borderRadius: BorderRadius.circular(12),
-              child: Image.memory(_imageBytes!, height: 200, width: double.infinity, fit: BoxFit.cover)),
-            Positioned(top: 8, right: 8,
-              child: IconButton(
-                tooltip: 'Quitar imagen',
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => setState(() {
-                  _image = null;
-                  _imageBytes = null;
-                }),
-                style: IconButton.styleFrom(backgroundColor: Colors.black54))),
-          ]),
-        ],
-        const SizedBox(height: 16),
-        Row(children: [
-          IconButton(
-            tooltip: 'Añadir imagen',
-            icon: const Icon(Icons.image_rounded, color: AppTheme.primary),
-            onPressed: _loading ? null : _pickImage,
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Nueva Publicación', maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      body: ResponsiveContainer.narrow(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppCard(
+                variant: AppCardVariant.glass,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _contentCtrl,
+                      maxLines: 6,
+                      minLines: 4,
+                      maxLength: 1000,
+                      decoration: const InputDecoration(
+                        hintText: '¿Qué quieres compartir?',
+                        hintStyle: TextStyle(color: AppTheme.textSecondary),
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        errorBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    if (_imageBytes != null) ...[
+                      const SizedBox(height: 12),
+                      Stack(
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 72, maxHeight: 340),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: Image.memory(
+                                _imageBytes!,
+                                width: double.infinity,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Container(
+                                  height: 120,
+                                  color: AppTheme.surface,
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    Icons.broken_image_outlined,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: IconButton(
+                              tooltip: 'Quitar imagen',
+                              icon: const Icon(Icons.close_rounded, color: Colors.white),
+                              onPressed: _loading
+                                  ? null
+                                  : () => setState(() {
+                                        _image = null;
+                                        _imageBytes = null;
+                                      }),
+                              style: IconButton.styleFrom(
+                                backgroundColor: Colors.black.withValues(alpha: 0.72),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    const Divider(height: 1),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: TextButton.icon(
+                            onPressed: _loading ? null : _pickImage,
+                            icon: Icon(Icons.image_rounded, color: brand.primary),
+                            label: Text(
+                              _imageBytes == null ? 'Añadir foto' : 'Cambiar foto',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: brand.primary, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              GradientButton(
+                label: 'Publicar',
+                icon: Icons.send_rounded,
+                loading: _loading,
+                onPressed: _loading ? null : _post,
+              ),
+            ],
           ),
-        ]),
-      ]),
-    ),
-  );
+        ),
+      ),
+    );
+  }
 }

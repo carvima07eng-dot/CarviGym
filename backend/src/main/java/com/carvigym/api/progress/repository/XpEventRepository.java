@@ -28,4 +28,6 @@ public interface XpEventRepository extends JpaRepository<XpEvent, Long> {
 
     boolean existsByUserIdAndDescriptionContainingAndCreatedAtGreaterThanEqual(
             Long userId, String fragment, LocalDateTime since);
+
+    boolean existsByUserIdAndDescriptionContaining(Long userId, String fragment);
 }

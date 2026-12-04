@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/theme.dart';
+import '../../models/body_measurement.dart';
 import '../../models/organization.dart';
 import '../../models/wellness.dart';
 import '../../providers/organization_provider.dart';
+import '../../providers/stats_provider.dart';
 import '../../providers/wellness_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/wellness_repository.dart';
@@ -122,6 +124,7 @@ class WellnessScreen extends ConsumerStatefulWidget {
 
 class _WellnessScreenState extends ConsumerState<WellnessScreen> {
   bool _saving = false;
+  bool _showAllMeasurements = false;
   int _dayOffset = 0; // 0 = today, -1 = yesterday, ...
   _TrendMetric _selectedMetric = _TrendMetric.readiness;
 
@@ -144,6 +147,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
   }
 
   Future<void> _refresh() async {
+    ref.invalidate(bodyMeasurementsProvider);
     if (_isToday) {
       ref.invalidate(wellnessOverviewProvider);
       await ref.read(wellnessOverviewProvider.future).then<void>((_) {}, onError: (_) {});
@@ -253,11 +257,96 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
     );
   }
 
+  Future<bool> _mutateMeasurement(
+    Future<BodyMeasurementOverview> Function() action, {
+    String? toast,
+    bool rethrowOnError = false,
+  }) async {
+    if (_saving) return false;
+    setState(() => _saving = true);
+    try {
+      await action();
+      ref.invalidate(bodyMeasurementsProvider);
+      ref.invalidate(wellnessOverviewProvider);
+      ref.invalidate(strengthStandardsProvider);
+      if (!_isToday) {
+        ref.invalidate(_wellnessByDateProvider(_selectedDateStr));
+      }
+      if (mounted && toast != null) {
+        AppTheme.tap();
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(toast)));
+      }
+      return true;
+    } catch (e) {
+      if (rethrowOnError) rethrow;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  void _openBodyMeasurementSheet(BodyMeasurement? initial) {
+    if (_saving) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _BodyMeasurementSheet(
+        initial: initial,
+        onSave: ({
+          double? weightKg,
+          double? bodyFatPct,
+          double? neckCm,
+          double? shouldersCm,
+          double? chestCm,
+          double? waistCm,
+          double? hipsCm,
+          double? leftBicepCm,
+          double? rightBicepCm,
+          double? leftThighCm,
+          double? rightThighCm,
+          double? leftCalfCm,
+          double? rightCalfCm,
+          String? notes,
+        }) async {
+          await _mutateMeasurement(
+            () => ref.read(wellnessRepositoryProvider).upsertMeasurement(
+                  measuredOn: _mutationDateParam,
+                  weightKg: weightKg,
+                  bodyFatPct: bodyFatPct,
+                  neckCm: neckCm,
+                  shouldersCm: shouldersCm,
+                  chestCm: chestCm,
+                  waistCm: waistCm,
+                  hipsCm: hipsCm,
+                  leftBicepCm: leftBicepCm,
+                  rightBicepCm: rightBicepCm,
+                  leftThighCm: leftThighCm,
+                  rightThighCm: rightThighCm,
+                  leftCalfCm: leftCalfCm,
+                  rightCalfCm: rightCalfCm,
+                  notes: notes,
+                ),
+            toast: 'Medidas corporales registradas',
+            rethrowOnError: true,
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final overviewAsync = _isToday
         ? ref.watch(wellnessOverviewProvider)
         : ref.watch(_wellnessByDateProvider(_selectedDateStr));
+    final measurementsAsync = ref.watch(bodyMeasurementsProvider);
     final orgs = ref.watch(myOrganizationsProvider).valueOrNull;
     OrganizationSummary? corporateOrg;
     if (orgs != null) {
@@ -320,6 +409,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
               final trendCard = _buildSevenDayTrendSection(overview);
               final quickMeals = _buildQuickMealsSection();
               final loggedMeals = _buildLoggedMealsSection(overview);
+              final measurementsSection = measurementsAsync.when(
+                loading: () => const SizedBox.shrink(),
+                error: (_, __) => const SizedBox.shrink(),
+                data: (bm) => _buildBodyMeasurementsSection(bm, brand),
+              );
               final privacyFooter = corporateOrg != null
                   ? _CorporatePrivacyCard(org: corporateOrg)
                   : const SizedBox.shrink();
@@ -348,6 +442,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                                     macrosCard,
                                     const SizedBox(height: 6),
                                     trendCard,
+                                    measurementsSection,
                                   ],
                                 ),
                               ),
@@ -393,6 +488,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                         quickMeals,
                         loggedMeals,
                         trendCard,
+                        measurementsSection,
                         if (corporateOrg != null) ...[
                           const SizedBox(height: 8),
                           privacyFooter,
@@ -1129,6 +1225,488 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
           ),
         ],
       );
+
+  static double? _computeSymmetryPct(double? left, double? right) {
+    if (left == null || right == null || left <= 0 || right <= 0) return null;
+    final lo = math.min(left, right);
+    final hi = math.max(left, right);
+    return (lo / hi) * 100.0;
+  }
+
+  static String _fmtPairCm(double? left, double? right) {
+    if (left != null && right != null) {
+      return '${left.toStringAsFixed(1)} / ${right.toStringAsFixed(1)} cm';
+    }
+    final single = left ?? right;
+    if (single != null) return '${single.toStringAsFixed(1)} cm';
+    return '--';
+  }
+
+  static String _historySummaryLine(BodyMeasurement m) {
+    final parts = <String>[];
+    if (m.weightKg != null) parts.add('${m.weightKg!.toStringAsFixed(1)} kg');
+    if (m.bodyFatPct != null) parts.add('${m.bodyFatPct!.toStringAsFixed(1)}% grasa');
+    if (m.chestCm != null) parts.add('Pecho ${m.chestCm!.toStringAsFixed(1)}');
+    if (m.waistCm != null) parts.add('Cintura ${m.waistCm!.toStringAsFixed(1)}');
+    if (m.avgBicepCm != null) parts.add('Bíceps ${m.avgBicepCm!.toStringAsFixed(1)}');
+    if (m.avgThighCm != null) parts.add('Muslo ${m.avgThighCm!.toStringAsFixed(1)}');
+    if (parts.isEmpty) return m.notes?.trim().isNotEmpty == true ? m.notes!.trim() : 'Medición corporal';
+    return parts.take(4).join(' · ');
+  }
+
+  Widget _buildBodyMeasurementsSection(BodyMeasurementOverview overview, BrandTheme brand) {
+    final latest = overview.latest;
+    final baseline = overview.baseline;
+    final deltas = overview.deltas;
+    final shouldersDelta = (latest?.shouldersCm != null &&
+            baseline?.shouldersCm != null &&
+            baseline!.id != latest!.id)
+        ? latest.shouldersCm! - baseline.shouldersCm!
+        : null;
+    final bicepSym = overview.bicepSymmetryPct ??
+        _computeSymmetryPct(latest?.leftBicepCm, latest?.rightBicepCm);
+    final thighSym = overview.thighSymmetryPct ??
+        _computeSymmetryPct(latest?.leftThighCm, latest?.rightThighCm);
+    final calfSym = overview.calfSymmetryPct ??
+        _computeSymmetryPct(latest?.leftCalfCm, latest?.rightCalfCm);
+    final hasSymmetry = bicepSym != null || thighSym != null || calfSym != null;
+    final visibleHistory = _showAllMeasurements
+        ? overview.history
+        : overview.history.take(5).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('Medidas Corporales y Simetría'),
+        AppCard(
+          variant: AppCardVariant.glass,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (latest == null) ...[
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: brand.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: brand.primary.withValues(alpha: 0.35)),
+                      ),
+                      child: Icon(Icons.straighten_rounded, size: 20, color: brand.secondary),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Registra tu % de grasa y perímetros (pecho, cintura, bíceps, muslo) para seguir tu recomposición y simetría I/D.',
+                        style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5, height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ] else ...[
+                Row(
+                  children: [
+                    Icon(Icons.straighten_rounded, size: 17, color: brand.secondary),
+                    const SizedBox(width: 7),
+                    const Expanded(
+                      child: Text(
+                        'ÚLTIMA MEDICIÓN',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.label,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppTheme.border),
+                      ),
+                      child: Text(
+                        _shortDateEs(latest.measuredOn),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // 2-column measurements grid with baseline delta pills
+                Row(
+                  children: [
+                    Expanded(
+                      child: _measurementTile(
+                        label: '% Grasa',
+                        value: latest.bodyFatPct != null
+                            ? '${latest.bodyFatPct!.toStringAsFixed(1)}%'
+                            : '--',
+                        delta: deltas?.bodyFatVsBaselinePct,
+                        unit: '%',
+                        lowerIsBetter: true,
+                        accent: AppTheme.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _measurementTile(
+                        label: 'Pecho',
+                        value: latest.chestCm != null
+                            ? '${latest.chestCm!.toStringAsFixed(1)} cm'
+                            : '--',
+                        delta: deltas?.chestVsBaselineCm,
+                        unit: ' cm',
+                        lowerIsBetter: false,
+                        accent: brand.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _measurementTile(
+                        label: 'Cintura',
+                        value: latest.waistCm != null
+                            ? '${latest.waistCm!.toStringAsFixed(1)} cm'
+                            : '--',
+                        delta: deltas?.waistVsBaselineCm,
+                        unit: ' cm',
+                        lowerIsBetter: true,
+                        accent: AppTheme.warning,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _measurementTile(
+                        label: 'Hombros',
+                        value: latest.shouldersCm != null
+                            ? '${latest.shouldersCm!.toStringAsFixed(1)} cm'
+                            : '--',
+                        delta: shouldersDelta,
+                        unit: ' cm',
+                        lowerIsBetter: false,
+                        accent: brand.secondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _measurementTile(
+                        label: 'Bíceps I/D',
+                        value: _fmtPairCm(latest.leftBicepCm, latest.rightBicepCm),
+                        delta: deltas?.armsAvgVsBaselineCm,
+                        unit: ' cm',
+                        lowerIsBetter: false,
+                        accent: AppTheme.success,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _measurementTile(
+                        label: 'Muslo I/D',
+                        value: _fmtPairCm(latest.leftThighCm, latest.rightThighCm),
+                        delta: deltas?.thighsAvgVsBaselineCm,
+                        unit: ' cm',
+                        lowerIsBetter: false,
+                        accent: AppTheme.fire,
+                      ),
+                    ),
+                  ],
+                ),
+
+                if (hasSymmetry) ...[
+                  const SizedBox(height: 14),
+                  const Text('SIMETRÍA IZQUIERDA / DERECHA', style: AppTheme.label),
+                  const SizedBox(height: 8),
+                  if (bicepSym != null)
+                    _symmetryBar(
+                      label: 'Bíceps I/D',
+                      pct: bicepSym,
+                      detail: latest.leftBicepCm != null && latest.rightBicepCm != null
+                          ? 'I ${latest.leftBicepCm!.toStringAsFixed(1)} · D ${latest.rightBicepCm!.toStringAsFixed(1)} cm'
+                          : null,
+                    ),
+                  if (thighSym != null) ...[
+                    if (bicepSym != null) const SizedBox(height: 10),
+                    _symmetryBar(
+                      label: 'Muslos I/D',
+                      pct: thighSym,
+                      detail: latest.leftThighCm != null && latest.rightThighCm != null
+                          ? 'I ${latest.leftThighCm!.toStringAsFixed(1)} · D ${latest.rightThighCm!.toStringAsFixed(1)} cm'
+                          : null,
+                    ),
+                  ],
+                  if (calfSym != null) ...[
+                    const SizedBox(height: 10),
+                    _symmetryBar(
+                      label: 'Gemelos I/D',
+                      pct: calfSym,
+                      detail: latest.leftCalfCm != null && latest.rightCalfCm != null
+                          ? 'I ${latest.leftCalfCm!.toStringAsFixed(1)} · D ${latest.rightCalfCm!.toStringAsFixed(1)} cm'
+                          : null,
+                    ),
+                  ],
+                ],
+                const SizedBox(height: 14),
+              ],
+
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const Key('wellness_add_measurement_btn'),
+                  onPressed: _saving ? null : () => _openBodyMeasurementSheet(latest),
+                  icon: const Icon(Icons.straighten_rounded, size: 18),
+                  label: const Text('+ Registrar medidas'),
+                ),
+              ),
+
+              if (overview.history.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                const SizedBox(height: 12),
+                const Text('MEDICIONES RECIENTES', style: AppTheme.label),
+                const SizedBox(height: 8),
+                for (final m in visibleHistory)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 7),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: brand.primary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            _shortDateEs(m.measuredOn),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: brand.secondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _historySummaryLine(m),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Eliminar medición',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 19,
+                            color: AppTheme.textSecondary,
+                          ),
+                          onPressed: _saving
+                              ? null
+                              : () => _mutateMeasurement(
+                                    () => ref
+                                        .read(wellnessRepositoryProvider)
+                                        .deleteMeasurement(m.id),
+                                    toast: 'Medición eliminada',
+                                  ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (overview.history.length > 5)
+                  Align(
+                    alignment: Alignment.center,
+                    child: TextButton.icon(
+                      onPressed: () {
+                        AppTheme.tap();
+                        setState(() => _showAllMeasurements = !_showAllMeasurements);
+                      },
+                      icon: Icon(
+                        _showAllMeasurements
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        _showAllMeasurements
+                            ? 'Mostrar menos'
+                            : 'Ver todas (${overview.history.length})',
+                      ),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _measurementTile({
+    required String label,
+    required String value,
+    required Color accent,
+    double? delta,
+    String unit = '',
+    bool lowerIsBetter = false,
+  }) {
+    Color? deltaColor;
+    String? deltaText;
+    if (delta != null && delta.isFinite && delta.abs() >= 0.05) {
+      final positive = delta > 0;
+      final good = lowerIsBetter ? !positive : positive;
+      deltaColor = good ? AppTheme.success : AppTheme.warning;
+      deltaText = '${positive ? '+' : ''}${delta.toStringAsFixed(1)}$unit';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppTheme.surface.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 3,
+            children: [
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+              if (deltaText != null && deltaColor != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: deltaColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: deltaColor.withValues(alpha: 0.45)),
+                  ),
+                  child: Text(
+                    deltaText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                      color: deltaColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: AppTheme.display(20, color: accent),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _symmetryBar({
+    required String label,
+    required double pct,
+    String? detail,
+  }) {
+    final safePct = pct.isFinite ? pct.clamp(0.0, 100.0) : 0.0;
+    final barColor = safePct >= 96.0
+        ? AppTheme.success
+        : (safePct >= 90.0 ? AppTheme.accent : AppTheme.warning);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              flex: 2,
+              fit: FlexFit.tight,
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (detail != null) ...[
+              const SizedBox(width: 6),
+              Flexible(
+                flex: 3,
+                child: Text(
+                  detail,
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.textSecondary,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 8),
+            Text(
+              '${safePct.toStringAsFixed(1)}%',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: barColor,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        AnimatedProgressBar(
+          value: safePct / 100.0,
+          color: barColor,
+          height: 7,
+        ),
+      ],
+    );
+  }
 }
 
 class _WellnessTrendChart extends StatelessWidget {
@@ -1802,6 +2380,346 @@ class _BiometricsSheetState extends State<_BiometricsSheet> {
                 label: 'Actualizar estado diario',
                 icon: Icons.favorite_rounded,
                 onPressed: _submit,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BodyMeasurementSheet extends StatefulWidget {
+  final BodyMeasurement? initial;
+  final Future<void> Function({
+    double? weightKg,
+    double? bodyFatPct,
+    double? neckCm,
+    double? shouldersCm,
+    double? chestCm,
+    double? waistCm,
+    double? hipsCm,
+    double? leftBicepCm,
+    double? rightBicepCm,
+    double? leftThighCm,
+    double? rightThighCm,
+    double? leftCalfCm,
+    double? rightCalfCm,
+    String? notes,
+  }) onSave;
+
+  const _BodyMeasurementSheet({this.initial, required this.onSave});
+
+  @override
+  State<_BodyMeasurementSheet> createState() => _BodyMeasurementSheetState();
+}
+
+class _BodyMeasurementSheetState extends State<_BodyMeasurementSheet> {
+  late final TextEditingController _weightCtrl;
+  late final TextEditingController _bodyFatCtrl;
+  late final TextEditingController _shouldersCtrl;
+  late final TextEditingController _chestCtrl;
+  late final TextEditingController _waistCtrl;
+  late final TextEditingController _hipsCtrl;
+  late final TextEditingController _leftBicepCtrl;
+  late final TextEditingController _rightBicepCtrl;
+  late final TextEditingController _leftThighCtrl;
+  late final TextEditingController _rightThighCtrl;
+  late final TextEditingController _neckCtrl;
+  late final TextEditingController _leftCalfCtrl;
+  late final TextEditingController _rightCalfCtrl;
+  late final TextEditingController _notesCtrl;
+
+  final Map<String, String> _errors = {};
+  String? _formError;
+  bool _submitting = false;
+
+  static String _initNum(double? v) => v != null ? v.toStringAsFixed(1) : '';
+
+  @override
+  void initState() {
+    super.initState();
+    final m = widget.initial;
+    _weightCtrl = TextEditingController(text: _initNum(m?.weightKg));
+    _bodyFatCtrl = TextEditingController(text: _initNum(m?.bodyFatPct));
+    _shouldersCtrl = TextEditingController(text: _initNum(m?.shouldersCm));
+    _chestCtrl = TextEditingController(text: _initNum(m?.chestCm));
+    _waistCtrl = TextEditingController(text: _initNum(m?.waistCm));
+    _hipsCtrl = TextEditingController(text: _initNum(m?.hipsCm));
+    _leftBicepCtrl = TextEditingController(text: _initNum(m?.leftBicepCm));
+    _rightBicepCtrl = TextEditingController(text: _initNum(m?.rightBicepCm));
+    _leftThighCtrl = TextEditingController(text: _initNum(m?.leftThighCm));
+    _rightThighCtrl = TextEditingController(text: _initNum(m?.rightThighCm));
+    _neckCtrl = TextEditingController(text: _initNum(m?.neckCm));
+    _leftCalfCtrl = TextEditingController(text: _initNum(m?.leftCalfCm));
+    _rightCalfCtrl = TextEditingController(text: _initNum(m?.rightCalfCm));
+    _notesCtrl = TextEditingController(text: m?.notes ?? '');
+  }
+
+  @override
+  void dispose() {
+    _weightCtrl.dispose();
+    _bodyFatCtrl.dispose();
+    _shouldersCtrl.dispose();
+    _chestCtrl.dispose();
+    _waistCtrl.dispose();
+    _hipsCtrl.dispose();
+    _leftBicepCtrl.dispose();
+    _rightBicepCtrl.dispose();
+    _leftThighCtrl.dispose();
+    _rightThighCtrl.dispose();
+    _neckCtrl.dispose();
+    _leftCalfCtrl.dispose();
+    _rightCalfCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  double? _parseField(
+    String key,
+    TextEditingController ctrl, {
+    required double min,
+    required double max,
+    required String unit,
+    required Map<String, String> nextErrors,
+  }) {
+    final raw = ctrl.text.trim().replaceAll(',', '.');
+    if (raw.isEmpty) return null;
+    final val = double.tryParse(raw);
+    if (val == null || !val.isFinite || val < min || val > max) {
+      nextErrors[key] = 'Entre ${min.toStringAsFixed(0)} y ${max.toStringAsFixed(0)} $unit';
+      return null;
+    }
+    return val;
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final nextErrors = <String, String>{};
+    final weight = _parseField('weight', _weightCtrl, min: 30, max: 250, unit: 'kg', nextErrors: nextErrors);
+    final bodyFat = _parseField('bodyFat', _bodyFatCtrl, min: 2, max: 65, unit: '%', nextErrors: nextErrors);
+    final shoulders = _parseField('shoulders', _shouldersCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
+    final chest = _parseField('chest', _chestCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
+    final waist = _parseField('waist', _waistCtrl, min: 40, max: 200, unit: 'cm', nextErrors: nextErrors);
+    final hips = _parseField('hips', _hipsCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
+    final leftBicep = _parseField('leftBicep', _leftBicepCtrl, min: 15, max: 80, unit: 'cm', nextErrors: nextErrors);
+    final rightBicep = _parseField('rightBicep', _rightBicepCtrl, min: 15, max: 80, unit: 'cm', nextErrors: nextErrors);
+    final leftThigh = _parseField('leftThigh', _leftThighCtrl, min: 25, max: 110, unit: 'cm', nextErrors: nextErrors);
+    final rightThigh = _parseField('rightThigh', _rightThighCtrl, min: 25, max: 110, unit: 'cm', nextErrors: nextErrors);
+    final neck = _parseField('neck', _neckCtrl, min: 20, max: 70, unit: 'cm', nextErrors: nextErrors);
+    final leftCalf = _parseField('leftCalf', _leftCalfCtrl, min: 15, max: 75, unit: 'cm', nextErrors: nextErrors);
+    final rightCalf = _parseField('rightCalf', _rightCalfCtrl, min: 15, max: 75, unit: 'cm', nextErrors: nextErrors);
+
+    final hasAny = [
+      weight,
+      bodyFat,
+      shoulders,
+      chest,
+      waist,
+      hips,
+      leftBicep,
+      rightBicep,
+      leftThigh,
+      rightThigh,
+      neck,
+      leftCalf,
+      rightCalf,
+    ].any((v) => v != null);
+
+    if (nextErrors.isNotEmpty || !hasAny) {
+      setState(() {
+        _errors
+          ..clear()
+          ..addAll(nextErrors);
+        _formError = !hasAny && nextErrors.isEmpty
+            ? 'Introduce al menos una medida corporal.'
+            : 'Revisa los campos marcados en rojo.';
+      });
+      return;
+    }
+
+    final notes = _notesCtrl.text.trim();
+    setState(() {
+      _submitting = true;
+      _formError = null;
+    });
+    try {
+      await widget.onSave(
+        weightKg: weight,
+        bodyFatPct: bodyFat,
+        neckCm: neck,
+        shouldersCm: shoulders,
+        chestCm: chest,
+        waistCm: waist,
+        hipsCm: hips,
+        leftBicepCm: leftBicep,
+        rightBicepCm: rightBicep,
+        leftThighCm: leftThigh,
+        rightThighCm: rightThigh,
+        leftCalfCm: leftCalf,
+        rightCalfCm: rightCalf,
+        notes: notes.isEmpty ? null : notes,
+      );
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _formError = apiErrorMessage(e);
+        });
+      }
+    }
+  }
+
+  Widget _numField(String key, String label, TextEditingController ctrl) {
+    return Expanded(
+      child: TextField(
+        controller: ctrl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        onChanged: (_) {
+          if (_errors.containsKey(key) || _formError != null) {
+            setState(() {
+              _errors.remove(key);
+              _formError = null;
+            });
+          }
+        },
+        decoration: InputDecoration(
+          labelText: label,
+          errorText: _errors[key],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Registrar medidas corporales',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Acepta decimales con coma o punto (ej. 14,5). Rellena los campos que quieras seguir.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('weight', 'Peso (kg)', _weightCtrl),
+                          const SizedBox(width: 10),
+                          _numField('bodyFat', '% Grasa', _bodyFatCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('shoulders', 'Hombros (cm)', _shouldersCtrl),
+                          const SizedBox(width: 10),
+                          _numField('chest', 'Pecho (cm)', _chestCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('waist', 'Cintura (cm)', _waistCtrl),
+                          const SizedBox(width: 10),
+                          _numField('hips', 'Cadera (cm)', _hipsCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('leftBicep', 'Bíceps Izq. (cm)', _leftBicepCtrl),
+                          const SizedBox(width: 10),
+                          _numField('rightBicep', 'Bíceps Der. (cm)', _rightBicepCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('leftThigh', 'Muslo Izq. (cm)', _leftThighCtrl),
+                          const SizedBox(width: 10),
+                          _numField('rightThigh', 'Muslo Der. (cm)', _rightThighCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('leftCalf', 'Gemelo Izq. (cm)', _leftCalfCtrl),
+                          const SizedBox(width: 10),
+                          _numField('rightCalf', 'Gemelo Der. (cm)', _rightCalfCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _numField('neck', 'Cuello (cm)', _neckCtrl),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _notesCtrl,
+                        maxLines: 2,
+                        maxLength: 300,
+                        decoration: const InputDecoration(
+                          labelText: 'Notas (opcional)',
+                          hintText: 'Ej: En ayunas por la mañana',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_formError != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppTheme.error.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppTheme.error.withValues(alpha: 0.6)),
+                  ),
+                  child: Text(
+                    _formError!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              GradientButton(
+                key: const Key('save_body_measurement_btn'),
+                label: 'Guardar medidas',
+                icon: Icons.check_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
               ),
             ],
           ),

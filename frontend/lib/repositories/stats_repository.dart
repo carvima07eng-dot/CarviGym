@@ -12,6 +12,9 @@ class StatsRepository {
   final Dio _dio;
   StatsRepository(this._dio);
 
+  Map<String, dynamic> _asMap(dynamic data) =>
+      data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
+
   Future<List<ProgressionData>> getProgression(int exerciseId) async {
     final response = await _dio.get('/stats/progression/$exerciseId');
     return (response.data as List).map((e) => ProgressionData.fromJson(e)).toList();
@@ -45,5 +48,18 @@ class StatsRepository {
   Future<List<PersonalRecord>> getPersonalRecords() async {
     final response = await _dio.get('/stats/personal-records');
     return (response.data as List).map((e) => PersonalRecord.fromJson(e)).toList();
+  }
+
+  Future<TrainingHeatmap> getTrainingHeatmap({int weeks = 16}) async {
+    final response = await _dio.get(
+      '/stats/heatmap',
+      queryParameters: {'weeks': weeks},
+    );
+    return TrainingHeatmap.fromJson(_asMap(response.data));
+  }
+
+  Future<StrengthStandards> getStrengthStandards() async {
+    final response = await _dio.get('/stats/strength-standards');
+    return StrengthStandards.fromJson(_asMap(response.data));
   }
 }

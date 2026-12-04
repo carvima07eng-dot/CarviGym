@@ -12,13 +12,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.HtmlUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * Generates OWASP formula-safe KPI CSV exports (with UTF-8 BOM) and branded printable
- * HTML executive reports for club directors and corporate wellness leaders.
+ * Generates OWASP formula-safe KPI CSV exports (with UTF-8 BOM), branded printable
+ * HTML executive reports with embedded pure-SVG charts, and printable A4 QR wall posters.
  */
 @Service
 @RequiredArgsConstructor
@@ -81,7 +85,9 @@ public class OrganizationExportService {
                 .append("body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:32px;background:#f8fafc;color:#0f172a;}")
                 .append(".header{background:linear-gradient(135deg,").append(brand).append(",").append(accent).append(");color:#fff;padding:28px 32px;border-radius:16px;margin-bottom:24px;}")
                 .append(".grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:24px;}")
-                .append(".card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px;}")
+                .append(".charts-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;margin-bottom:24px;}")
+                .append(".card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:18px;break-inside:avoid;}")
+                .append(".chart-title{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#475569;margin:0 0 12px 0;}")
                 .append(".metric{font-size:28px;font-weight:700;margin:6px 0;color:#0f172a;}")
                 .append(".label{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#64748b;}")
                 .append("table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden;margin-bottom:24px;border:1px solid #e2e8f0;}")
@@ -89,7 +95,7 @@ public class OrganizationExportService {
                 .append("th{background:#f1f5f9;font-weight:600;}")
                 .append(".badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;}")
                 .append(".CRITICAL{background:#fee2e2;color:#991b1b;}.HIGH{background:#ffedd5;color:#9a3412;}.MEDIUM{background:#fef9c3;color:#854d0e;}")
-                .append("@media print{body{background:#fff;padding:0;}}")
+                .append("@media print{body{background:#fff;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;}.charts-grid{grid-template-columns:1.3fr 1fr;}}")
                 .append("</style></head><body>");
 
         html.append("<div class=\"header\">")
@@ -109,6 +115,16 @@ public class OrganizationExportService {
                 .append(kpiCard("En Riesgo de Baja", String.valueOf(dash.getAtRiskCount())))
                 .append(kpiCard("Check-ins Hoy", String.valueOf(dash.getCheckInsToday())))
                 .append(kpiCard("Aforo en Vivo", dash.getLiveOccupancy() + " (" + dash.getOccupancyPercent() + "%)"))
+                .append("</div>");
+
+        // Embedded Pure-SVG Executive Visualizations (Zero external JS/CDN, prints crisply to PDF)
+        html.append("<div class=\"charts-grid\">")
+                .append("<div class=\"card\"><div class=\"chart-title\">Afluencia por Franja Horaria (14 días)</div>")
+                .append(buildPeakHoursBarChartSvg(dash.getPeakHours(), brand, accent))
+                .append("</div>")
+                .append("<div class=\"card\"><div class=\"chart-title\">Salud de Membresías</div>")
+                .append(buildMembershipHealthDonutSvg(dash, brand, accent))
+                .append("</div>")
                 .append("</div>");
 
         if (coaching != null) {
@@ -162,6 +178,321 @@ public class OrganizationExportService {
 
         html.append("</body></html>");
         return new ExportPayload("carvigym-executive-report-" + org.getSlug() + ".html", html.toString());
+    }
+
+    @Transactional(readOnly = true)
+    public ExportPayload exportQrPosterHtml(User actor, Long orgId) {
+        OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
+        Organization org = staff.getOrganization();
+
+        String name = HtmlUtils.htmlEscape(org.getName());
+        String tagline = HtmlUtils.htmlEscape(org.getTagline() != null && !org.getTagline().isBlank()
+                ? org.getTagline() : "Entrena conectado · Pase QR, Clases y Spotter IA");
+        String inviteCode = HtmlUtils.htmlEscape(org.getInviteCode());
+        String joinPayload = "CGJOIN:" + org.getInviteCode();
+        String locationLine = buildLocationLine(org);
+        String brand = sanitizeColor(org.getBrandColor(), "#7C5CFF");
+        String accent = sanitizeColor(org.getSecondaryColor(), "#00D9FF");
+        String monogram = buildMonogram(org.getName());
+
+        StringBuilder html = new StringBuilder();
+        html.append("<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\">")
+                .append("<title>Cartel QR · ").append(name).append("</title>")
+                .append("<style>")
+                .append("@page{size:A4 portrait;margin:10mm;}")
+                .append("*{box-sizing:border-box;}")
+                .append("body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;background:#0f172a;color:#0f172a;display:flex;flex-direction:column;align-items:center;}")
+                .append(".toolbar{width:100%;max-width:780px;display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;color:#e2e8f0;}")
+                .append(".print-btn{background:linear-gradient(135deg,").append(brand).append(",").append(accent).append(");color:#fff;border:none;padding:12px 22px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35);}")
+                .append(".poster{width:100%;max-width:780px;min-height:1040px;background:#ffffff;border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;justify-content:space-between;}")
+                .append(".hero{background:linear-gradient(135deg,").append(brand).append(" 0%,").append(accent).append(" 100%);color:#fff;padding:42px 44px 36px;text-align:center;}")
+                .append(".pill{display:inline-block;padding:6px 16px;border-radius:999px;background:rgba(255,255,255,.18);font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:14px;}")
+                .append(".club-name{font-size:40px;font-weight:900;margin:0 0 8px 0;letter-spacing:-.02em;line-height:1.1;}")
+                .append(".club-tagline{font-size:17px;margin:0;opacity:.94;}")
+                .append(".body{padding:36px 44px;text-align:center;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;}")
+                .append(".qr-frame{padding:22px;border-radius:24px;border:3px solid ").append(brand).append(";background:#fff;box-shadow:0 12px 32px rgba(15,23,42,.08);margin-bottom:24px;display:inline-block;}")
+                .append(".code-label{font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#64748b;margin-bottom:8px;}")
+                .append(".code-box{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:48px;font-weight:900;letter-spacing:.12em;color:#0f172a;background:#f1f5f9;border:2px dashed ").append(brand).append(";border-radius:16px;padding:16px 36px;margin-bottom:10px;}")
+                .append(".payload{font-size:12px;color:#64748b;font-family:ui-monospace,monospace;margin-bottom:28px;}")
+                .append(".steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;width:100%;text-align:left;}")
+                .append(".step{background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:16px;}")
+                .append(".step-num{width:30px;height:30px;border-radius:50%;background:").append(brand).append(";color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:14px;margin-bottom:10px;}")
+                .append(".step h3{margin:0 0 6px 0;font-size:14px;color:#0f172a;}")
+                .append(".step p{margin:0;font-size:12.5px;color:#475569;line-height:1.45;}")
+                .append(".footer{background:#0f172a;color:#cbd5e1;padding:18px 44px;display:flex;justify-content:space-between;align-items:center;font-size:12.5px;}")
+                .append("@media print{body{background:#fff;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;}.no-print{display:none !important;}.poster{box-shadow:none;border-radius:0;max-width:none;min-height:275mm;}}")
+                .append("</style></head><body>");
+
+        html.append("<div class=\"toolbar no-print\">")
+                .append("<div><strong>CarviGym Clubs OS</strong> · Cartel A4 listo para recepción y sala</div>")
+                .append("<button class=\"print-btn\" onclick=\"window.print()\">Imprimir / Guardar PDF (A4)</button>")
+                .append("</div>");
+
+        html.append("<main class=\"poster\">")
+                .append("<header class=\"hero\">")
+                .append("<div class=\"pill\">Club Conectado · CarviGym</div>")
+                .append("<h1 class=\"club-name\">").append(name).append("</h1>")
+                .append("<p class=\"club-tagline\">").append(tagline).append("</p>")
+                .append("</header>");
+
+        html.append("<section class=\"body\">")
+                .append("<div class=\"qr-frame\">")
+                .append(buildBrandedQrBadgeSvg(joinPayload, monogram, brand, accent))
+                .append("</div>")
+                .append("<div class=\"code-label\">Código de Invitación del Club</div>")
+                .append("<div class=\"code-box\">").append(inviteCode).append("</div>")
+                .append("<div class=\"payload\">").append(HtmlUtils.htmlEscape(joinPayload)).append("</div>")
+                .append("<div class=\"steps\">")
+                .append("<div class=\"step\"><div class=\"step-num\">1</div><h3>Abre CarviGym</h3><p>Accede desde la app móvil o web e inicia sesión con tu cuenta de atleta.</p></div>")
+                .append("<div class=\"step\"><div class=\"step-num\">2</div><h3>Únete al Club</h3><p>Entra en <strong>Clubes</strong> e introduce el código <strong>").append(inviteCode).append("</strong>.</p></div>")
+                .append("<div class=\"step\"><div class=\"step-num\">3</div><h3>Activa tu Pase QR</h3><p>Ficha entrada en recepción, reserva clases y compite en el ranking del club.</p></div>")
+                .append("</div>")
+                .append("</section>");
+
+        html.append("<footer class=\"footer\">")
+                .append("<span><strong>").append(name).append("</strong>")
+                .append(locationLine.isEmpty() ? "" : " · " + HtmlUtils.htmlEscape(locationLine))
+                .append("</span>")
+                .append("<span>Powered by CarviGym Clubs OS</span>")
+                .append("</footer></main></body></html>");
+
+        return new ExportPayload("carvigym-qr-poster-" + org.getSlug() + ".html", html.toString());
+    }
+
+    // ------------------------------------------------------------------ Pure Inline SVG Generators
+
+    private static String buildPeakHoursBarChartSvg(List<B2bDashboardDTO.PeakHourDTO> peakHours,
+                                                    String brand, String accent) {
+        int width = 520;
+        int height = 210;
+        int padLeft = 34;
+        int padRight = 14;
+        int padTop = 24;
+        int padBottom = 34;
+        int chartW = width - padLeft - padRight;
+        int chartH = height - padTop - padBottom;
+
+        long maxVal = 1;
+        if (peakHours != null) {
+            for (B2bDashboardDTO.PeakHourDTO p : peakHours) {
+                if (p.getCheckIns() > maxVal) maxVal = p.getCheckIns();
+            }
+        }
+
+        StringBuilder svg = new StringBuilder();
+        svg.append("<svg viewBox=\"0 0 ").append(width).append(" ").append(height)
+                .append("\" width=\"100%\" height=\"210\" role=\"img\" aria-label=\"Gráfico de Afluencia por Franja Horaria\" xmlns=\"http://www.w3.org/2000/svg\">")
+                .append("<defs><linearGradient id=\"peakBarGrad\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">")
+                .append("<stop offset=\"0%\" stop-color=\"").append(brand).append("\"/>")
+                .append("<stop offset=\"100%\" stop-color=\"").append(accent).append("\"/>")
+                .append("</linearGradient></defs>");
+
+        // Horizontal gridlines
+        for (int g = 0; g <= 3; g++) {
+            int y = padTop + (chartH * g) / 3;
+            svg.append("<line x1=\"").append(padLeft).append("\" y1=\"").append(y)
+                    .append("\" x2=\"").append(width - padRight).append("\" y2=\"").append(y)
+                    .append("\" stroke=\"#e2e8f0\" stroke-dasharray=\"3 3\"/>");
+        }
+
+        if (peakHours != null && !peakHours.isEmpty()) {
+            int n = peakHours.size();
+            double slotW = (double) chartW / n;
+            double barW = Math.min(44.0, slotW * 0.58);
+            for (int i = 0; i < n; i++) {
+                B2bDashboardDTO.PeakHourDTO p = peakHours.get(i);
+                long val = Math.max(0, p.getCheckIns());
+                double barH = val == 0 ? 3.0 : Math.max(6.0, ((double) val / maxVal) * chartH);
+                double x = padLeft + i * slotW + (slotW - barW) / 2.0;
+                double y = padTop + chartH - barH;
+                double cx = x + barW / 2.0;
+
+                svg.append("<rect x=\"").append(fmt(x)).append("\" y=\"").append(fmt(y))
+                        .append("\" width=\"").append(fmt(barW)).append("\" height=\"").append(fmt(barH))
+                        .append("\" rx=\"6\" fill=\"").append(val == 0 ? "#cbd5e1" : "url(#peakBarGrad)").append("\"/>");
+                svg.append("<text x=\"").append(fmt(cx)).append("\" y=\"").append(fmt(y - 6))
+                        .append("\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"700\" fill=\"#334155\">")
+                        .append(val).append("</text>");
+                svg.append("<text x=\"").append(fmt(cx)).append("\" y=\"").append(height - 10)
+                        .append("\" text-anchor=\"middle\" font-size=\"11\" fill=\"#64748b\">")
+                        .append(HtmlUtils.htmlEscape(p.getLabel())).append("</text>");
+            }
+        }
+        svg.append("</svg>");
+        return svg.toString();
+    }
+
+    private static String buildMembershipHealthDonutSvg(B2bDashboardDTO dash, String brand, String accent) {
+        long total = Math.max(0, dash.getTotalMembers());
+        long active = Math.max(0, dash.getActiveMembers());
+        long trial = Math.max(0, dash.getTrialMembers());
+        long expired = Math.max(0, dash.getExpiredMembers());
+        long other = Math.max(0, total - active - trial - expired);
+
+        double cx = 92.0;
+        double cy = 102.0;
+        double r = 64.0;
+        double circ = 2.0 * Math.PI * r;
+
+        long[] counts = {active, trial, expired, other};
+        String[] colors = {"#10b981", accent, "#ef4444", "#f59e0b"};
+        String[] labels = {"Activos", "Prueba", "Vencidos", "Pausa / Pend."};
+
+        StringBuilder svg = new StringBuilder();
+        svg.append("<svg viewBox=\"0 0 360 210\" width=\"100%\" height=\"210\" role=\"img\" aria-label=\"Gráfico de Salud de Membresías\" xmlns=\"http://www.w3.org/2000/svg\">");
+        svg.append("<circle cx=\"").append(fmt(cx)).append("\" cy=\"").append(fmt(cy)).append("\" r=\"").append(fmt(r))
+                .append("\" fill=\"none\" stroke=\"#e2e8f0\" stroke-width=\"22\"/>");
+
+        if (total > 0) {
+            double offset = 0.0;
+            for (int i = 0; i < counts.length; i++) {
+                if (counts[i] <= 0) continue;
+                double segLen = ((double) counts[i] / total) * circ;
+                svg.append("<circle cx=\"").append(fmt(cx)).append("\" cy=\"").append(fmt(cy))
+                        .append("\" r=\"").append(fmt(r)).append("\" fill=\"none\" stroke=\"").append(colors[i])
+                        .append("\" stroke-width=\"22\" stroke-dasharray=\"")
+                        .append(fmt(segLen)).append(" ").append(fmt(Math.max(0.0, circ - segLen)))
+                        .append("\" stroke-dashoffset=\"").append(fmt(-offset))
+                        .append("\" transform=\"rotate(-90 ").append(fmt(cx)).append(" ").append(fmt(cy)).append(")\"/>");
+                offset += segLen;
+            }
+        }
+
+        svg.append("<text x=\"").append(fmt(cx)).append("\" y=\"").append(fmt(cy - 2))
+                .append("\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"800\" fill=\"#0f172a\">")
+                .append(HtmlUtils.htmlEscape(dash.getRetentionRatePct() + "%")).append("</text>");
+        svg.append("<text x=\"").append(fmt(cx)).append("\" y=\"").append(fmt(cy + 16))
+                .append("\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" fill=\"#64748b\">Retención</text>");
+
+        // Legend
+        int lx = 188;
+        int ly = 48;
+        for (int i = 0; i < counts.length; i++) {
+            int rowY = ly + i * 34;
+            double pct = total > 0 ? Math.round((counts[i] * 1000.0) / total) / 10.0 : 0.0;
+            svg.append("<rect x=\"").append(lx).append("\" y=\"").append(rowY - 10)
+                    .append("\" width=\"12\" height=\"12\" rx=\"3\" fill=\"").append(colors[i]).append("\"/>");
+            svg.append("<text x=\"").append(lx + 20).append("\" y=\"").append(rowY)
+                    .append("\" font-size=\"12.5\" font-weight=\"600\" fill=\"#1e293b\">")
+                    .append(labels[i]).append(": ").append(counts[i]).append("</text>");
+            svg.append("<text x=\"").append(lx + 20).append("\" y=\"").append(rowY + 14)
+                    .append("\" font-size=\"11\" fill=\"#64748b\">").append(pct).append("% del club</text>");
+        }
+        svg.append("</svg>");
+        return svg.toString();
+    }
+
+    /**
+     * Generates a crisp 21x21 geometric QR-style inline SVG matrix deterministically derived
+     * from the join payload, featuring 3 standard corner finder patterns and a central club badge.
+     */
+    private static String buildBrandedQrBadgeSvg(String payload, String monogram, String brand, String accent) {
+        int grid = 21;
+        int cell = 11;
+        int pad = 16;
+        int size = grid * cell + pad * 2;
+        byte[] hash = sha256(payload);
+
+        StringBuilder svg = new StringBuilder();
+        svg.append("<svg viewBox=\"0 0 ").append(size).append(" ").append(size)
+                .append("\" width=\"256\" height=\"256\" role=\"img\" aria-label=\"Código QR del club\" xmlns=\"http://www.w3.org/2000/svg\">")
+                .append("<defs><linearGradient id=\"qrGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">")
+                .append("<stop offset=\"0%\" stop-color=\"").append(brand).append("\"/>")
+                .append("<stop offset=\"100%\" stop-color=\"").append(accent).append("\"/>")
+                .append("</linearGradient></defs>")
+                .append("<rect width=\"").append(size).append("\" height=\"").append(size).append("\" rx=\"14\" fill=\"#ffffff\"/>");
+
+        for (int r = 0; r < grid; r++) {
+            for (int c = 0; c < grid; c++) {
+                // Skip central badge area (7x7 center)
+                if (r >= 7 && r <= 13 && c >= 7 && c <= 13) continue;
+                // Skip corner finder zones (drawn crisply below)
+                if ((r < 8 && c < 8) || (r < 8 && c >= grid - 8) || (r >= grid - 8 && c < 8)) continue;
+
+                boolean dark;
+                if (r == 6 || c == 6) {
+                    dark = (r + c) % 2 == 0; // timing track
+                } else {
+                    int bitIndex = (r * grid + c) % (hash.length * 8);
+                    dark = ((hash[bitIndex / 8] >> (bitIndex % 8)) & 1) == 1;
+                }
+                if (dark) {
+                    int x = pad + c * cell;
+                    int y = pad + r * cell;
+                    svg.append("<rect x=\"").append(x).append("\" y=\"").append(y)
+                            .append("\" width=\"").append(cell - 1).append("\" height=\"").append(cell - 1)
+                            .append("\" rx=\"2\" fill=\"#0f172a\"/>");
+                }
+            }
+        }
+
+        // Three corner finder patterns
+        appendFinderPattern(svg, pad, pad, cell, brand);
+        appendFinderPattern(svg, pad + (grid - 7) * cell, pad, cell, brand);
+        appendFinderPattern(svg, pad, pad + (grid - 7) * cell, cell, brand);
+
+        // Central branded club monogram badge
+        int badgeX = pad + 7 * cell;
+        int badgeY = pad + 7 * cell;
+        int badgeSize = 7 * cell;
+        svg.append("<rect x=\"").append(badgeX).append("\" y=\"").append(badgeY)
+                .append("\" width=\"").append(badgeSize).append("\" height=\"").append(badgeSize)
+                .append("\" rx=\"14\" fill=\"url(#qrGrad)\"/>")
+                .append("<text x=\"").append(badgeX + badgeSize / 2).append("\" y=\"").append(badgeY + badgeSize / 2 + 9)
+                .append("\" text-anchor=\"middle\" font-size=\"26\" font-weight=\"900\" fill=\"#ffffff\">")
+                .append(HtmlUtils.htmlEscape(monogram)).append("</text>");
+
+        svg.append("</svg>");
+        return svg.toString();
+    }
+
+    private static void appendFinderPattern(StringBuilder svg, int x, int y, int cell, String brand) {
+        svg.append("<rect x=\"").append(x).append("\" y=\"").append(y)
+                .append("\" width=\"").append(7 * cell).append("\" height=\"").append(7 * cell)
+                .append("\" rx=\"8\" fill=\"#0f172a\"/>")
+                .append("<rect x=\"").append(x + cell).append("\" y=\"").append(y + cell)
+                .append("\" width=\"").append(5 * cell).append("\" height=\"").append(5 * cell)
+                .append("\" rx=\"5\" fill=\"#ffffff\"/>")
+                .append("<rect x=\"").append(x + 2 * cell).append("\" y=\"").append(y + 2 * cell)
+                .append("\" width=\"").append(3 * cell).append("\" height=\"").append(3 * cell)
+                .append("\" rx=\"4\" fill=\"").append(brand).append("\"/>");
+    }
+
+    private static byte[] sha256(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return md.digest(input.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            return input.getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String buildMonogram(String orgName) {
+        if (orgName == null || orgName.isBlank()) return "CG";
+        String[] rawWords = orgName.trim().split("\\s+");
+        StringBuilder initials = new StringBuilder(2);
+        String firstClean = "";
+        for (String w : rawWords) {
+            String clean = w.replaceAll("[^\\p{L}\\p{N}]", "");
+            if (clean.isEmpty()) continue;
+            if (firstClean.isEmpty()) firstClean = clean;
+            initials.append(Character.toUpperCase(clean.charAt(0)));
+            if (initials.length() == 2) return initials.toString();
+        }
+        if (firstClean.length() >= 2) return firstClean.substring(0, 2).toUpperCase(Locale.ROOT);
+        return firstClean.isEmpty() ? "CG" : firstClean.toUpperCase(Locale.ROOT);
+    }
+
+    private static String buildLocationLine(Organization org) {
+        String city = org.getCity() != null ? org.getCity().trim() : "";
+        String address = org.getAddress() != null ? org.getAddress().trim() : "";
+        if (!address.isEmpty() && !city.isEmpty()) return address + ", " + city;
+        if (!address.isEmpty()) return address;
+        return city;
+    }
+
+    private static String fmt(double v) {
+        return String.format(Locale.US, "%.1f", v);
     }
 
     private static String row(Object... cols) {

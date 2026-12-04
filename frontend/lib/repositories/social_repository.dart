@@ -12,9 +12,20 @@ class SocialRepository {
   final Dio _dio;
   SocialRepository(this._dio);
 
+  Map<String, dynamic> _asMap(dynamic data) =>
+      data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
+
   Future<PagedResponse<Post>> getFeed({int page = 0, int size = 20}) async {
     final response = await _dio.get('/social/feed', queryParameters: {'page': page, 'size': size});
-    return PagedResponse.fromJson(response.data, Post.fromJson);
+    return PagedResponse.fromJson(_asMap(response.data), Post.fromJson);
+  }
+
+  Future<PagedResponse<Post>> getFriendsFeed({int page = 0, int size = 20}) async {
+    final response = await _dio.get(
+      '/social/feed/friends',
+      queryParameters: {'page': page, 'size': size},
+    );
+    return PagedResponse.fromJson(_asMap(response.data), Post.fromJson);
   }
 
   Future<Post> createPost({required String content, XFile? image, int? referenceId,
@@ -50,13 +61,33 @@ class SocialRepository {
 
   Future<List<Comment>> getComments(int postId) async {
     final response = await _dio.get('/social/posts/$postId/comments');
-    return (response.data['content'] as List).map((e) => Comment.fromJson(e)).toList();
+    final map = _asMap(response.data);
+    return ((map['content'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Comment.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<PagedResponse<Comment>> getCommentsPaged(
+    int postId, {
+    int page = 0,
+    int size = 20,
+  }) async {
+    final response = await _dio.get(
+      '/social/posts/$postId/comments',
+      queryParameters: {'page': page, 'size': size},
+    );
+    return PagedResponse.fromJson(_asMap(response.data), Comment.fromJson);
   }
 
   Future<Comment> addComment(int postId, String content) async {
     final response = await _dio.post('/social/posts/$postId/comments',
         data: {'content': content});
-    return Comment.fromJson(response.data);
+    return Comment.fromJson(_asMap(response.data));
+  }
+
+  Future<void> deleteComment(int commentId) async {
+    await _dio.delete('/social/comments/$commentId');
   }
 
   Future<void> follow(int userId) async {

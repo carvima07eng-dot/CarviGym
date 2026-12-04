@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/leagues.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/gamification.dart';
 import '../../models/organization.dart';
 import '../../models/progress.dart';
@@ -132,6 +133,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
   double _tiltY = 0.0;
   bool _sharing = false;
   bool _shared = false;
+  bool _show3dAvatar = false;
 
   void _updateTilt(Offset localPosition, Size fallbackSize) {
     final box = _cardKey.currentContext?.findRenderObject() as RenderBox?;
@@ -155,6 +157,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
   }
 
   Future<void> _shareToFeed(UserProfile user, AthleteRatings ratings, String? bestRank) async {
+    if (_sharing || _shared) return;
     setState(() => _sharing = true);
     try {
       final rankText = bestRank != null ? RankInfo.of(bestRank).label : 'En ascenso';
@@ -168,6 +171,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
           );
       if (!mounted) return;
       ref.invalidate(feedProvider(0));
+      ref.invalidate(paginatedFeedProvider('friends'));
       AppTheme.celebrate();
       setState(() => _shared = true);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -175,7 +179,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+        ScaffoldMessenger.of(context).showSnackBar(errorSnackBar(apiErrorMessage(e)));
       }
     } finally {
       if (mounted) setState(() => _sharing = false);
@@ -198,7 +202,15 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
       body: AuroraBackground(
         colors: [brand.primary, brand.secondary, AppTheme.hot],
         child: profileAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 340),
+              child: const Padding(
+                padding: EdgeInsets.all(20),
+                child: ShimmerBox(height: 460, radius: 28),
+              ),
+            ),
+          ),
           error: (e, _) => ErrorState(
             apiErrorMessage(e),
             onRetry: () => ref.invalidate(myProfileProvider),
@@ -219,21 +231,54 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
             return ResponsiveContainer(
               maxWidth: 820,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 36),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 48),
                 children: [
-                  const Text(
-                    'Arrastra o mueve el cursor sobre tu carta para activar el reflejo holográfico 3D.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 280),
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surface.withValues(alpha: 0.9),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Row(
+                          children: [
+                            _CardModeTab(
+                              label: 'Carta',
+                              icon: Icons.badge_rounded,
+                              selected: !_show3dAvatar,
+                              brand: brand,
+                              onTap: () {
+                                AppTheme.tap();
+                                setState(() => _show3dAvatar = false);
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            _CardModeTab(
+                              label: 'Avatar 3D',
+                              icon: Icons.view_in_ar_rounded,
+                              selected: _show3dAvatar,
+                              brand: brand,
+                              onTap: () {
+                                AppTheme.tap();
+                                setState(() => _show3dAvatar = true);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 12),
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 340),
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           final cardW = constraints.maxWidth;
-                          final minCardH = cardW * 1.42;
+                          final minCardH = cardW * 1.38;
                           final fallbackSize = Size(cardW, minCardH);
                           return MouseRegion(
                             onHover: (e) => _updateTilt(e.localPosition, fallbackSize),
@@ -245,7 +290,9 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
                               onPointerCancel: (_) => _resetTilt(),
                               child: TweenAnimationBuilder<Offset>(
                                 tween: Tween(begin: Offset.zero, end: Offset(_tiltX, _tiltY)),
-                                duration: const Duration(milliseconds: 140),
+                                duration: MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 140),
                                 curve: Curves.easeOutCubic,
                                 builder: (_, tilt, child) {
                                   final m = Matrix4.identity()
@@ -263,10 +310,12 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
                                       tiltY: tilt.dy,
                                       user: user,
                                       ratings: ratings,
+                                      ranks: ranks,
                                       bestRank: bestRank,
                                       progress: progress,
                                       streak: streak,
                                       activeOrg: activeOrg,
+                                      show3dAvatar: _show3dAvatar,
                                     ),
                                   );
                                 },
@@ -277,7 +326,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 18),
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 380),
@@ -290,10 +339,75 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 14),
+                  Text(
+                    _show3dAvatar
+                        ? 'Tu avatar 3D metálico refleja el rango de cada grupo muscular.'
+                        : 'Arrastra o mueve el cursor sobre tu carta para activar el reflejo holográfico 3D.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                  ),
                 ],
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _CardModeTab extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final BrandTheme brand;
+  final VoidCallback onTap;
+
+  const _CardModeTab({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.brand,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected ? brand.onBrandGradient : AppTheme.textSecondary;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return Expanded(
+      child: Pressable(
+        onTap: onTap,
+        pressedScale: 0.97,
+        child: AnimatedContainer(
+          duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            gradient: selected ? brand.brandGradient : null,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          alignment: Alignment.center,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: fg),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -307,10 +421,12 @@ class _HoloCardSurface extends StatelessWidget {
   final double tiltY;
   final UserProfile user;
   final AthleteRatings ratings;
+  final List<UserRank> ranks;
   final UserRank? bestRank;
   final Progress? progress;
   final Streak? streak;
   final OrganizationSummary? activeOrg;
+  final bool show3dAvatar;
 
   const _HoloCardSurface({
     super.key,
@@ -320,23 +436,26 @@ class _HoloCardSurface extends StatelessWidget {
     required this.tiltY,
     required this.user,
     required this.ratings,
+    required this.ranks,
     required this.bestRank,
     required this.progress,
     required this.streak,
     this.activeOrg,
+    this.show3dAvatar = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final orgColor = activeOrg != null
-        ? ensureDarkSurfaceLegibility(parseHexColor(activeOrg!.brandColor, fallback: AppTheme.primary))
+        ? ensureDarkSurfaceLegibility(parseHexColor(activeOrg!.brandColor, fallback: brand.primary))
         : null;
     final tierColor = bestRank != null
         ? RankInfo.of(bestRank!.currentRank).style.main
-        : (orgColor ?? AppTheme.accent);
+        : (orgColor ?? brand.secondary);
     final tierGlow = bestRank != null
         ? RankInfo.of(bestRank!.currentRank).style.glow
-        : (orgColor ?? AppTheme.primary);
+        : (orgColor ?? brand.primary);
     final league = progress != null ? leagueStyle(progress!.league).label : 'Bronce';
 
     final shimmerAlignStart = Alignment(-1.2 + tiltY * 3.5, -1.2 - tiltX * 3.5);
@@ -352,8 +471,8 @@ class _HoloCardSurface extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: [
             tierColor.withValues(alpha: 0.95),
-            orgColor ?? AppTheme.primary,
-            AppTheme.accent,
+            orgColor ?? brand.primary,
+            brand.secondary,
             tierGlow,
           ],
         ),
@@ -481,92 +600,136 @@ class _HoloCardSurface extends StatelessWidget {
 
                     const SizedBox(height: 12),
 
-                    // Center avatar halo + name + archetype + club badge
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(3.5),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            gradient: LinearGradient(
-                              colors: [tierColor, orgColor ?? AppTheme.accent, AppTheme.hot],
-                            ),
-                            boxShadow: [
-                              BoxShadow(color: tierColor.withValues(alpha: 0.45), blurRadius: 20),
-                            ],
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.all(3),
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Color(0xFF0E1328),
-                            ),
-                            child: AvatarWidget(
-                              imageUrl: user.profileImageUrl,
-                              name: user.name,
-                              radius: 42,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          user.name.toUpperCase(),
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTheme.display(28),
-                        ),
-                        Text(
-                          ratings.archetype,
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.4,
-                            color: AppTheme.accent,
-                          ),
-                        ),
-                        if (activeOrg != null && activeOrg!.name.trim().isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: (orgColor ?? AppTheme.primary).withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: (orgColor ?? AppTheme.primary).withValues(alpha: 0.65),
-                              ),
-                            ),
-                            child: Row(
+                    // Center: Holographic Card Face OR 3D Metallic Muscle Rank Avatar
+                    AnimatedSwitcher(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 260),
+                      child: show3dAvatar
+                          ? Column(
+                              key: const ValueKey('avatar-3d'),
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
-                                  Icons.apartment_rounded,
-                                  size: 12,
-                                  color: orgColor ?? AppTheme.primary,
+                                AnatomyViewer3D.ranks(
+                                  {for (final r in ranks) r.muscleGroup: r.currentRank},
+                                  height: 235,
+                                  compact: true,
+                                  interactive: false,
+                                  autoRotate: true,
+                                  showControls: false,
+                                  accentColor: tierColor,
                                 ),
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Text(
-                                    activeOrg!.name.toUpperCase(),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 0.8,
-                                      color: orgColor ?? AppTheme.primary,
-                                    ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  user.name.toUpperCase(),
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.display(24),
+                                ),
+                                Text(
+                                  ranks.isEmpty
+                                      ? 'AVATAR 3D · SIN RANGOS AÚN'
+                                      : 'AVATAR 3D · ${ranks.length} ${ranks.length == 1 ? 'MÚSCULO RANQUEADO' : 'MÚSCULOS RANQUEADOS'}',
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.1,
+                                    color: tierColor,
                                   ),
                                 ),
                               ],
+                            )
+                          : Column(
+                              key: const ValueKey('card-face'),
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(3.5),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    gradient: LinearGradient(
+                                      colors: [tierColor, orgColor ?? brand.secondary, AppTheme.hot],
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(color: tierColor.withValues(alpha: 0.45), blurRadius: 20),
+                                    ],
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(3),
+                                    decoration: const BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Color(0xFF0E1328),
+                                    ),
+                                    child: AvatarWidget(
+                                      imageUrl: user.profileImageUrl,
+                                      name: user.name,
+                                      radius: 42,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  user.name.toUpperCase(),
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.display(28),
+                                ),
+                                Text(
+                                  ratings.archetype,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.4,
+                                    color: brand.secondary,
+                                  ),
+                                ),
+                                if (activeOrg != null && activeOrg!.name.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: (orgColor ?? brand.primary).withValues(alpha: 0.2),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: (orgColor ?? brand.primary).withValues(alpha: 0.65),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.apartment_rounded,
+                                          size: 12,
+                                          color: orgColor ?? brand.primary,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            activeOrg!.name.toUpperCase(),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w800,
+                                              letterSpacing: 0.8,
+                                              color: orgColor ?? brand.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
-                          ),
-                        ],
-                      ],
                     ),
 
                     const SizedBox(height: 12),
@@ -594,7 +757,7 @@ class _HoloCardSurface extends StatelessWidget {
                             _CardChip(
                               icon: Icons.fitness_center_rounded,
                               text: '${user.totalWorkouts} ENTRENOS',
-                              color: AppTheme.accent,
+                              color: brand.secondary,
                             ),
                           ],
                         ),
@@ -604,9 +767,9 @@ class _HoloCardSurface extends StatelessWidget {
                         Row(
                           children: [
                             _StatPill('FUE', ratings.strength, AppTheme.fire),
-                            _StatPill('VOL', ratings.volume, AppTheme.primary),
+                            _StatPill('VOL', ratings.volume, brand.primary),
                             _StatPill('CON', ratings.consistency, AppTheme.success),
-                            _StatPill('SIM', ratings.symmetry, AppTheme.accent),
+                            _StatPill('SIM', ratings.symmetry, brand.secondary),
                           ],
                         ),
                       ],
