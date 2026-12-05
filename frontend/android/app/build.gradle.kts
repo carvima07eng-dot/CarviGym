@@ -51,6 +51,13 @@ android {
             "!*.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*pose_landmark_detector_full_f16_inf.tflite"
     }
 
+    packaging {
+        jniLibs {
+            // Strip orphan x86/x86_64 plugin native libs that lack libflutter.so
+            excludes += setOf("**/x86/**", "**/x86_64/**")
+        }
+    }
+
     defaultConfig {
         applicationId = "com.carvigym.app"
         minSdk = flutter.minSdkVersion
