@@ -97,6 +97,7 @@ public class SecurityConfig {
                                     "/api/auth/logout")
                             .permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
+                            .requestMatchers(HttpMethod.HEAD, "/api/health", "/uploads/**", "/download/**").permitAll()
                             .requestMatchers(HttpMethod.POST, "/internal/shutdown").permitAll()
                             .requestMatchers("/ws/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/uploads/**", "/download/**").permitAll()
