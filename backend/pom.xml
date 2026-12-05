@@ -13,7 +13,7 @@
 
     <groupId>com.carvigym</groupId>
     <artifactId>carvigym-api</artifactId>
-    <version>3.0.0</version>
+    <version>4.0.0</version>
     <name>CarviGym API</name>
     <description>CarviGym - Fitness Training &amp; Social Platform</description>
 

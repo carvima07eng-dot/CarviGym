@@ -7,6 +7,7 @@ import com.carvigym.api.live.dto.LiveStatusDTO;
 import com.carvigym.api.live.dto.LiveUpdateDTO;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.workout.dto.WorkoutSetDTO;
+import com.carvigym.api.workout.entity.SetType;
 import com.carvigym.api.workout.entity.Workout;
 import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutRepository;
@@ -53,8 +54,20 @@ public class LiveWorkoutService {
     }
 
     public LiveUpdateDTO buildSetAddedUpdate(Workout workout, WorkoutSet set, User user) {
+        return buildSetEventUpdate("SET_ADDED", workout, set, user);
+    }
+
+    public LiveUpdateDTO buildSetUpdatedUpdate(Workout workout, WorkoutSet set, User user) {
+        return buildSetEventUpdate("SET_UPDATED", workout, set, user);
+    }
+
+    public LiveUpdateDTO buildSetDeletedUpdate(Workout workout, WorkoutSet set, User user) {
+        return buildSetEventUpdate("SET_DELETED", workout, set, user);
+    }
+
+    private LiveUpdateDTO buildSetEventUpdate(String eventType, Workout workout, WorkoutSet set, User user) {
         LiveUpdateDTO update = new LiveUpdateDTO();
-        update.setType("SET_ADDED");
+        update.setType(eventType);
         update.setWorkoutId(workout.getId());
         update.setUserId(user.getId());
         update.setUsername(user.getUsername());
@@ -62,9 +75,13 @@ public class LiveWorkoutService {
         update.setExerciseName(set.getExercise().getName());
         update.setWeight(set.getWeight());
         update.setReps(set.getReps());
+        update.setRpe(set.getRpe());
+        update.setSetType(set.getSetType() != null ? set.getSetType() : SetType.NORMAL);
+        update.setSupersetGroup(set.getSupersetGroup());
+        update.setNotes(set.getNotes());
         update.setEstimated1RM(set.getEstimated1RM());
         update.setElapsedSeconds(Math.max(0, Duration.between(workout.getStartedAt(), LocalDateTime.now()).getSeconds()));
-        update.setTotalVolume(workout.getTotalVolume());
+        update.setTotalVolume(workingVolumeOf(workout));
         return update;
     }
 
@@ -74,7 +91,7 @@ public class LiveWorkoutService {
         update.setWorkoutId(workout.getId());
         update.setUserId(user.getId());
         update.setUsername(user.getUsername());
-        update.setTotalVolume(workout.getTotalVolume());
+        update.setTotalVolume(workingVolumeOf(workout));
         int minutes = workout.getDurationMinutes() != null ? workout.getDurationMinutes() : 0;
         update.setElapsedSeconds(minutes * 60L);
         return update;
@@ -104,15 +121,17 @@ public class LiveWorkoutService {
                         .exerciseName(s.getExercise().getName())
                         .muscleGroup(s.getExercise().getMuscleGroup().name())
                         .setNumber(s.getSetNumber()).weight(s.getWeight())
-                        .reps(s.getReps()).rpe(s.getRpe()).estimated1RM(s.getEstimated1RM())
+                        .reps(s.getReps()).rpe(s.getRpe())
+                        .setType(s.getSetType() != null ? s.getSetType() : SetType.NORMAL)
+                        .supersetGroup(s.getSupersetGroup())
+                        .notes(s.getNotes())
+                        .estimated1RM(s.getEstimated1RM())
                         .formScore(s.getFormScore()).verified(Boolean.TRUE.equals(s.getVerified()))
                         .avgVelocity(s.getAvgVelocity()).formFeedback(s.getFormFeedback())
                         .completedAt(s.getCompletedAt()).build())
                 .collect(Collectors.toList());
 
-        double volume = workout.getTotalVolume() != null
-                ? workout.getTotalVolume()
-                : workout.getSets().stream().mapToDouble(s -> s.getWeight() * s.getReps()).sum();
+        double volume = workingVolumeOf(workout);
 
         return LiveStatusDTO.builder()
                 .workoutId(workout.getId()).userId(workout.getUser().getId())
@@ -120,5 +139,15 @@ public class LiveWorkoutService {
                 .startedAt(workout.getStartedAt()).elapsedSeconds(elapsed)
                 .totalSets(workout.getSets().size())
                 .totalVolume(volume).recentSets(recentSets).build();
+    }
+
+    private static double workingVolumeOf(Workout workout) {
+        if (workout.getTotalVolume() != null) {
+            return workout.getTotalVolume();
+        }
+        return workout.getSets().stream()
+                .filter(WorkoutSet::isWorkingSet)
+                .mapToDouble(s -> s.getWeight() * s.getReps())
+                .sum();
     }
 }

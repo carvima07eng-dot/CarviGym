@@ -1,5 +1,6 @@
 package com.carvigym.api.organization.service;
 
+import com.carvigym.api.boss.repository.BossDamageLogRepository;
 import com.carvigym.api.boss.service.BossFightService;
 import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
@@ -92,6 +93,7 @@ public class DemoSandboxSeeder {
     private final CoachingNoteRepository coachingNoteRepository;
     private final ChallengeService challengeService;
     private final BossFightService bossFightService;
+    private final BossDamageLogRepository bossDamageLogRepository;
 
     public void populateDemoOrganization(Organization org, User owner, LocalDateTime now) {
         boolean corp = org.getOrgType() == OrganizationType.CORPORATE;
@@ -291,12 +293,12 @@ public class DemoSandboxSeeder {
                     w.setSets(List.of(
                             WorkoutSet.builder()
                                     .workout(w).exercise(defaults.get(0)).setNumber(1)
-                                    .weight(90.0).reps(8).rpe(8).estimated1RM(114.0)
+                                    .weight(90.0).reps(8).rpe(8.0).estimated1RM(114.0)
                                     .formScore(92).verified(true).avgVelocity(0.68)
                                     .completedAt(now.minusDays(1).minusMinutes(25)).build(),
                             WorkoutSet.builder()
                                     .workout(w).exercise(defaults.get(1)).setNumber(1)
-                                    .weight(60.0).reps(10).rpe(8).estimated1RM(80.0)
+                                    .weight(60.0).reps(10).rpe(8.0).estimated1RM(80.0)
                                     .formScore(89).verified(true).avgVelocity(0.71)
                                     .completedAt(now.minusDays(1).minusMinutes(10)).build()
                     ));
@@ -318,22 +320,27 @@ public class DemoSandboxSeeder {
                 .updatedAt(now.minusDays(1))
                 .build());
 
-        bossFightService.seedDemoClubHit(mateo, 4200.0, true, true,
-                "¡CRÍTICO + TÉCNICA! Mateo Serrano infligió -4200 HP (1 PR)");
-        bossFightService.seedDemoClubHit(byUsername.get("demo_lucia"), 3150.0, false, true,
-                "Técnica verificada x1.25 · Lucía Mendoza infligió -3150 HP");
+        if (bossDamageLogRepository.countByUserId(mateo.getId()) == 0) {
+            bossFightService.seedDemoClubHit(mateo, 4200.0, true, true,
+                    "¡CRÍTICO + TÉCNICA! Mateo Serrano infligió -4200 HP (1 PR)");
+        }
+        User lucia = byUsername.get("demo_lucia");
+        if (lucia != null && bossDamageLogRepository.countByUserId(lucia.getId()) == 0) {
+            bossFightService.seedDemoClubHit(lucia, 3150.0, false, true,
+                    "Técnica verificada x1.25 · Lucía Mendoza infligió -3150 HP");
+        }
 
         challengeService.createOrganizationChallenge(
                 org, owner,
                 corp ? "Reto 50.000 Pasos por Departamentos" : "Reto Constancia del Club",
                 corp ? "Acumula pasos y check-ins de bienestar junto a tu departamento esta quincena."
-                        : "Registra 12 visitas al club en 14 días para desbloquear +200 XP.",
+                        : "Registra 12 visitas al club en 14 días para probar el reto interno del club.",
                 corp ? ChallengeService.METRIC_TOTAL_STEPS : ChallengeService.METRIC_CLUB_CHECKINS,
                 corp ? "DEPARTMENT" : "INDIVIDUAL",
                 LocalDate.now().minusDays(3),
                 LocalDate.now().plusDays(11),
                 corp ? 50000.0 : 12.0,
-                200,
+                0,
                 true
         );
     }

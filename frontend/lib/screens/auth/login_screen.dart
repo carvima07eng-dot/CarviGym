@@ -6,6 +6,7 @@ import '../../config/theme.dart';
 import '../../features/anatomy3d/anatomy3d.dart';
 import '../../providers/auth_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../services/screen_security_service.dart';
 import '../../widgets/common/server_settings.dart';
 import '../../widgets/ui/aurora_background.dart';
 import '../../widgets/ui/ui.dart';
@@ -22,9 +23,32 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _passwordCtrl = TextEditingController();
   bool _obscure = true;
   bool _loading = false;
+  bool _disposed = false;
+  Future<void> Function()? _releaseScreenSecurity;
+
+  @override
+  void initState() {
+    super.initState();
+    _acquireScreenSecurity();
+  }
+
+  Future<void> _acquireScreenSecurity() async {
+    final disposer = await ref.read(screenSecurityServiceProvider).acquire();
+    if (_disposed) {
+      await disposer();
+    } else {
+      _releaseScreenSecurity = disposer;
+    }
+  }
 
   @override
   void dispose() {
+    _disposed = true;
+    final release = _releaseScreenSecurity;
+    _releaseScreenSecurity = null;
+    if (release != null) {
+      release();
+    }
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
@@ -163,7 +187,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          'CARVIGYM v3.0 · MOTOR ANATÓMICO 3D',
+                          'CARVIGYM · MOTOR ANATÓMICO 3D',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -271,10 +295,24 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 )
               : Center(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
+                    padding: EdgeInsets.all(
+                      MediaQuery.sizeOf(context).width < 400 ? 16 : 24,
+                    ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 440),
-                      child: _buildLoginForm(brand, disableAnimations: disableAnimations),
+                      child: AppCard(
+                        key: const Key('login_mobile_glass_card'),
+                        variant: AppCardVariant.glass,
+                        padding: EdgeInsets.all(
+                          MediaQuery.sizeOf(context).width < 400 ? 20 : 26,
+                        ),
+                        margin: EdgeInsets.zero,
+                        glow: brand.primary,
+                        child: _buildLoginForm(
+                          brand,
+                          disableAnimations: disableAnimations,
+                        ),
+                      ),
                     ),
                   ),
                 ),

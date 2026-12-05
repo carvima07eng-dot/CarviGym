@@ -262,6 +262,7 @@ class _FakeOrgRepo extends OrganizationRepository {
     int orgId, {
     String? department,
     bool? shareWellnessAggregate,
+    bool? shareWellnessWithCoach,
   }) async {
     lastGdprShare = shareWellnessAggregate;
     return OrganizationMemberItem.fromJson({
@@ -272,6 +273,7 @@ class _FakeOrgRepo extends OrganizationRepository {
       'membershipStatus': 'ACTIVE',
       'department': department ?? 'Ingeniería',
       'shareWellnessAggregate': shareWellnessAggregate ?? false,
+      'shareWellnessWithCoach': shareWellnessWithCoach ?? false,
     });
   }
 
@@ -390,6 +392,7 @@ class _FakeCoachingRepo extends CoachingRepository {
     int? targetProteinG,
     String? bodyGoalSummary,
     String? goalTargetDate,
+    Set<String>? clearFields,
   }) async {
     lastWeightKg = targetWeightKg;
     lastCalories = targetCalories;
@@ -1654,7 +1657,7 @@ void main() {
 
       wsHolder.setState(WebSocketConnectionState.connected);
       wsHolder.emit(
-        '/topic/org/2',
+        '/topic/org/2/staff',
         jsonEncode({
           'organizationId': 2,
           'eventType': 'CHECK_IN',
@@ -1664,7 +1667,7 @@ void main() {
         }),
       );
       // Malformed JSON frame must NOT throw
-      wsHolder.emit('/topic/org/2', '{bad-json');
+      wsHolder.emit('/topic/org/2/staff', '{bad-json');
       await tester.pump();
       expect(find.text('En vivo'), findsOneWidget);
       expect(find.text('41 / 80 personas'), findsOneWidget);
@@ -1678,7 +1681,7 @@ void main() {
       expect(tester.takeException(), isNull);
       await _cleanup(tester);
 
-      // 2. GymWallboardScreen live STOMP /topic/org/2 + /topic/boss defeat + malformed JSON
+      // 2. GymWallboardScreen live STOMP /topic/org/2/public ONLY (never /topic/boss or /staff) + malformed JSON
       final wsHolder2 = _TestWsHarness();
       await _pumpViewport(
         tester,
@@ -1696,16 +1699,17 @@ void main() {
 
       wsHolder2.setState(WebSocketConnectionState.connected);
       wsHolder2.emit(
-        '/topic/org/2',
+        '/topic/org/2/public',
         jsonEncode({
           'organizationId': 2,
           'eventType': 'CHECK_IN',
-          'summary': 'Ana entró al club',
+          'summary': 'Aforo actualizado',
           'liveOccupancy': 52,
           'occupancyPercent': 65,
         }),
       );
-      wsHolder2.emit('/topic/org/2', 'not-json');
+      wsHolder2.emit('/topic/org/2/public', 'not-json');
+      // Cross-club /topic/boss events MUST be ignored on Wallboard (security channel split)
       wsHolder2.emit(
         '/topic/boss',
         jsonEncode({
@@ -1724,14 +1728,12 @@ void main() {
           'headline': '¡Victoria épica del club!',
         }),
       );
-      wsHolder2.emit('/topic/boss', '{malformed');
       await tester.pump();
 
       expect(find.text('EN VIVO'), findsOneWidget);
       expect(find.text('Aforo 52/80'), findsOneWidget);
       expect(find.text('65%'), findsOneWidget);
-      expect(find.text('¡DERROTADO!'), findsOneWidget);
-      expect(find.text('¡Victoria épica del club!'), findsOneWidget);
+      expect(find.text('¡Victoria épica del club!'), findsNothing);
       expect(tester.takeException(), isNull);
       await _cleanup(tester);
     });
@@ -2356,7 +2358,12 @@ void main() {
       expect(find.text('Transferir propiedad'), findsOneWidget);
       await tester.tap(find.text('Transferir propiedad'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Transferir propiedad'));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+          matching: find.text('Transferir propiedad'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(fakeRepo.transferOwnershipCalls, 1);
 
@@ -2365,7 +2372,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Dar de baja'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Dar de baja'));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+          matching: find.text('Dar de baja'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(fakeRepo.removeMemberCalls, 1);
 

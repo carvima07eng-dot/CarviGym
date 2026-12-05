@@ -20,6 +20,7 @@ public class B2bDashboardDTO {
     private long expiredMembers;
     private Double estimatedMrrEur;
     private Double mrrAtRiskEur;
+    private Double recoverableExpiredMrrEur;
     private Double saasPlanMonthlyEur;
     private long liveOccupancy;
     private int occupancyPercent;

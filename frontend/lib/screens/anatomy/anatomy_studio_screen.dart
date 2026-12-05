@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +9,7 @@ import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/exercise.dart';
 import '../../models/ranking.dart';
 import '../../models/recovery.dart';
+import '../../providers/avatar_morphology_provider.dart';
 import '../../providers/exercise_provider.dart';
 import '../../providers/ranking_provider.dart';
 import '../../providers/stats_provider.dart';
@@ -73,6 +75,10 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
         ExerciseEquipment.pullUpRig => 'Barra fija',
         ExerciseEquipment.bench => 'Banco / Máquina',
         ExerciseEquipment.bodyweight => 'Peso corporal',
+        ExerciseEquipment.inclineBenchDumbbells => 'Banco Inclinado + Mancuernas',
+        ExerciseEquipment.benchDumbbells => 'Banco + Mancuernas',
+        ExerciseEquipment.cableMachine => 'Polea / Cable',
+        ExerciseEquipment.dipStation => 'Paralelas',
       };
 
   static List<String> _cuesForExercise(
@@ -88,7 +94,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
       if (_norm(entry.key) == normName) return entry.value;
     }
 
-    // Canonical seeded cues for all 15 3D exercise animations
+    // Canonical seeded cues for all 27 3D exercise animations
     return switch (fallbackType) {
       ExerciseAnimationType.squat => exerciseCues['Sentadilla']!,
       ExerciseAnimationType.benchPress => exerciseCues['Press Banca']!,
@@ -113,6 +119,25 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
       ExerciseAnimationType.corePlankCrunch => exerciseCues['Plancha']!,
       ExerciseAnimationType.calfRaise =>
         exerciseCues['Elevación de Gemelos de Pie']!,
+      ExerciseAnimationType.inclineBenchPress =>
+        exerciseCues['Press Inclinado Mancuernas']!,
+      ExerciseAnimationType.romanianDeadlift =>
+        exerciseCues['Peso Muerto Rumano']!,
+      ExerciseAnimationType.hipThrust => exerciseCues['Hip Thrust']!,
+      ExerciseAnimationType.bulgarianSplitSquat =>
+        exerciseCues['Sentadilla Búlgara']!,
+      ExerciseAnimationType.latPulldown => exerciseCues['Jalón al Pecho']!,
+      ExerciseAnimationType.seatedCableRow => exerciseCues['Remo en Máquina']!,
+      ExerciseAnimationType.cableChestFly => exerciseCues['Cruces en Polea']!,
+      ExerciseAnimationType.cableTricepPushdown =>
+        exerciseCues['Extensiones en Polea']!,
+      ExerciseAnimationType.facePull => exerciseCues['Face Pull']!,
+      ExerciseAnimationType.parallelBarDips =>
+        exerciseCues['Fondos en Paralelas']!,
+      ExerciseAnimationType.hangingLegRaise =>
+        exerciseCues['Elevación de Piernas']!,
+      ExerciseAnimationType.shrugs =>
+        exerciseCues['Encogimientos con Mancuernas']!,
     };
   }
 
@@ -129,6 +154,8 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
         (type == ExerciseAnimationType.pullUp ||
             type == ExerciseAnimationType.pushUp ||
             type == ExerciseAnimationType.corePlankCrunch ||
+            type == ExerciseAnimationType.parallelBarDips ||
+            type == ExerciseAnimationType.hangingLegRaise ||
             n.contains('flexion') ||
             n.contains('dominada') ||
             n.contains('plancha') ||
@@ -150,8 +177,18 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
       ExerciseAnimationType.squat => (weight: 100.0, reps: 5, bar: 20.0),
       ExerciseAnimationType.benchPress => (weight: 80.0, reps: 6, bar: 20.0),
       ExerciseAnimationType.deadlift => (weight: 120.0, reps: 5, bar: 20.0),
+      ExerciseAnimationType.romanianDeadlift => (weight: 90.0, reps: 8, bar: 20.0),
+      ExerciseAnimationType.hipThrust => (weight: 100.0, reps: 8, bar: 20.0),
       ExerciseAnimationType.overheadPress => (weight: 50.0, reps: 6, bar: 20.0),
       ExerciseAnimationType.barbellRow => (weight: 70.0, reps: 8, bar: 20.0),
+      ExerciseAnimationType.inclineBenchPress => (weight: 30.0, reps: 8, bar: 0.0),
+      ExerciseAnimationType.bulgarianSplitSquat => (weight: 24.0, reps: 8, bar: 0.0),
+      ExerciseAnimationType.latPulldown => (weight: 55.0, reps: 10, bar: 0.0),
+      ExerciseAnimationType.seatedCableRow => (weight: 55.0, reps: 10, bar: 0.0),
+      ExerciseAnimationType.cableChestFly => (weight: 20.0, reps: 12, bar: 0.0),
+      ExerciseAnimationType.cableTricepPushdown => (weight: 25.0, reps: 12, bar: 0.0),
+      ExerciseAnimationType.facePull => (weight: 20.0, reps: 12, bar: 0.0),
+      ExerciseAnimationType.shrugs => (weight: 36.0, reps: 12, bar: 0.0),
       _ => (weight: 30.0, reps: 10, bar: 0.0),
     };
     return noBarbell
@@ -161,13 +198,26 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
 
   static String _presetSearchHaystack(ExerciseAnimationType anim) {
     final extra = switch (anim) {
-      ExerciseAnimationType.corePlankCrunch => 'plancha plank abs abdomen core',
-      ExerciseAnimationType.deadlift => 'rdl rumano convencional bisagra',
+      ExerciseAnimationType.corePlankCrunch =>
+        'plancha plank abs abdomen core dead bug pallof bird dog hollow',
+      ExerciseAnimationType.deadlift => 'convencional bisagra peso muerto',
+      ExerciseAnimationType.romanianDeadlift => 'rdl rumano femoral isquios bisagra',
+      ExerciseAnimationType.hipThrust => 'hip thrust puente gluteo cadera',
+      ExerciseAnimationType.bulgarianSplitSquat => 'bulgara split squat pierna cuadriceps',
+      ExerciseAnimationType.inclineBenchPress => 'inclinado pecho superior mancuernas',
+      ExerciseAnimationType.latPulldown => 'jalon pulldown dorsales polea pullover',
+      ExerciseAnimationType.seatedCableRow => 'remo sentado polea baja gironda espalda',
+      ExerciseAnimationType.cableChestFly => 'cruces aperturas polea pecho crossover fly',
+      ExerciseAnimationType.cableTricepPushdown => 'extension polea pushdown cuerda triceps',
+      ExerciseAnimationType.facePull => 'face pull hombro posterior deltoides trapecio',
+      ExerciseAnimationType.parallelBarDips => 'fondos paralelas dips pecho triceps',
+      ExerciseAnimationType.hangingLegRaise => 'elevacion piernas colgado abdomen barra',
+      ExerciseAnimationType.shrugs => 'encogimientos shrugs trapecio hombros',
       ExerciseAnimationType.bicepCurl => 'curl biceps brazo',
-      ExerciseAnimationType.tricepExtension => 'triceps extension frances polea',
+      ExerciseAnimationType.tricepExtension => 'triceps extension frances',
       ExerciseAnimationType.legExtension => 'extension cuadriceps pierna',
       ExerciseAnimationType.calfRaise => 'gemelos pantorrilla soleo',
-      ExerciseAnimationType.pullUp => 'dominadas jalon espalda dorsales',
+      ExerciseAnimationType.pullUp => 'dominadas espalda dorsales barra fija',
       _ => '',
     };
     final muscles = [
@@ -269,6 +319,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
     final recoveryAsync = ref.watch(recoveryProvider);
     final ranksAsync = ref.watch(myRanksProvider);
     final exercisesAsync = ref.watch(allExercisesProvider);
+    final morphology = ref.watch(avatarMorphologyProvider);
 
     final recoveryObj = recoveryAsync.valueOrNull;
     final recoveryByNorm = <String, MuscleRecovery>{
@@ -303,6 +354,10 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
         : AnatomyMuscleGroups.fromBackendCode(_selectedMuscle!);
 
     final viewerHeight = isDesktop ? 480.0 : 390.0;
+    final targetYaw =
+        (selectedNorm != null && AnatomyMuscleGroups.posterior.contains(selectedNorm))
+            ? math.pi
+            : 0.0;
 
     final Widget viewer = switch (_mode) {
       _AnatomyLayerMode.recovery => AnatomyViewer3D.recovery(
@@ -310,6 +365,10 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
           selectedMuscle: selectedNorm,
           height: viewerHeight,
           accentColor: brand.primary,
+          initialYaw: targetYaw,
+          morphology: morphology,
+          showCallouts: true,
+          enableAmbientPulse: true,
           onMuscleTap: (muscle) => setState(() => _selectedMuscle = muscle),
         ),
       _AnatomyLayerMode.ranks => AnatomyViewer3D.ranks(
@@ -317,6 +376,10 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
           selectedMuscle: selectedNorm,
           height: viewerHeight,
           accentColor: brand.primary,
+          initialYaw: targetYaw,
+          morphology: morphology,
+          showCallouts: true,
+          enableAmbientPulse: true,
           onMuscleTap: (muscle) => setState(() => _selectedMuscle = muscle),
         ),
       _AnatomyLayerMode.explore => selectedNorm != null
@@ -327,12 +390,20 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
               selectedMuscle: selectedNorm,
               height: viewerHeight,
               accentColor: brand.primary,
+              initialYaw: targetYaw,
+              morphology: morphology,
+              showCallouts: true,
+              enableAmbientPulse: true,
               onMuscleTap: (muscle) => setState(() => _selectedMuscle = muscle),
             )
           : AnatomyViewer3D(
               selectedMuscle: null,
               height: viewerHeight,
               accentColor: brand.primary,
+              initialYaw: targetYaw,
+              morphology: morphology,
+              showCallouts: true,
+              enableAmbientPulse: true,
               onMuscleTap: (muscle) => setState(() => _selectedMuscle = muscle),
             ),
     };
@@ -376,32 +447,34 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        AnimatedSwitcher(
-          duration: disableAnimations
-              ? Duration.zero
-              : const Duration(milliseconds: 220),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          child: KeyedSubtree(
-            key: ValueKey(_mode),
-            child: viewer,
-          ),
-        ),
         const SizedBox(height: 10),
-        AppCard(
-          variant: AppCardVariant.subtle,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          margin: EdgeInsets.zero,
-          child: AnimatedSwitcher(
-            duration: disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 200),
-            child: _mode == _AnatomyLayerMode.ranks
-                ? const _RankTierLegend(key: ValueKey('rank-legend'))
-                : const RecoveryLegend(key: ValueKey('recovery-legend')),
-          ),
+        _MorphologySelectorBar(
+          selected: morphology,
+          brand: brand,
+          onSelect: (m) {
+            AppTheme.tap();
+            ref.read(avatarMorphologyProvider.notifier).setMorphology(m);
+          },
         ),
+        const SizedBox(height: 12),
+        // Preserve user 3D orbit & X-Ray state seamlessly across Recovery / Ranks / Explore modes!
+        viewer,
+        if (_mode != _AnatomyLayerMode.explore) ...[
+          const SizedBox(height: 10),
+          AppCard(
+            variant: AppCardVariant.subtle,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            margin: EdgeInsets.zero,
+            child: AnimatedSwitcher(
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 200),
+              child: _mode == _AnatomyLayerMode.ranks
+                  ? const _RankTierLegend(key: ValueKey('rank-legend'))
+                  : const RecoveryLegend(key: ValueKey('recovery-legend')),
+            ),
+          ),
+        ],
       ],
     );
 
@@ -936,6 +1009,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
     bool isDesktop,
   ) {
     final allExercises = ref.watch(allExercisesProvider).valueOrNull ?? const [];
+    final morphology = ref.watch(avatarMorphologyProvider);
     final normQuery = _norm(_bioQuery);
     final tokens = normQuery
         .split(RegExp(r'[\s/]+'))
@@ -1082,6 +1156,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
       animationType: activeCatalog == null ? activeType : null,
       height: demoHeight,
       accentColor: brand.primary,
+      morphology: morphology,
     );
 
     final coachingCard = AppCard(
@@ -1173,7 +1248,6 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
             icon: Icons.videocam_rounded,
             height: 50,
             onPressed: () {
-              AppTheme.impact();
               GoRouter.maybeOf(context)?.push(
                 '/form-scanner',
                 extra: FormScannerArgs(
@@ -1429,4 +1503,79 @@ class _RankTierLegend extends StatelessWidget {
             ),
         ],
       );
+}
+
+class _MorphologySelectorBar extends StatelessWidget {
+  final AvatarMorphology selected;
+  final BrandTheme brand;
+  final ValueChanged<AvatarMorphology> onSelect;
+
+  const _MorphologySelectorBar({
+    required this.selected,
+    required this.brand,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Row(
+        children: [
+          for (final morph in AvatarMorphology.values)
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: Key('anatomy_morph_${morph.name}'),
+                  onTap: () => onSelect(morph),
+                  borderRadius: BorderRadius.circular(9),
+                  child: AnimatedContainer(
+                    duration: disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: selected == morph
+                          ? brand.primary.withValues(alpha: 0.20)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: selected == morph
+                            ? brand.primary.withValues(alpha: 0.72)
+                            : Colors.transparent,
+                      ),
+                    ),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          morph.label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: selected == morph
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: selected == morph
+                                ? AppTheme.textPrimary
+                                : AppTheme.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

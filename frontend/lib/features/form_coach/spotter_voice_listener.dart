@@ -127,10 +127,82 @@ class SpotterCommandParser {
           'modo ',
           'vamos con ',
         ])) {
+      // Specific lower-body & isolation profiles BEFORE generic curl/press/squat!
+      if (_containsAny(q, [
+        'curl femoral',
+        'curl de femoral',
+        'leg curl',
+        'femoral',
+        'isquio',
+      ])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.legCurl,
+          rawText: cleaned,
+        );
+      }
+      if (_containsAny(q, [
+        'extensiones de cuadriceps',
+        'extension de cuadriceps',
+        'extension cuadriceps',
+        'leg extension',
+        'cuadriceps',
+      ])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.legExtension,
+          rawText: cleaned,
+        );
+      }
+      if (_containsAny(q, [
+        'hip thrust',
+        'puente de gluteo',
+        'puente gluteo',
+        'puente de cadera',
+        'glute bridge',
+        'elevacion de cadera',
+      ])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.hipThrust,
+          rawText: cleaned,
+        );
+      }
+      if (_containsAny(q, [
+        'elevaciones laterales',
+        'elevacion lateral',
+        'lateral raise',
+        'pajaros',
+        'pajaro',
+        'vuelos laterales',
+        'vuelo lateral',
+        'rear delt',
+        'reverse fly',
+      ])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.lateralRaise,
+          rawText: cleaned,
+        );
+      }
+      if (_containsAny(q, ['plancha', 'plank', 'hollow', 'core'])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.plankCore,
+          rawText: cleaned,
+        );
+      }
       if (_containsAny(q, ['sentadilla', 'pierna', 'squat', 'prensa'])) {
         return SpotterVoiceIntent(
           type: SpotterCommandType.switchProfile,
           targetProfile: FormProfile.squat,
+          rawText: cleaned,
+        );
+      }
+      if (_containsAny(q, ['gluteo', 'puente'])) {
+        return SpotterVoiceIntent(
+          type: SpotterCommandType.switchProfile,
+          targetProfile: FormProfile.hipThrust,
           rawText: cleaned,
         );
       }
@@ -235,6 +307,9 @@ class SpotterCommandParser {
             'pon a cero',
             'reinicia el',
             'reiniciar el',
+            'reinicia la',
+            'reiniciar la',
+            'nueva serie',
             'reset',
           ])) {
         return SpotterVoiceIntent(
@@ -425,11 +500,52 @@ class SpotterCommandParser {
 /// 0 ms local safety/status answers and as an immediate offline fallback when
 /// the backend LLM is unreachable.
 class OfflineSpotterBrain {
+  static final List<RegExp> _negatedPainSpanPatterns = [
+    // "indoloro" / "indolora" contains substring "dolor"
+    RegExp(r'\bindolor[oa]s?\b'),
+    // "(ya) no / nunca / tampoco / ni (me/te/le/se) (esta) duele / doliendo / molesta"
+    RegExp(
+      r'\b(?:(?:ya\s+)?no|nunca|tampoco|ni)\s+(?:(?:me|te|le|se)\s+)?(?:esta\s+)?(?:duele|doliendo|molesta)\b',
+    ),
+    // "no tengo/siento/noto/hay (nada de / ningun(a)) dolor/molestia/lesion/pinchazo/mareo/calambre"
+    RegExp(
+      r'\bno\s+(?:tengo|siento|noto|hay)\s+(?:(?:nada\s+de|ningun[oa]?|un[oa]?)\s+)?(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|mareo\w*|calambre\w*)(?:\s+(?:ni|y)\s+(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|mareo\w*|calambre\w*))*\b',
+    ),
+    // "sin / cero / nada de / ningun(a) dolor/molestia/lesion/pinchazo/mareo/calambre (ni ...)"
+    RegExp(
+      r'\b(?:sin|cero|nada\s+de|ningun[oa]?)\s+(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|mareo\w*|calambre\w*)(?:\s+ni\s+(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|mareo\w*|calambre\w*))*\b',
+    ),
+    // "evitar / prevenir / prevencion de / para no tener (el/la/los/las/un/una/cualquier) dolor/molestia/lesion/pinchazo/tiron"
+    RegExp(
+      r'\b(?:evitar|prevenir|prevencion\s+de|para\s+no\s+tener)\s+(?:(?:el|la|los|las|un|una|cualquier)\s+)?(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|tiron\w*)(?:\s+(?:ni|y|o)\s+(?:dolor\w*|molestia\w*|lesion\w*|pinchazo\w*|tiron\w*))*\b',
+    ),
+    // "(para) no lesionar(me/te/se)"
+    RegExp(r'\b(?:para\s+no|no)\s+lesionar(?:me|te|se)?\b'),
+  ];
+
   /// Returns true when the athlete reports pain, pinching, dizziness, or injury.
   /// Always handled in 0 ms locally so the scanner auto-pauses immediately.
+  /// Strips negated & preventative Spanish spans (e.g. "ya no me duele",
+  /// "sin dolor ni molestias", "evitar un dolor", "prevenir lesión", "indoloro")
+  /// before testing residual text so compound statements like "quiero que sea
+  /// indoloro porque me duele el hombro" or "no me duele la rodilla solo siento
+  /// un pinchazo en el hombro" STILL trigger safety PAUSE!
   static bool isPainQuery(String question) {
-    final q = SpotterCommandParser._normalize(question);
-    return SpotterCommandParser._containsAny(q, [
+    final normalizedRaw = question
+        .toLowerCase()
+        .replaceAll('á', 'a')
+        .replaceAll('é', 'e')
+        .replaceAll('í', 'i')
+        .replaceAll('ó', 'o')
+        .replaceAll('ú', 'u')
+        .replaceAll('ü', 'u')
+        .replaceAll('ñ', 'n');
+
+    final rawClauses = normalizedRaw.split(
+      RegExp(r'[,;.]|\bpero\b|\baunque\b|\bsin embargo\b'),
+    );
+
+    const painTriggers = [
       'dolor',
       'duele',
       'doliendo',
@@ -446,7 +562,21 @@ class OfflineSpotterBrain {
       'note tiron',
       'siento tiron',
       'tengo tiron',
-    ]);
+    ];
+
+    for (final rawClause in rawClauses) {
+      var residual = SpotterCommandParser._normalize(rawClause);
+      if (residual.isEmpty) continue;
+      for (final pattern in _negatedPainSpanPatterns) {
+        residual = residual.replaceAll(pattern, ' ');
+      }
+      residual = residual.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (residual.isEmpty) continue;
+      if (SpotterCommandParser._containsAny(residual, painTriggers)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Returns true for live real-time status queries that can be answered
@@ -825,6 +955,16 @@ class OfflineSpotterBrain {
         'En $exerciseName trabajas pectoral, tríceps y deltoides anterior, además de gran activación de abdomen y serrato.',
       FormProfile.pull =>
         'En $exerciseName trabajas dorsal ancho, romboides, trapecio medio e inferior, deltoides posterior y bíceps.',
+      FormProfile.legExtension =>
+        'En $exerciseName aíslas directamente las cuatro cabezas del cuádriceps al extender la rodilla con control.',
+      FormProfile.legCurl =>
+        'En $exerciseName trabajas principalmente los isquiotibiales (femoral) y secundariamente los gemelos al flexionar la rodilla.',
+      FormProfile.hipThrust =>
+        'En $exerciseName trabajas principalmente el glúteo mayor en máxima contracción arriba, con apoyo de isquiotibiales y core.',
+      FormProfile.lateralRaise =>
+        'En $exerciseName trabajas el deltoides medio (y deltoides posterior en pájaros), estabilizando escápulas y trapecio.',
+      FormProfile.plankCore =>
+        'En $exerciseName trabajas recto abdominal, transverso, oblicuos, glúteos y serrato para estabilizar la columna.',
     };
   }
 }
@@ -1018,17 +1158,23 @@ class SpotterVoiceListener {
 
   void _deliverFinal(String text) {
     final cleaned = text.trim();
-    if (_emittedFinal || cleaned.isEmpty) return;
+    if (_emittedFinal) return;
     _emittedFinal = true;
-    if (_currentAttemptOnDevice) {
-      _useOnDeviceFallback = true;
-    }
+    // Never latch `_useOnDeviceFallback = true` permanently: transient network
+    // blips recover in-session via onDevice, while subsequent sessions restore
+    // full cloud Spanish accuracy automatically.
     _doneFallbackTimer?.cancel();
     _retryTimer?.cancel();
-    _resolvePendingRetry(true);
+    _resolvePendingRetry(cleaned.isNotEmpty);
     _listening = false;
     _onListeningChanged?.call(false);
-    _onFinal?.call(cleaned);
+    if (cleaned.isNotEmpty) {
+      _onFinal?.call(cleaned);
+    } else {
+      _onStatusHint?.call(
+        'No capté tu voz · Acércate un poco o toca "Hablar" de nuevo',
+      );
+    }
   }
 
   Future<bool> initialize({
@@ -1127,6 +1273,8 @@ class SpotterVoiceListener {
     _shortenedPauseFor = false;
     _retriedBusy = false;
     _retriedOnDevice = false;
+    // Allow transient error_network on-device fallback to reset cleanly on new sessions
+    _useOnDeviceFallback = false;
     _doneFallbackTimer?.cancel();
     _retryTimer?.cancel();
     _resolvePendingRetry(false);
@@ -1141,8 +1289,11 @@ class SpotterVoiceListener {
         onResult: (res) {
           if (token != _sessionId) return;
           final words = res.recognizedWords.trim();
-          _latestRecognized = words;
-          _onPartial?.call(words);
+          // Never overwrite non-empty _latestRecognized with "" on an empty finalResult
+          if (words.isNotEmpty) {
+            _latestRecognized = words;
+            _onPartial?.call(words);
+          }
 
           // Two-stage timeout: once speech begins from 2 m away, shorten
           // pauseFor from 7s to 1.8s for snappy conversational turn-taking.
@@ -1154,7 +1305,8 @@ class SpotterVoiceListener {
           }
 
           if (res.finalResult && !_emittedFinal) {
-            _deliverFinal(words);
+            final best = words.isNotEmpty ? words : _latestRecognized;
+            _deliverFinal(best);
           }
         },
         onSoundLevelChange: _onSoundLevel,

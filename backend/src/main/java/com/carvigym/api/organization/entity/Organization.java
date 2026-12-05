@@ -126,6 +126,23 @@ public class Organization {
     @Column(name = "require_join_approval", nullable = false)
     private Boolean requireJoinApproval = false;
 
+    @Builder.Default
+    @Column(name = "allow_self_check_in", nullable = false)
+    private Boolean allowSelfCheckIn = true;
+
+    @Builder.Default
+    @Column(name = "require_waiver_for_access", nullable = false)
+    private Boolean requireWaiverForAccess = false;
+
+    @Builder.Default
+    @Column(name = "late_cancel_hours", nullable = false)
+    private Integer lateCancelHours = 0;
+
+    @Version
+    @Builder.Default
+    @Column(nullable = false)
+    private Long version = 0L;
+
     public SubscriptionTier effectiveSubscriptionTier() {
         SubscriptionTier base = subscriptionTier != null ? subscriptionTier : SubscriptionTier.STARTER;
         if (trialTier != null && trialEndsAt != null && trialEndsAt.isAfter(LocalDateTime.now())

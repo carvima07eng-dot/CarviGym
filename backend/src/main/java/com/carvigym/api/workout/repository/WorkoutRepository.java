@@ -39,16 +39,39 @@ public interface WorkoutRepository extends JpaRepository<Workout, Long> {
     @Query("SELECT COUNT(w) FROM Workout w WHERE w.user.id = :userId AND w.finishedAt IS NOT NULL")
     long countCompletedByUserId(@Param("userId") Long userId);
 
+    @EntityGraph(attributePaths = {"sets", "sets.exercise"})
     @Query("SELECT w FROM Workout w WHERE w.user.id = :userId " +
             "AND w.finishedAt >= :start AND w.finishedAt < :end ORDER BY w.startedAt")
     List<Workout> findFinishedBetween(@Param("userId") Long userId,
                                       @Param("start") LocalDateTime start,
                                       @Param("end") LocalDateTime end);
 
+    /** Lightweight query without EntityGraph for heatmap/summary callers that do not read sets. */
+    @Query("SELECT w FROM Workout w WHERE w.user.id = :userId " +
+            "AND w.finishedAt >= :start AND w.finishedAt < :end ORDER BY w.startedAt")
+    List<Workout> findFinishedSummariesBetween(@Param("userId") Long userId,
+                                               @Param("start") LocalDateTime start,
+                                               @Param("end") LocalDateTime end);
+
+    @Query("SELECT COUNT(w), COALESCE(SUM(w.totalVolume), 0.0) FROM Workout w WHERE w.user.id = :userId " +
+            "AND w.finishedAt >= :start AND w.finishedAt < :end")
+    List<Object[]> summarizeFinishedBetween(@Param("userId") Long userId,
+                                            @Param("start") LocalDateTime start,
+                                            @Param("end") LocalDateTime end);
+
     @Query("SELECT w.user.id, SUM(w.totalVolume) FROM Workout w " +
             "WHERE w.user.isDemo = false AND w.finishedAt >= :start AND w.finishedAt < :end GROUP BY w.user.id")
     List<Object[]> sumVolumeByUserBetween(@Param("start") LocalDateTime start,
                                           @Param("end") LocalDateTime end);
+
+    @Query("SELECT COUNT(sub.uid), COALESCE(SUM(CASE WHEN sub.vol < :volume THEN 1L ELSE 0L END), 0L) " +
+            "FROM (SELECT w.user.id AS uid, COALESCE(SUM(w.totalVolume), 0.0) AS vol " +
+            "FROM Workout w WHERE w.user.isDemo = false AND w.user.id <> :userId " +
+            "AND w.finishedAt >= :start AND w.finishedAt < :end GROUP BY w.user.id) sub")
+    List<Object[]> countVolumePercentilePeers(@Param("userId") Long userId,
+                                              @Param("volume") double volume,
+                                              @Param("start") LocalDateTime start,
+                                              @Param("end") LocalDateTime end);
 
     @Query("SELECT COUNT(w) FROM Workout w WHERE w.user.id = :userId " +
             "AND w.finishedAt >= :start AND w.finishedAt < :end")
@@ -70,6 +93,9 @@ public interface WorkoutRepository extends JpaRepository<Workout, Long> {
                                                   @Param("routineIds") Collection<Long> routineIds,
                                                   @Param("start") LocalDateTime start,
                                                   @Param("end") LocalDateTime end);
+
+    @Query("SELECT COUNT(w) FROM Workout w WHERE w.routine.id = :routineId")
+    long countByRoutineId(@Param("routineId") Long routineId);
 
     @Query("SELECT w.user.id, COUNT(w), COALESCE(SUM(w.totalVolume), 0) FROM Workout w " +
             "WHERE w.user.id IN :userIds AND w.finishedAt >= :start AND w.finishedAt < :end GROUP BY w.user.id")

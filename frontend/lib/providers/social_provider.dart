@@ -40,7 +40,8 @@ final _feedInvalidationBusProvider = Provider<_FeedInvalidationBus>((ref) {
   return bus;
 });
 
-final feedProvider = FutureProvider.family<PagedResponse<Post>, int>((ref, page) async {
+final feedProvider =
+    FutureProvider.autoDispose.family<PagedResponse<Post>, int>((ref, page) async {
   final uid = ref.watch(currentUserIdProvider);
   if (uid == null) {
     return PagedResponse<Post>(
@@ -67,6 +68,21 @@ final commentsProvider =
   if (uid == null) return const [];
   return ref.read(socialRepositoryProvider).getComments(postId);
 });
+
+final blockedUsersProvider =
+    FutureProvider.autoDispose<List<BlockedUser>>((ref) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return const [];
+  return ref.read(socialRepositoryProvider).listBlockedUsers();
+});
+
+/// Invalidates both `'all'` and `'friends'` feed slices cleanly after create,
+/// delete, block, or reaction mutations.
+void invalidateAllFeeds(WidgetRef ref) {
+  ref.invalidate(feedProvider(0));
+  ref.invalidate(paginatedFeedProvider('all'));
+  ref.invalidate(paginatedFeedProvider('friends'));
+}
 
 // ---------------------------------------------------------------------------
 // Paginated Social Feed ('all' | 'friends')

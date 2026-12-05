@@ -217,10 +217,11 @@ class HardeningConcurrencyAndEdgeCasesIntegrationTest {
         long orgId = org.get("id").asLong();
         String invite = org.get("inviteCode").asText();
 
-        // Join as PENDING (unapproved!)
+        // Join as PENDING (unapproved!) -> C-3: PENDING MUST receive null myQrPayload & myPassToken!
         JsonNode pendingJoined = call(post("/api/organizations/join"), pendingToken, Map.of("inviteCode", invite), 200);
         assertThat(pendingJoined.get("myMembershipStatus").asText()).isEqualTo("PENDING");
-        String pendingQr = pendingJoined.get("myQrPayload").asText();
+        assertThat(pendingJoined.get("myQrPayload").isNull()).isTrue();
+        assertThat(pendingJoined.get("myPassToken").isNull()).isTrue();
 
         // PENDING member MUST NOT pass WebSocket/org-active membership check, org challenges, dept leaderboard, or class booking
         assertThat(memberRepository.existsByOrganizationIdAndUserId(orgId, pendingId)).isFalse();
@@ -287,10 +288,13 @@ class HardeningConcurrencyAndEdgeCasesIntegrationTest {
                 ownerToken, null, 200);
         assertThat(activeDossier.get("assignedCoachUserId").isNull()).isTrue();
 
-        // Remove pendingUser (now LEFT) -> old QR pass MUST return 404 on BOTH check-in AND check-out!
-        call(delete("/api/organizations/" + orgId + "/members/" + pendingId), ownerToken, null, 204);
-        call(post("/api/organizations/" + orgId + "/check-in"), ownerToken, Map.of("passCode", pendingQr), 404);
-        call(post("/api/organizations/" + orgId + "/check-out"), ownerToken, Map.of("passCode", pendingQr), 404);
+        // Fetch activeUser's QR pass before removal -> after removal (LEFT), rotated/old QR pass MUST return 404 on BOTH check-in AND check-out!
+        String activeQr = call(get("/api/organizations/" + orgId), activeToken, null, 200)
+                .get("organization").get("myQrPayload").asText();
+        assertThat(activeQr).startsWith("CGPASS:" + orgId + ":");
+        call(delete("/api/organizations/" + orgId + "/members/" + activeId), ownerToken, null, 204);
+        call(post("/api/organizations/" + orgId + "/check-in"), ownerToken, Map.of("passCode", activeQr), 404);
+        call(post("/api/organizations/" + orgId + "/check-out"), ownerToken, Map.of("passCode", activeQr), 404);
     }
 
     @Test

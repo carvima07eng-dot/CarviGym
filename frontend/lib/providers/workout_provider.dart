@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'auth_provider.dart';
 import 'boss_provider.dart';
@@ -22,8 +23,10 @@ import '../models/stats.dart';
 import '../models/wellness.dart';
 import '../models/workout.dart';
 import '../models/workout_set.dart';
+import '../repositories/api_client.dart';
 import '../repositories/gamification_repository.dart';
 import '../repositories/ranking_repository.dart';
+import '../repositories/routine_repository.dart';
 import '../repositories/stats_repository.dart';
 import '../repositories/workout_repository.dart';
 import '../services/workout_sound_service.dart';
@@ -36,6 +39,8 @@ class PlannedExercise {
   final String? targetReps;
   final double? targetWeight;
   final int restSeconds;
+  final String? supersetGroup;
+  final String? routineNotes;
 
   const PlannedExercise({
     required this.exerciseId,
@@ -45,7 +50,122 @@ class PlannedExercise {
     this.targetReps,
     this.targetWeight,
     this.restSeconds = 90,
+    this.supersetGroup,
+    this.routineNotes,
   });
+
+  PlannedExercise copyWith({
+    int? exerciseId,
+    String? name,
+    String? muscleGroup,
+    int? targetSets,
+    String? targetReps,
+    double? targetWeight,
+    int? restSeconds,
+    String? supersetGroup,
+    bool clearSupersetGroup = false,
+    String? routineNotes,
+    bool clearRoutineNotes = false,
+  }) =>
+      PlannedExercise(
+        exerciseId: exerciseId ?? this.exerciseId,
+        name: name ?? this.name,
+        muscleGroup: muscleGroup ?? this.muscleGroup,
+        targetSets: targetSets ?? this.targetSets,
+        targetReps: targetReps ?? this.targetReps,
+        targetWeight: targetWeight ?? this.targetWeight,
+        restSeconds: restSeconds ?? this.restSeconds,
+        supersetGroup:
+            clearSupersetGroup ? null : (supersetGroup ?? this.supersetGroup),
+        routineNotes:
+            clearRoutineNotes ? null : (routineNotes ?? this.routineNotes),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'exerciseId': exerciseId,
+        'name': name,
+        'muscleGroup': muscleGroup,
+        if (targetSets != null) 'targetSets': targetSets,
+        if (targetReps != null) 'targetReps': targetReps,
+        if (targetWeight != null) 'targetWeight': targetWeight,
+        'restSeconds': restSeconds,
+        if (supersetGroup != null && supersetGroup!.isNotEmpty)
+          'supersetGroup': supersetGroup,
+        if (routineNotes != null && routineNotes!.isNotEmpty)
+          'routineNotes': routineNotes,
+      };
+
+  factory PlannedExercise.fromJson(Map<String, dynamic> json) =>
+      PlannedExercise(
+        exerciseId: (json['exerciseId'] as num?)?.toInt() ?? 0,
+        name: json['name']?.toString() ?? '',
+        muscleGroup: json['muscleGroup']?.toString() ?? '',
+        targetSets: (json['targetSets'] as num?)?.toInt(),
+        targetReps: json['targetReps']?.toString(),
+        targetWeight: (json['targetWeight'] as num?)?.toDouble(),
+        restSeconds: (json['restSeconds'] as num?)?.toInt() ?? 90,
+        supersetGroup: json['supersetGroup']?.toString(),
+        routineNotes: json['routineNotes']?.toString(),
+      );
+}
+
+/// Lightweight local draft persisted via `SafeStorage` so an active workout
+/// preserves its routine plan, rest presets, superset links, swaps, and running
+/// rest timer across OS process kills or app restarts.
+class ActiveWorkoutDraft {
+  final int workoutId;
+  final int? routineId;
+  final List<PlannedExercise> plan;
+  final int? restTimerEndEpochMs;
+  final int? restTimerTotalSeconds;
+
+  const ActiveWorkoutDraft({
+    required this.workoutId,
+    this.routineId,
+    this.plan = const [],
+    this.restTimerEndEpochMs,
+    this.restTimerTotalSeconds,
+  });
+
+  static String storageKey(int userId) => 'active_workout_draft_$userId';
+
+  Map<String, dynamic> toJson() => {
+        'workoutId': workoutId,
+        if (routineId != null) 'routineId': routineId,
+        'plan': [for (final p in plan) p.toJson()],
+        if (restTimerEndEpochMs != null)
+          'restTimerEndEpochMs': restTimerEndEpochMs,
+        if (restTimerTotalSeconds != null)
+          'restTimerTotalSeconds': restTimerTotalSeconds,
+      };
+
+  String encode() => jsonEncode(toJson());
+
+  static ActiveWorkoutDraft? tryDecode(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      final workoutId = (map['workoutId'] as num?)?.toInt();
+      if (workoutId == null || workoutId <= 0) return null;
+      final plan = (map['plan'] as List?)
+              ?.whereType<Map>()
+              .map((e) => PlannedExercise.fromJson(Map<String, dynamic>.from(e)))
+              .where((p) => p.exerciseId > 0)
+              .toList() ??
+          const <PlannedExercise>[];
+      return ActiveWorkoutDraft(
+        workoutId: workoutId,
+        routineId: (map['routineId'] as num?)?.toInt(),
+        plan: plan,
+        restTimerEndEpochMs: (map['restTimerEndEpochMs'] as num?)?.toInt(),
+        restTimerTotalSeconds: (map['restTimerTotalSeconds'] as num?)?.toInt(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// Best previous set of an exercise, used for "last time" hints and weight suggestions.
@@ -53,7 +173,8 @@ class LastPerformance {
   final double weight;
   final int reps;
   final DateTime date;
-  const LastPerformance(this.weight, this.reps, this.date);
+  final double? rpe;
+  const LastPerformance(this.weight, this.reps, this.date, {this.rpe});
 }
 
 /// Historical "Ghost" benchmark for an exercise: highest single-session volume & best 1RM.
@@ -71,80 +192,178 @@ class GhostTarget {
 class WorkoutSession {
   final Workout workout;
   final List<PlannedExercise> plan;
+
   /// Sets recorded before this workout started, per exercise, oldest first.
   final Map<int, List<ProgressionData>> history;
+
+  /// Rich last-N-sessions history per exercise from `GET /workouts/exercises/history`.
+  final Map<int, List<ExerciseSessionHistory>> recentSessions;
+
   /// Null if the baseline snapshot failed to load, so finish() won't report false PRs/badges.
   final List<UserRank>? ranksBefore;
   final Set<String>? badgesBefore;
+
   /// Optional readiness score (0..100) for auto-regulating progressive overload.
   final int? readinessScore;
+
   /// True when the user's Deload Shield is active, reducing target load safely.
   final bool deloadShieldActive;
+
+  /// True when the user's active mesocycle day is a scheduled deload session.
+  final bool isDeloadDay;
+
+  /// Optional target RPE from the active mesocycle session.
+  final double? targetRpe;
 
   const WorkoutSession({
     required this.workout,
     required this.plan,
     required this.history,
+    this.recentSessions = const {},
     required this.ranksBefore,
     required this.badgesBefore,
     this.readinessScore,
     this.deloadShieldActive = false,
+    this.isDeloadDay = false,
+    this.targetRpe,
   });
 
   WorkoutSession copyWith({
     Workout? workout,
     List<PlannedExercise>? plan,
     Map<int, List<ProgressionData>>? history,
+    Map<int, List<ExerciseSessionHistory>>? recentSessions,
+    List<UserRank>? ranksBefore,
+    Set<String>? badgesBefore,
     int? readinessScore,
     bool? deloadShieldActive,
+    bool? isDeloadDay,
+    double? targetRpe,
   }) =>
       WorkoutSession(
         workout: workout ?? this.workout,
         plan: plan ?? this.plan,
         history: history ?? this.history,
-        ranksBefore: ranksBefore,
-        badgesBefore: badgesBefore,
+        recentSessions: recentSessions ?? this.recentSessions,
+        ranksBefore: ranksBefore ?? this.ranksBefore,
+        badgesBefore: badgesBefore ?? this.badgesBefore,
         readinessScore: readinessScore ?? this.readinessScore,
         deloadShieldActive: deloadShieldActive ?? this.deloadShieldActive,
+        isDeloadDay: isDeloadDay ?? this.isDeloadDay,
+        targetRpe: targetRpe ?? this.targetRpe,
       );
 
+  /// All logged sets (including warmups) for [exerciseId].
   List<WorkoutSet> setsFor(int exerciseId) =>
       workout.sets.where((s) => s.exerciseId == exerciseId).toList();
 
-  double bestBefore(int exerciseId) => (history[exerciseId] ?? const [])
-      .fold(0.0, (m, p) => p.estimated1RM > m ? p.estimated1RM : m);
+  /// Only effective working sets (`NORMAL`, `DROPSET`, `FAILURE`) for [exerciseId].
+  List<WorkoutSet> workingSetsFor(int exerciseId) =>
+      workout.sets.where((s) => s.exerciseId == exerciseId && s.isWorking).toList();
+
+  /// Total volume of working sets across the active workout (warmups excluded).
+  double get workingVolume => workout.sets
+      .where((s) => s.isWorking)
+      .fold(0.0, (sum, s) => sum + s.weight * s.reps);
+
+  int get workingSetsCount => workout.sets.where((s) => s.isWorking).length;
+
+  int get warmupSetsCount => workout.sets.where((s) => !s.isWorking).length;
+
+  /// Count of logged working sets grouped by muscle group for live 3D telemetry.
+  Map<String, int> get workedMuscleSetCounts {
+    final counts = <String, int>{};
+    for (final s in workout.sets) {
+      if (!s.isWorking || s.muscleGroup.trim().isEmpty) continue;
+      counts[s.muscleGroup] = (counts[s.muscleGroup] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  List<ExerciseSessionHistory> sessionsFor(int exerciseId) =>
+      recentSessions[exerciseId] ?? const [];
+
+  ExerciseSessionHistory? latestSession(int exerciseId) {
+    final list = recentSessions[exerciseId];
+    return (list != null && list.isNotEmpty) ? list.first : null;
+  }
+
+  double bestBefore(int exerciseId) {
+    var best = (history[exerciseId] ?? const <ProgressionData>[])
+        .fold(0.0, (m, p) => p.estimated1RM > m ? p.estimated1RM : m);
+    for (final sess in recentSessions[exerciseId] ?? const <ExerciseSessionHistory>[]) {
+      final b = sess.bestWorking1RM ?? 0.0;
+      if (b > best) best = b;
+    }
+    return best;
+  }
 
   /// Best historical session volume + 1RM for Ghost Mode racing.
   GhostTarget? ghostTarget(int exerciseId) {
     final h = history[exerciseId];
-    if (h == null || h.isEmpty) return null;
-    final volumeByDay = <String, ({double vol, double best1rm, DateTime date})>{};
-    for (final p in h) {
-      final d = DateTime.tryParse(p.date);
-      if (d == null) continue;
-      final key = '${d.year}-${d.month}-${d.day}';
-      final prev = volumeByDay[key];
-      final setVol = p.weight * p.reps;
-      if (prev == null) {
-        volumeByDay[key] = (vol: setVol, best1rm: p.estimated1RM, date: d);
-      } else {
-        volumeByDay[key] = (
-          vol: prev.vol + setVol,
-          best1rm: p.estimated1RM > prev.best1rm ? p.estimated1RM : prev.best1rm,
-          date: prev.date,
+    if (h != null && h.isNotEmpty) {
+      final volumeByDay = <String, ({double vol, double best1rm, DateTime date})>{};
+      for (final p in h) {
+        final d = DateTime.tryParse(p.date);
+        if (d == null) continue;
+        final key = '${d.year}-${d.month}-${d.day}';
+        final prev = volumeByDay[key];
+        final setVol = p.weight * p.reps;
+        if (prev == null) {
+          volumeByDay[key] = (vol: setVol, best1rm: p.estimated1RM, date: d);
+        } else {
+          volumeByDay[key] = (
+            vol: prev.vol + setVol,
+            best1rm: p.estimated1RM > prev.best1rm ? p.estimated1RM : prev.best1rm,
+            date: prev.date,
+          );
+        }
+      }
+      if (volumeByDay.isNotEmpty) {
+        final best = volumeByDay.values.reduce((a, b) => a.vol >= b.vol ? a : b);
+        if (best.vol > 0) {
+          return GhostTarget(
+            bestSessionVolume: best.vol,
+            best1RM: best.best1rm,
+            date: best.date,
+          );
+        }
+      }
+    }
+
+    final sessions = recentSessions[exerciseId];
+    if (sessions != null && sessions.isNotEmpty) {
+      final valid = sessions.where((s) => s.workingVolume > 0).toList();
+      if (valid.isNotEmpty) {
+        final best = valid.reduce(
+          (a, b) => a.workingVolume >= b.workingVolume ? a : b,
+        );
+        return GhostTarget(
+          bestSessionVolume: best.workingVolume,
+          best1RM: best.bestWorking1RM ?? 0.0,
+          date: best.date ?? DateTime.now(),
         );
       }
     }
-    if (volumeByDay.isEmpty) return null;
-    final best = volumeByDay.values.reduce((a, b) => a.vol >= b.vol ? a : b);
-    if (best.vol <= 0) return null;
-    return GhostTarget(bestSessionVolume: best.vol, best1RM: best.best1rm, date: best.date);
+    return null;
   }
 
+  /// Working volume accumulated for [exerciseId] in the current session (warmups excluded).
   double currentExerciseVolume(int exerciseId) =>
-      setsFor(exerciseId).fold(0.0, (sum, s) => sum + s.weight * s.reps);
+      workingSetsFor(exerciseId).fold(0.0, (sum, s) => sum + s.weight * s.reps);
 
   LastPerformance? lastPerformance(int exerciseId) {
+    final latest = latestSession(exerciseId);
+    final topSessionSet = latest?.topWorkingSet;
+    if (topSessionSet != null) {
+      return LastPerformance(
+        topSessionSet.weight,
+        topSessionSet.reps,
+        latest!.date ?? DateTime.now(),
+        rpe: topSessionSet.rpe,
+      );
+    }
+
     final h = history[exerciseId];
     if (h == null || h.isEmpty) return null;
     final lastDay = DateTime.tryParse(h.last.date);
@@ -168,22 +387,23 @@ class WorkoutSession {
     return (raw / step).round() * step;
   }
 
-  /// Auto-regulated progressive overload:
-  /// - Mirrors the last completed set if already working on the exercise.
-  /// - Scales load back (-15%) when Deload Shield is active.
-  /// - Auto-regulates when Readiness is low (<55 holds load; <40 trims -5%).
+  /// Auto-regulated progressive overload (working sets only — warmups never skew targets!):
+  /// - Mirrors the last completed WORKING set if already working on the exercise.
+  /// - Scales load back (-15%) when Deload Shield or mesocycle deload day is active.
+  /// - Auto-regulates when Readiness is low (<55 holds load; <40 trims -5%) or last RPE >= 9.5.
   /// - Never adds +1 kg to 0 kg bodyweight exercises (adds +1 rep instead).
   ({double weight, int reps})? suggestion(
     int exerciseId, {
     int? readinessScore,
     bool? deloadShieldActive,
   }) {
-    final done = setsFor(exerciseId);
+    final done = workingSetsFor(exerciseId);
     if (done.isNotEmpty) return (weight: done.last.weight, reps: done.last.reps);
     final last = lastPerformance(exerciseId);
     if (last == null) return null;
 
-    final effectiveDeload = deloadShieldActive ?? this.deloadShieldActive;
+    final effectiveDeload =
+        (deloadShieldActive ?? this.deloadShieldActive) || isDeloadDay;
     final effectiveReadiness = readinessScore ?? this.readinessScore;
 
     if (effectiveDeload) {
@@ -203,6 +423,10 @@ class WorkoutSession {
       return (weight: last.weight, reps: last.reps);
     }
 
+    if (last.rpe != null && last.rpe! >= 9.5) {
+      return (weight: last.weight, reps: last.reps);
+    }
+
     if (last.weight <= 0) {
       return (weight: 0.0, reps: last.reps + 1);
     }
@@ -213,11 +437,13 @@ class WorkoutSession {
     return (weight: last.weight, reps: last.reps + 1);
   }
 
-  /// A set is a PR when its estimated 1RM beats every earlier set of that exercise.
+  /// A working set is a PR when its estimated 1RM beats every earlier working set of that exercise.
+  /// Warmup sets are NEVER counted as PRs.
   bool isPR(WorkoutSet set) {
+    if (!set.isWorking) return false;
     final e1rm = set.estimated1RM ?? 0;
     if (e1rm <= 0) return false;
-    final earlier = setsFor(set.exerciseId)
+    final earlier = workingSetsFor(set.exerciseId)
         .where((s) => s.id < set.id)
         .fold(0.0, (m, s) => (s.estimated1RM ?? 0) > m ? s.estimated1RM! : m);
     final before = bestBefore(set.exerciseId);
@@ -229,8 +455,14 @@ class WorkoutSession {
     final extra = <PlannedExercise>[];
     for (final s in workout.sets) {
       if (ids.add(s.exerciseId)) {
-        extra.add(PlannedExercise(
-            exerciseId: s.exerciseId, name: s.exerciseName, muscleGroup: s.muscleGroup));
+        extra.add(
+          PlannedExercise(
+            exerciseId: s.exerciseId,
+            name: s.exerciseName,
+            muscleGroup: s.muscleGroup,
+            supersetGroup: s.supersetGroup,
+          ),
+        );
       }
     }
     return [...plan, ...extra];
@@ -283,42 +515,173 @@ class WorkoutResult {
   });
 }
 
+final Expando<List<int?>> _lastActiveDraftUserIds =
+    Expando<List<int?>>('lastActiveDraftUserIds');
+
 final activeWorkoutProvider =
-    StateNotifierProvider<ActiveWorkoutNotifier, AsyncValue<WorkoutSession?>>((ref) {
+    StateNotifierProvider<ActiveWorkoutNotifier, AsyncValue<WorkoutSession?>>(
+        (ref) {
   final userId = ref.watch(currentUserIdProvider);
-  return ActiveWorkoutNotifier(ref, loggedIn: userId != null);
+  final slot = _lastActiveDraftUserIds[ref.container] ??= <int?>[null];
+  if (userId == null && slot[0] != null) {
+    final prevUid = slot[0]!;
+    slot[0] = null;
+    unawaited(
+      ref
+          .read(secureStorageProvider)
+          .delete(key: ActiveWorkoutDraft.storageKey(prevUid)),
+    );
+  } else if (userId != null) {
+    slot[0] = userId;
+  }
+  return ActiveWorkoutNotifier(ref, loggedIn: userId != null, userId: userId);
 });
 
 class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
   final Ref _ref;
-  ActiveWorkoutNotifier(this._ref, {required bool loggedIn})
-      : super(loggedIn ? const AsyncValue.loading() : const AsyncValue.data(null)) {
+  final int? _userId;
+  int _generation = 0;
+  Future<void>? _startInFlight;
+
+  ActiveWorkoutNotifier(this._ref, {required bool loggedIn, int? userId})
+      : _userId = userId,
+        super(loggedIn ? const AsyncValue.loading() : const AsyncValue.data(null)) {
     if (loggedIn) _loadActive();
   }
 
   WorkoutRepository get _workouts => _ref.read(workoutRepositoryProvider);
   WorkoutSession? get session => state.valueOrNull;
 
+  int? get _effectiveUserId => _userId ?? _ref.read(currentUserIdProvider);
+
+  Future<void> _persistDraft(WorkoutSession s) async {
+    final uid = _effectiveUserId;
+    if (uid == null) return;
+    try {
+      final timerNotifier = _ref.read(restTimerProvider.notifier);
+      final timerState = _ref.read(restTimerProvider);
+      final draft = ActiveWorkoutDraft(
+        workoutId: s.workout.id,
+        routineId: s.workout.routineId,
+        plan: s.plan,
+        restTimerEndEpochMs: timerState.active ? timerNotifier.endEpochMs : null,
+        restTimerTotalSeconds: timerState.active ? timerState.total : null,
+      );
+      await _ref
+          .read(secureStorageProvider)
+          .write(key: ActiveWorkoutDraft.storageKey(uid), value: draft.encode());
+    } catch (_) {
+      // Never block workout logging if local storage is unavailable.
+    }
+  }
+
+  Future<ActiveWorkoutDraft?> _readDraft() async {
+    final uid = _effectiveUserId;
+    if (uid == null) return null;
+    try {
+      final raw = await _ref
+          .read(secureStorageProvider)
+          .read(key: ActiveWorkoutDraft.storageKey(uid));
+      return ActiveWorkoutDraft.tryDecode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _clearDraft([int? explicitUid]) async {
+    final uid = explicitUid ?? _effectiveUserId;
+    if (uid == null) return;
+    try {
+      await _ref
+          .read(secureStorageProvider)
+          .delete(key: ActiveWorkoutDraft.storageKey(uid));
+    } catch (_) {}
+  }
+
+  /// Syncs the current rest timer countdown into the persisted active-workout draft.
+  Future<void> syncDraftRestTimer() async {
+    final s = session;
+    if (s == null) return;
+    await _persistDraft(s);
+  }
+
+  static List<PlannedExercise> _planFromRoutine(Routine routine) => [
+        for (final e in routine.exercises)
+          PlannedExercise(
+            exerciseId: e.exerciseId,
+            name: e.exerciseName,
+            muscleGroup: e.muscleGroup,
+            targetSets: e.targetSets,
+            targetReps: e.targetReps,
+            targetWeight: e.targetWeight,
+            restSeconds: e.restSeconds,
+            supersetGroup: e.supersetGroup,
+            routineNotes: e.notes,
+          ),
+      ];
+
   Future<void> _loadActive() async {
+    final gen = ++_generation;
     try {
       final active = await _workouts.getActiveWorkout();
-      if (!mounted) return;
-      final built = active == null
-          ? null
-          : await _buildSession(_withSets(active, active.sets), const []);
-      if (!mounted) return;
-      state = AsyncValue.data(built);
+      if (!mounted || gen != _generation) return;
+      if (active == null) {
+        await _clearDraft();
+        if (!mounted || gen != _generation) return;
+        state = const AsyncValue.data(null);
+        return;
+      }
+
+      var restoredPlan = <PlannedExercise>[];
+      final draft = await _readDraft();
+      if (!mounted || gen != _generation) return;
+      if (draft != null && draft.workoutId == active.id) {
+        restoredPlan = draft.plan;
+        if (draft.restTimerEndEpochMs != null) {
+          _ref.read(restTimerProvider.notifier).restore(
+                totalSeconds: draft.restTimerTotalSeconds ?? 90,
+                endEpochMs: draft.restTimerEndEpochMs!,
+              );
+        }
+      }
+      if (restoredPlan.isEmpty && active.routineId != null) {
+        try {
+          final routine = await _ref
+              .read(routineRepositoryProvider)
+              .getRoutine(active.routineId!)
+              .timeout(const Duration(seconds: 4));
+          if (!mounted || gen != _generation) return;
+          restoredPlan = _planFromRoutine(routine);
+        } catch (_) {
+          // Offline or deleted routine: fall back gracefully to logged sets.
+        }
+      }
+
+      final normalized = _withSets(active, active.sets);
+      final initial = WorkoutSession(
+        workout: normalized,
+        plan: restoredPlan,
+        history: const {},
+        recentSessions: const {},
+        ranksBefore: null,
+        badgesBefore: null,
+      );
+      state = AsyncValue.data(initial);
+      unawaited(_persistDraft(initial));
+      unawaited(_hydrateSession(gen, initial));
     } catch (e, st) {
-      if (mounted) state = AsyncValue.error(e, st);
+      if (mounted && gen == _generation) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 
   void refresh() => _loadActive();
 
-  Future<WorkoutSession> _buildSession(Workout workout, List<PlannedExercise> plan) async {
+  Future<void> _hydrateSession(int gen, WorkoutSession initial) async {
     final ranking = _ref.read(rankingRepositoryProvider);
     final gamification = _ref.read(gamificationRepositoryProvider);
-    final loggedIn = _ref.read(currentUserIdProvider) != null;
+    final loggedIn = _effectiveUserId != null;
 
     Future<WellnessOverview?> loadWellness() async {
       final cached = _ref.read(wellnessOverviewProvider).valueOrNull;
@@ -346,44 +709,101 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
       }
     }
 
+    Future<({bool isDeload, double? targetRpe})> loadMesocycleContext() async {
+      final cached = _ref.read(activeProgramProvider).valueOrNull;
+      final nextDay = cached?.nextDay;
+      if (nextDay != null) {
+        return (
+          isDeload: nextDay.isDeload,
+          targetRpe: nextDay.intensityRpeTarget > 0
+              ? nextDay.intensityRpeTarget
+              : null,
+        );
+      }
+      return (isDeload: false, targetRpe: null);
+    }
+
+    final ids = initial.orderedExercises.map((e) => e.exerciseId).toList();
     final results = await Future.wait<Object?>([
-      ranking.getMyRanks().then<List<UserRank>?>((v) => v).catchError((_) => null),
-      gamification.getBadges().then<List<Badge>?>((v) => v).catchError((_) => null),
+      ranking
+          .getMyRanks()
+          .timeout(const Duration(seconds: 3))
+          .then<List<UserRank>?>((v) => v)
+          .catchError((_) => null),
+      gamification
+          .getBadges()
+          .timeout(const Duration(seconds: 3))
+          .then<List<Badge>?>((v) => v)
+          .catchError((_) => null),
       loadWellness(),
       loadRecovery(),
+      loadMesocycleContext(),
+      _loadBatchRecentSessions(ids),
+      _loadHistory(ids, initial.workout),
     ]);
+    if (!mounted || gen != _generation) return;
+
+    final current = session;
+    if (current == null || current.workout.id != initial.workout.id) return;
+
     final ranksBefore = results[0] as List<UserRank>?;
     final badgesList = results[1] as List<Badge>?;
     final wellness = results[2] as WellnessOverview?;
     final recovery = results[3] as Recovery?;
+    final meso = results[4] as ({bool isDeload, double? targetRpe});
+    final recentSessions = results[5] as Map<int, List<ExerciseSessionHistory>>;
+    final history = results[6] as Map<int, List<ProgressionData>>;
 
-    final readinessScore = wellness?.today.readinessScore ?? recovery?.suggestion?.readiness;
-    final deloadShieldActive = recovery?.biomechanics?.deloadShieldActive ?? false;
+    final readinessScore =
+        wellness?.today.readinessScore ?? recovery?.suggestion?.readiness;
+    final deloadShieldActive =
+        recovery?.biomechanics?.deloadShieldActive ?? false;
 
-    final session = WorkoutSession(
-      workout: workout,
-      plan: plan,
-      history: const {},
-      ranksBefore: ranksBefore,
-      badgesBefore: badgesList == null
-          ? null
-          : {for (final b in badgesList) if (b.unlocked) b.code},
-      readinessScore: readinessScore,
-      deloadShieldActive: deloadShieldActive,
+    state = AsyncValue.data(
+      current.copyWith(
+        history: {...current.history, ...history},
+        recentSessions: {...current.recentSessions, ...recentSessions},
+        ranksBefore: ranksBefore ?? current.ranksBefore,
+        badgesBefore: badgesList == null
+            ? current.badgesBefore
+            : {for (final b in badgesList) if (b.unlocked) b.code},
+        readinessScore: readinessScore ?? current.readinessScore,
+        deloadShieldActive: deloadShieldActive || current.deloadShieldActive,
+        isDeloadDay: meso.isDeload || current.isDeloadDay,
+        targetRpe: meso.targetRpe ?? current.targetRpe,
+      ),
     );
-    final ids = session.orderedExercises.map((e) => e.exerciseId);
-    return session.copyWith(history: await _loadHistory(ids, workout));
+  }
+
+  Future<Map<int, List<ExerciseSessionHistory>>> _loadBatchRecentSessions(
+    List<int> ids,
+  ) async {
+    if (ids.isEmpty) return const {};
+    try {
+      return await _workouts
+          .getBatchExerciseHistory(ids, sessions: 3)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return const {};
+    }
   }
 
   Future<Map<int, List<ProgressionData>>> _loadHistory(
-      Iterable<int> ids, Workout workout) async {
+    Iterable<int> ids,
+    Workout workout,
+  ) async {
+    final idList = ids.toSet().toList();
+    if (idList.isEmpty) return const {};
     final stats = _ref.read(statsRepositoryProvider);
-    final started =
-        (workout.startedAt != null ? DateTime.tryParse(workout.startedAt!) : null) ??
-            DateTime.now();
-    final entries = await Future.wait(ids.map((id) async {
+    final started = (workout.startedAt != null
+            ? DateTime.tryParse(workout.startedAt!)
+            : null) ??
+        DateTime.now();
+    final entries = await Future.wait(idList.map((id) async {
       try {
-        final all = await stats.getProgression(id);
+        final all = await stats
+            .getProgression(id)
+            .timeout(const Duration(seconds: 3));
         return MapEntry(
           id,
           all.where((p) {
@@ -399,60 +819,178 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
   }
 
   /// Starts a workout, optionally following a saved [routine], an ad-hoc [plan], or explicit [routineId].
-  Future<void> start({Routine? routine, List<PlannedExercise>? plan, int? routineId}) async {
+  ///
+  /// Single-flight guarded so rapid taps never issue duplicate `POST /workouts` calls.
+  /// Emits the active workout UI immediately after `POST /workouts` succeeds and hydrates
+  /// batch 3-session history + baseline stats without blocking initial cockpit rendering.
+  Future<void> start({
+    Routine? routine,
+    List<PlannedExercise>? plan,
+    int? routineId,
+  }) {
+    if (_startInFlight != null) return _startInFlight!;
+    final future = _startInternal(
+      routine: routine,
+      plan: plan,
+      routineId: routineId,
+    );
+    _startInFlight = future;
+    future.whenComplete(() {
+      if (identical(_startInFlight, future)) {
+        _startInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _startInternal({
+    Routine? routine,
+    List<PlannedExercise>? plan,
+    int? routineId,
+  }) async {
+    final gen = ++_generation;
     state = const AsyncValue.loading();
     try {
       final workout = await _workouts.startWorkout(
         isLive: true,
         routineId: routineId ?? routine?.id,
       );
-      if (!mounted) return;
-      plan ??= [
-        for (final e in routine?.exercises ?? const <RoutineExercise>[])
-          PlannedExercise(
-            exerciseId: e.exerciseId,
-            name: e.exerciseName,
-            muscleGroup: e.muscleGroup,
-            targetSets: e.targetSets,
-            targetReps: e.targetReps,
-            targetWeight: e.targetWeight,
-            restSeconds: e.restSeconds,
-          ),
-      ];
-      final built = await _buildSession(workout, plan);
-      if (!mounted) return;
-      state = AsyncValue.data(built);
+      if (!mounted || gen != _generation) return;
+      final resolvedPlan = plan ??
+          (routine != null
+              ? _planFromRoutine(routine)
+              : const <PlannedExercise>[]);
+      final initial = WorkoutSession(
+        workout: _withSets(workout, workout.sets),
+        plan: resolvedPlan,
+        history: const {},
+        recentSessions: const {},
+        ranksBefore: null,
+        badgesBefore: null,
+      );
+      // Emit active workout cockpit immediately so slow history/stats never freeze the screen.
+      state = AsyncValue.data(initial);
+      await _persistDraft(initial);
+      if (!mounted || gen != _generation) return;
+      unawaited(_hydrateSession(gen, initial));
     } catch (e, st) {
-      if (mounted) state = AsyncValue.error(e, st);
+      if (mounted && gen == _generation) {
+        state = AsyncValue.error(e, st);
+      }
     }
   }
 
   Future<void> addExercise(Exercise e) async {
     final s = session;
-    if (s == null || s.orderedExercises.any((p) => p.exerciseId == e.id)) return;
-    final plan = [
+    if (s == null || s.orderedExercises.any((p) => p.exerciseId == e.id)) {
+      return;
+    }
+    final updatedPlan = [
       ...s.plan,
-      PlannedExercise(exerciseId: e.id, name: e.name, muscleGroup: e.muscleGroup)
+      PlannedExercise(
+        exerciseId: e.id,
+        name: e.name,
+        muscleGroup: e.muscleGroup,
+        restSeconds: e.defaultRestSeconds ?? 90,
+      ),
     ];
-    state = AsyncValue.data(s.copyWith(plan: plan));
-    final loaded = await _loadHistory([e.id], s.workout);
+    final nextSession = s.copyWith(plan: updatedPlan);
+    state = AsyncValue.data(nextSession);
+    unawaited(_persistDraft(nextSession));
+
+    final results = await Future.wait<Object>([
+      _loadHistory([e.id], s.workout),
+      _loadBatchRecentSessions([e.id]),
+    ]);
     if (!mounted) return;
     final current = session;
     if (current != null && current.workout.id == s.workout.id) {
-      state = AsyncValue.data(current.copyWith(history: {...current.history, ...loaded}));
+      state = AsyncValue.data(
+        current.copyWith(
+          history: {
+            ...current.history,
+            ...(results[0] as Map<int, List<ProgressionData>>),
+          },
+          recentSessions: {
+            ...current.recentSessions,
+            ...(results[1] as Map<int, List<ExerciseSessionHistory>>),
+          },
+        ),
+      );
     }
   }
 
   void removeExercise(int exerciseId) {
     final s = session;
     if (s == null || s.setsFor(exerciseId).isNotEmpty) return;
-    state = AsyncValue.data(
-        s.copyWith(plan: s.plan.where((p) => p.exerciseId != exerciseId).toList()));
+    final nextSession = s.copyWith(
+      plan: s.plan.where((p) => p.exerciseId != exerciseId).toList(),
+    );
+    state = AsyncValue.data(nextSession);
+    unawaited(_persistDraft(nextSession));
   }
 
-  /// Replaces an exercise in-place ("Máquina Ocupada") while preserving target sets/reps/rest.
-  Future<void> replaceExercise(int oldExerciseId, Exercise replacement,
-      {double? suggestedWeight}) async {
+  /// Updates the per-exercise rest timer preset (`0` = Off) and persists it in the draft.
+  void setExerciseRestSeconds(int exerciseId, int seconds) {
+    final s = session;
+    if (s == null) return;
+    final clamped = seconds.clamp(0, 600);
+    final idx = s.plan.indexWhere((p) => p.exerciseId == exerciseId);
+    final updatedPlan = [...s.plan];
+    if (idx >= 0) {
+      updatedPlan[idx] = updatedPlan[idx].copyWith(restSeconds: clamped);
+    } else {
+      final ex = s.orderedExercises.cast<PlannedExercise?>().firstWhere(
+            (e) => e?.exerciseId == exerciseId,
+            orElse: () => null,
+          );
+      if (ex == null) return;
+      updatedPlan.add(ex.copyWith(restSeconds: clamped));
+    }
+    final nextSession = s.copyWith(plan: updatedPlan);
+    state = AsyncValue.data(nextSession);
+    unawaited(_persistDraft(nextSession));
+  }
+
+  /// Assigns or clears a superset group (`A`, `B`, `C`, `D`) on a planned exercise.
+  void setSupersetGroup(int exerciseId, String? group) {
+    final s = session;
+    if (s == null) return;
+    final normalized =
+        (group == null || group.trim().isEmpty) ? null : group.trim().toUpperCase();
+    final idx = s.plan.indexWhere((p) => p.exerciseId == exerciseId);
+    final updatedPlan = [...s.plan];
+    if (idx >= 0) {
+      updatedPlan[idx] = updatedPlan[idx].copyWith(
+        supersetGroup: normalized,
+        clearSupersetGroup: normalized == null,
+      );
+    } else {
+      final ex = s.orderedExercises.cast<PlannedExercise?>().firstWhere(
+            (e) => e?.exerciseId == exerciseId,
+            orElse: () => null,
+          );
+      if (ex == null) return;
+      updatedPlan.add(
+        ex.copyWith(
+          supersetGroup: normalized,
+          clearSupersetGroup: normalized == null,
+        ),
+      );
+    }
+    final nextSession = s.copyWith(plan: updatedPlan);
+    state = AsyncValue.data(nextSession);
+    unawaited(_persistDraft(nextSession));
+  }
+
+  /// Replaces an exercise ("Máquina Ocupada") while preserving target sets/reps/rest/superset.
+  /// When [oldExerciseId] already has logged sets, inserts [replacement] immediately after it
+  /// (`idx + 1`) so logged sets stay intact without corrupting the old exercise block.
+  Future<void> replaceExercise(
+    int oldExerciseId,
+    Exercise replacement, {
+    double? suggestedWeight,
+  }) async {
     final s = session;
     if (s == null || replacement.id == oldExerciseId) return;
     if (s.orderedExercises.any((p) => p.exerciseId == replacement.id)) return;
@@ -467,125 +1005,214 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
       targetSets: oldPlan?.targetSets,
       targetReps: oldPlan?.targetReps,
       targetWeight: suggestedWeight ?? oldPlan?.targetWeight,
-      restSeconds: oldPlan?.restSeconds ?? 90,
+      restSeconds: oldPlan?.restSeconds ?? replacement.defaultRestSeconds ?? 90,
+      supersetGroup: oldPlan?.supersetGroup,
+      routineNotes: oldPlan?.routineNotes,
     );
 
     final updatedPlan = [...s.plan];
     if (!hasSets && idx >= 0) {
       updatedPlan[idx] = nextPlanned;
+    } else if (idx >= 0) {
+      updatedPlan.insert(idx + 1, nextPlanned);
+    } else if (hasSets) {
+      final existing = s.orderedExercises.cast<PlannedExercise?>().firstWhere(
+            (e) => e?.exerciseId == oldExerciseId,
+            orElse: () => null,
+          );
+      if (existing != null) updatedPlan.add(existing);
+      updatedPlan.add(nextPlanned);
     } else {
       updatedPlan.add(nextPlanned);
     }
 
-    state = AsyncValue.data(s.copyWith(plan: updatedPlan));
-    final loaded = await _loadHistory([replacement.id], s.workout);
+    final nextSession = s.copyWith(plan: updatedPlan);
+    state = AsyncValue.data(nextSession);
+    unawaited(_persistDraft(nextSession));
+
+    final results = await Future.wait<Object>([
+      _loadHistory([replacement.id], s.workout),
+      _loadBatchRecentSessions([replacement.id]),
+    ]);
     if (!mounted) return;
     final current = session;
     if (current != null && current.workout.id == s.workout.id) {
-      state = AsyncValue.data(current.copyWith(history: {...current.history, ...loaded}));
+      state = AsyncValue.data(
+        current.copyWith(
+          history: {
+            ...current.history,
+            ...(results[0] as Map<int, List<ProgressionData>>),
+          },
+          recentSessions: {
+            ...current.recentSessions,
+            ...(results[1] as Map<int, List<ExerciseSessionHistory>>),
+          },
+        ),
+      );
     }
   }
 
   /// Returns the stored set, or throws with the API error.
+  /// Never resurrects a discarded or already-finished workout if state changed in flight.
   Future<WorkoutSet> addSet(WorkoutSetRequest request) async {
     final s = session;
     if (s == null) throw StateError('No hay ningún entrenamiento activo');
     final newSet = await _workouts.addSet(s.workout.id, request);
-    if (mounted) {
-      final current = session ?? s;
-      state = AsyncValue.data(current.copyWith(
-          workout: _withSets(current.workout, [...current.workout.sets, newSet])));
-    }
+    if (!mounted) return newSet;
+    final current = session;
+    if (current == null || current.workout.id != s.workout.id) return newSet;
+    state = AsyncValue.data(
+      current.copyWith(
+        workout: _withSets(current.workout, [...current.workout.sets, newSet]),
+      ),
+    );
     return newSet;
   }
 
-  Future<void> deleteSet(int setId) async {
+  /// Edits an already-logged set via `PUT /workouts/{id}/sets/{setId}` and updates local state.
+  Future<WorkoutSet> updateSet(
+    int setId,
+    WorkoutSetUpdateRequest request,
+  ) async {
     final s = session;
-    if (s == null) return;
-    await _workouts.deleteSet(s.workout.id, setId);
-    if (!mounted) return;
+    if (s == null) throw StateError('No hay ningún entrenamiento activo');
+    final updated = await _workouts.updateSet(s.workout.id, setId, request);
+    if (!mounted) return updated;
     final current = session;
-    if (current == null || current.workout.id != s.workout.id) return;
-    state = AsyncValue.data(current.copyWith(
-        workout: _withSets(
-            current.workout, current.workout.sets.where((x) => x.id != setId).toList())));
+    if (current == null || current.workout.id != s.workout.id) return updated;
+    final nextSets = [
+      for (final existing in current.workout.sets)
+        if (existing.id == setId) updated else existing,
+    ];
+    state = AsyncValue.data(
+      current.copyWith(workout: _withSets(current.workout, nextSets)),
+    );
+    return updated;
+  }
+
+  /// Deletes a logged set and returns `true` iff it was actually removed from the active session.
+  Future<bool> deleteSet(int setId) async {
+    final s = session;
+    if (s == null) return false;
+    await _workouts.deleteSet(s.workout.id, setId);
+    if (!mounted) return false;
+    final current = session;
+    if (current == null || current.workout.id != s.workout.id) return false;
+    final filtered = current.workout.sets.where((x) => x.id != setId).toList();
+    final removed = filtered.length != current.workout.sets.length;
+    if (removed) {
+      state = AsyncValue.data(
+        current.copyWith(workout: _withSets(current.workout, filtered)),
+      );
+    }
+    return removed;
   }
 
   Future<void> discard() async {
     final s = session;
     if (s == null) return;
+    final gen = ++_generation;
     await _workouts.discardWorkout(s.workout.id);
     _ref.read(restTimerProvider.notifier).stop();
-    if (mounted) state = const AsyncValue.data(null);
+    await _clearDraft();
+    if (mounted && gen == _generation) {
+      state = const AsyncValue.data(null);
+    }
   }
 
-  Future<WorkoutResult> finish() async {
+  Future<WorkoutResult> finish({String? notes}) async {
     final s = session;
     if (s == null) throw StateError('No hay ningún entrenamiento activo');
-    final (finished, xp, bossHit) = await _workouts.finishWorkout(s.workout.id);
+    final gen = ++_generation;
+    final (finished, xp, bossHit) = await _workouts.finishWorkout(
+      s.workout.id,
+      notes: notes,
+    );
+    // Clear active session + rest timer + draft IMMEDIATELY once backend finish succeeds.
     _ref.read(restTimerProvider.notifier).stop();
+    await _clearDraft();
+    if (mounted && gen == _generation) {
+      state = const AsyncValue.data(null);
+    }
+
     final ranking = _ref.read(rankingRepositoryProvider);
     final gamification = _ref.read(gamificationRepositoryProvider);
-    final after = await Future.wait([
-      ranking.getMyRanks().catchError((_) => <UserRank>[]),
-      gamification.getBadges().catchError((_) => <Badge>[]),
-      gamification.getStreak().then<Object?>((v) => v).catchError((_) => null),
+    final after = await Future.wait<Object?>([
+      ranking
+          .getMyRanks()
+          .timeout(const Duration(seconds: 4))
+          .catchError((_) => <UserRank>[]),
+      gamification
+          .getBadges()
+          .timeout(const Duration(seconds: 4))
+          .catchError((_) => <Badge>[]),
+      gamification
+          .getStreak()
+          .timeout(const Duration(seconds: 4))
+          .then<Object?>((v) => v)
+          .catchError((_) => null),
     ]);
-    if (mounted) state = const AsyncValue.data(null);
-    _ref
-      ..invalidate(myRanksProvider)
-      ..invalidate(leaderboardProvider)
-      ..invalidate(weeklySummaryProvider)
-      ..invalidate(streakProvider)
-      ..invalidate(badgesProvider)
-      ..invalidate(challengesProvider)
-      ..invalidate(myProfileProvider)
-      ..invalidate(personalRecordsProvider)
-      ..invalidate(weeklyVolumeProvider)
-      ..invalidate(muscleDistributionProvider)
-      ..invalidate(progressionProvider)
-      ..invalidate(wrappedProvider)
-      ..invalidate(trainingHeatmapProvider)
-      ..invalidate(trainingHeatmapForWeeksProvider)
-      ..invalidate(strengthStandardsProvider)
-      ..invalidate(workoutHistoryProvider)
-      ..invalidate(paginatedWorkoutHistoryProvider)
-      ..invalidate(activeProgramProvider)
-      ..invalidate(programsProvider)
-      ..invalidate(programDetailProvider)
-      ..invalidate(progressProvider)
-      ..invalidate(leagueProvider)
-      ..invalidate(recoveryProvider)
-      ..invalidate(currentBossProvider)
-      ..invalidate(bossHistoryProvider)
-      ..invalidate(wellnessOverviewProvider)
-      ..invalidate(myOrganizationsProvider)
-      ..invalidate(organizationDetailProvider)
-      ..invalidate(b2bDashboardProvider)
-      ..invalidate(wallboardProvider)
-      ..invalidate(departmentLeaderboardProvider)
-      ..invalidate(orgChallengesProvider)
-      ..invalidate(coachingRosterProvider)
-      ..invalidate(clientDossierProvider)
-      ..invalidate(myCoachingPlanProvider);
+
+    if (mounted) {
+      _ref
+        ..invalidate(myRanksProvider)
+        ..invalidate(leaderboardProvider)
+        ..invalidate(weeklySummaryProvider)
+        ..invalidate(streakProvider)
+        ..invalidate(badgesProvider)
+        ..invalidate(challengesProvider)
+        ..invalidate(myProfileProvider)
+        ..invalidate(personalRecordsProvider)
+        ..invalidate(weeklyVolumeProvider)
+        ..invalidate(muscleDistributionProvider)
+        ..invalidate(progressionProvider)
+        ..invalidate(wrappedProvider)
+        ..invalidate(trainingHeatmapProvider)
+        ..invalidate(trainingHeatmapForWeeksProvider)
+        ..invalidate(strengthStandardsProvider)
+        ..invalidate(workoutHistoryProvider)
+        ..invalidate(paginatedWorkoutHistoryProvider)
+        ..invalidate(activeProgramProvider)
+        ..invalidate(programsProvider)
+        ..invalidate(programDetailProvider)
+        ..invalidate(progressProvider)
+        ..invalidate(leagueProvider)
+        ..invalidate(recoveryProvider)
+        ..invalidate(currentBossProvider)
+        ..invalidate(bossHistoryProvider)
+        ..invalidate(wellnessOverviewProvider)
+        ..invalidate(myOrganizationsProvider)
+        ..invalidate(organizationDetailProvider)
+        ..invalidate(b2bDashboardProvider)
+        ..invalidate(hrDashboardProvider)
+        ..invalidate(wallboardProvider)
+        ..invalidate(departmentLeaderboardProvider)
+        ..invalidate(orgChallengesProvider)
+        ..invalidate(coachingRosterProvider)
+        ..invalidate(clientDossierProvider)
+        ..invalidate(myCoachingPlanProvider);
+    }
 
     final records = <PersonalRecordHit>[];
     for (final ex in s.orderedExercises) {
-      final sets = s.setsFor(ex.exerciseId);
+      final sets = s.workingSetsFor(ex.exerciseId);
       if (sets.isEmpty) continue;
-      final top =
-          sets.reduce((a, b) => (a.estimated1RM ?? 0) >= (b.estimated1RM ?? 0) ? a : b);
+      final top = sets.reduce(
+        (a, b) => (a.estimated1RM ?? 0) >= (b.estimated1RM ?? 0) ? a : b,
+      );
       final before = s.bestBefore(ex.exerciseId);
       if (before > 0 && (top.estimated1RM ?? 0) > before) {
-        records.add(PersonalRecordHit(
-          ex.name,
-          top.estimated1RM!,
-          before,
-          top.weight,
-          top.reps,
-          verified: top.verified,
-          formScore: top.formScore,
-        ));
+        records.add(
+          PersonalRecordHit(
+            ex.name,
+            top.estimated1RM!,
+            before,
+            top.weight,
+            top.reps,
+            verified: top.verified,
+            formScore: top.formScore,
+          ),
+        );
       }
     }
 
@@ -597,8 +1224,14 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
         if (prev == null ||
             prev.currentRank != r.currentRank ||
             prev.rankPoints != r.rankPoints) {
-          changes.add(RankChange(r.muscleGroup, prev?.currentRank, r.currentRank,
-              r.rankPoints - (prev?.rankPoints ?? 0)));
+          changes.add(
+            RankChange(
+              r.muscleGroup,
+              prev?.currentRank,
+              r.currentRank,
+              r.rankPoints - (prev?.rankPoints ?? 0),
+            ),
+          );
         }
       }
       changes.sort((a, b) => b.pointsGained.compareTo(a.pointsGained));
@@ -621,19 +1254,25 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     );
   }
 
-  Workout _withSets(Workout w, List<WorkoutSet> sets) => Workout(
-        id: w.id,
-        userId: w.userId,
-        startedAt: w.startedAt,
-        finishedAt: w.finishedAt,
-        notes: w.notes,
-        isLive: w.isLive,
-        durationMinutes: w.durationMinutes,
-        totalVolume: sets.fold(0.0, (sum, s) => sum + s.weight * s.reps),
-        routineId: w.routineId,
-        routineName: w.routineName,
-        sets: sets,
-      );
+  Workout _withSets(Workout w, List<WorkoutSet> sets) {
+    final working = sets.where((s) => s.isWorking).toList();
+    final warmupCount = sets.length - working.length;
+    return Workout(
+      id: w.id,
+      userId: w.userId,
+      startedAt: w.startedAt,
+      finishedAt: w.finishedAt,
+      notes: w.notes,
+      isLive: w.isLive,
+      durationMinutes: w.durationMinutes,
+      totalVolume: working.fold(0.0, (sum, s) => sum + s.weight * s.reps),
+      workingSetsCount: working.length,
+      warmupSetsCount: warmupCount,
+      routineId: w.routineId,
+      routineName: w.routineName,
+      sets: sets,
+    );
+  }
 }
 
 final workoutHistoryProvider =
@@ -683,7 +1322,8 @@ class PaginatedHistoryState {
       );
 }
 
-class PaginatedWorkoutHistoryNotifier extends StateNotifier<PaginatedHistoryState> {
+class PaginatedWorkoutHistoryNotifier
+    extends StateNotifier<PaginatedHistoryState> {
   static const int _pageSize = 20;
 
   final Ref _ref;
@@ -751,7 +1391,8 @@ class PaginatedWorkoutHistoryNotifier extends StateNotifier<PaginatedHistoryStat
   Future<void> refresh() async {
     if (!_loggedIn || !mounted) return;
     if (state.items.isEmpty) {
-      state = state.copyWith(isLoading: true, loadingMore: false, clearError: true);
+      state =
+          state.copyWith(isLoading: true, loadingMore: false, clearError: true);
     } else if (state.loadingMore) {
       state = state.copyWith(loadingMore: false, clearError: true);
     }
@@ -760,7 +1401,9 @@ class PaginatedWorkoutHistoryNotifier extends StateNotifier<PaginatedHistoryStat
 
   Future<void> loadMore() async {
     if (!_loggedIn || !mounted) return;
-    if (!state.hasMore || state.loadingMore || state.isLoading || _refreshing) return;
+    if (!state.hasMore || state.loadingMore || state.isLoading || _refreshing) {
+      return;
+    }
     state = state.copyWith(loadingMore: true, clearError: true);
     await _loadPage(state.page + 1, reset: false);
   }
@@ -786,7 +1429,8 @@ class RestTimerState {
 final Expando<List<int>> _restTimerListenerCounts =
     Expando<List<int>>('restTimerListenerCounts');
 
-final restTimerProvider = StateNotifierProvider<RestTimerNotifier, RestTimerState>((ref) {
+final restTimerProvider =
+    StateNotifierProvider<RestTimerNotifier, RestTimerState>((ref) {
   ref.watch(currentUserIdProvider);
   // Persist listener count per ProviderContainer so rebuilding/invalidating
   // restTimerProvider while ActiveWorkoutScreen stays mounted preserves the
@@ -815,6 +1459,8 @@ class RestTimerNotifier extends StateNotifier<RestTimerState> {
   RestTimerNotifier([this._ref, this._isHandledByActiveScreen])
       : super(const RestTimerState(0, 0));
 
+  int? get endEpochMs => _endTime?.millisecondsSinceEpoch;
+
   void start(int seconds) {
     _timer?.cancel();
     if (seconds <= 0) {
@@ -824,6 +1470,23 @@ class RestTimerNotifier extends StateNotifier<RestTimerState> {
     }
     _endTime = DateTime.now().add(Duration(seconds: seconds));
     state = RestTimerState(seconds, seconds);
+    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
+  }
+
+  /// Restores an in-progress rest timer from a persisted draft timestamp.
+  void restore({required int totalSeconds, required int endEpochMs}) {
+    _timer?.cancel();
+    final end = DateTime.fromMillisecondsSinceEpoch(endEpochMs);
+    final ms = end.difference(DateTime.now()).inMilliseconds;
+    if (ms <= 0) {
+      _endTime = null;
+      if (mounted) state = const RestTimerState(0, 0);
+      return;
+    }
+    final remaining = (ms / 1000).ceil().clamp(1, 600);
+    final total = totalSeconds >= remaining ? totalSeconds : remaining;
+    _endTime = end;
+    if (mounted) state = RestTimerState(total, remaining);
     _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
   }
 
@@ -856,9 +1519,13 @@ class RestTimerNotifier extends StateNotifier<RestTimerState> {
     if (!state.active || _endTime == null) return;
     final now = DateTime.now();
     final remaining =
-        ((_endTime!.difference(now).inMilliseconds / 1000).ceil() + seconds).clamp(1, 600);
+        ((_endTime!.difference(now).inMilliseconds / 1000).ceil() + seconds)
+            .clamp(1, 600);
     _endTime = now.add(Duration(seconds: remaining));
-    state = RestTimerState(remaining > state.total ? remaining : state.total, remaining);
+    state = RestTimerState(
+      remaining > state.total ? remaining : state.total,
+      remaining,
+    );
   }
 
   void stop() {

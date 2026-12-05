@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,7 @@ import '../../repositories/api_client.dart';
 import '../../repositories/gamification_repository.dart';
 import '../../repositories/organization_repository.dart';
 import '../../services/report_exporter.dart';
+import '../../services/websocket_service.dart';
 import '../../widgets/club/member_pass_sheet.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/ui/ui.dart';
@@ -105,14 +107,98 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   double _hrDailyCostEur = 185;
   double _hrAbsentDaysPerYear = 9.5;
 
+  // Broadcast Announcements v2 local UX state
+  String _annCategoryFilter = 'ALL';
+  final Set<int> _dismissedUrgentIds = <int>{};
+  final Set<int> _optimisticReadAnnIds = <int>{};
+
+  // Public STOMP subscription (/topic/org/{orgId}/public ONLY — never /staff!)
+  int? _subscribedOrgId;
+  int? _desiredPublicOrgId;
+  bool _publicStompScheduled = false;
+  VoidCallback? _unsubOrgPublic;
+  StreamSubscription<void>? _reconnectSub;
+  Timer? _stompDebounce;
+
+  @override
+  void initState() {
+    super.initState();
+    final ws = ref.read(webSocketServiceProvider);
+    _reconnectSub = ws.onReconnect.listen((_) {
+      final orgId = _subscribedOrgId;
+      if (!mounted || orgId == null) return;
+      ref.invalidate(organizationDetailProvider(orgId));
+      ref.invalidate(orgAnnouncementsProvider(orgId));
+    });
+  }
+
+  @override
+  void dispose() {
+    _stompDebounce?.cancel();
+    _reconnectSub?.cancel();
+    _reconnectSub = null;
+    _unsubOrgPublic?.call();
+    _unsubOrgPublic = null;
+    super.dispose();
+  }
+
+  void _schedulePublicStomp(int? orgId) {
+    _desiredPublicOrgId = orgId;
+    if (_publicStompScheduled) return;
+    _publicStompScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _publicStompScheduled = false;
+      if (!mounted) return;
+      _syncPublicStomp(_desiredPublicOrgId);
+    });
+  }
+
+  void _syncPublicStomp(int? orgId) {
+    if (orgId == _subscribedOrgId) return;
+    _stompDebounce?.cancel();
+    _unsubOrgPublic?.call();
+    _unsubOrgPublic = null;
+    _subscribedOrgId = orgId;
+    if (orgId == null) return;
+    final ws = ref.read(webSocketServiceProvider);
+    _unsubOrgPublic = ws.subscribe('/topic/org/$orgId/public', (_) {
+      if (!mounted) return;
+      _stompDebounce?.cancel();
+      _stompDebounce = Timer(const Duration(milliseconds: 450), () {
+        if (!mounted || _subscribedOrgId != orgId) return;
+        ref.invalidate(organizationDetailProvider(orgId));
+        ref.invalidate(orgAnnouncementsProvider(orgId));
+      });
+    });
+  }
+
+  bool _isCurrentActiveOrg(int orgId) {
+    if (_showShowcase) return false;
+    final selected = ref.read(selectedOrganizationIdProvider);
+    if (selected != null) return selected == orgId;
+    final orgs = ref.read(myOrganizationsProvider).valueOrNull;
+    if (orgs != null && orgs.isNotEmpty) {
+      return orgs.first.id == orgId;
+    }
+    return true;
+  }
+
   void _selectOrg(int? orgId) {
+    if (!mounted) return;
+    if (ref.read(selectedOrganizationIdProvider) != orgId && _annCategoryFilter != 'ALL') {
+      setState(() => _annCategoryFilter = 'ALL');
+    }
     ref.read(selectedOrganizationIdProvider.notifier).state = orgId;
   }
 
   void _invalidateOrgScope(int orgId) {
+    if (!mounted) return;
     ref.invalidate(myOrganizationsProvider);
     ref.invalidate(orgDirectoryProvider);
     ref.invalidate(organizationDetailProvider(orgId));
+    ref.invalidate(orgAnnouncementsProvider(orgId));
+    ref.invalidate(currentWaiverProvider(orgId));
+    ref.invalidate(myPtPacksProvider(orgId));
     ref.invalidate(b2bDashboardProvider(orgId));
     ref.invalidate(wallboardProvider(orgId));
     ref.invalidate(hrDashboardProvider(orgId));
@@ -122,14 +208,24 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   }
 
   Future<void> _refresh() async {
-    ref.invalidate(myOrganizationsProvider);
-    ref.invalidate(orgDirectoryProvider);
-    ref.invalidate(clubPlansProvider);
-    final selectedId = ref.read(selectedOrganizationIdProvider);
-    if (selectedId != null) {
-      _invalidateOrgScope(selectedId);
+    try {
+      ref.invalidate(myOrganizationsProvider);
+      ref.invalidate(orgDirectoryProvider);
+      ref.invalidate(clubPlansProvider);
+      final selectedId = ref.read(selectedOrganizationIdProvider);
+      if (selectedId != null) {
+        _invalidateOrgScope(selectedId);
+      }
+      await ref.read(myOrganizationsProvider.future).then<void>((_) {}, onError: (_) {});
+      if (!mounted) return;
+      if (selectedId != null) {
+        await ref
+            .read(organizationDetailProvider(selectedId).future)
+            .then<void>((_) {}, onError: (_) {});
+      }
+    } catch (_) {
+      // Never allow RefreshIndicator.onRefresh to throw uncaught errors.
     }
-    await ref.read(myOrganizationsProvider.future).then<void>((_) {}, onError: (_) {});
   }
 
   Future<void> _createDemo(String type) async {
@@ -137,14 +233,17 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     setState(() => _busy = true);
     try {
       final org = await ref.read(organizationRepositoryProvider).createDemoSandbox(type: type);
-      _invalidateOrgScope(org.id);
       if (!mounted) return;
+      _invalidateOrgScope(org.id);
       _selectOrg(org.id);
       setState(() => _showShowcase = false);
       AppTheme.celebrate();
       final codeSuffix = org.inviteCode.isNotEmpty ? ' · Código: ${org.inviteCode}' : '';
-      showBrandedSnackBar(context, '${org.name} listo para explorar$codeSuffix',
-          backgroundColor: AppTheme.success);
+      showBrandedSnackBar(
+        context,
+        '${org.name} listo para explorar$codeSuffix',
+        backgroundColor: AppTheme.success,
+      );
     } catch (e) {
       if (!mounted) return;
       showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
@@ -160,8 +259,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       final org = await ref
           .read(organizationRepositoryProvider)
           .joinByCode(code, department: department);
-      _invalidateOrgScope(org.id);
       if (!mounted) return;
+      _invalidateOrgScope(org.id);
       _selectOrg(org.id);
       setState(() => _showShowcase = false);
       AppTheme.celebrate();
@@ -192,8 +291,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     setState(() => _busy = true);
     try {
       final joined = await ref.read(organizationRepositoryProvider).joinPublicOrganization(org.id);
-      _invalidateOrgScope(joined.id);
       if (!mounted) return;
+      _invalidateOrgScope(joined.id);
       _selectOrg(joined.id);
       setState(() => _showShowcase = false);
       AppTheme.celebrate();
@@ -211,19 +310,17 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   }
 
   Future<void> _openJoinDialog() async {
-    final result = await showDialog<({String code, String? department})>(
+    final result = await showObsidianSheet<({String code, String? department})>(
       context: context,
-      builder: (_) => const _JoinOrganizationDialog(),
+      builder: (_) => const _JoinOrganizationSheet(),
     );
     if (result == null || !mounted) return;
     await _joinByCode(result.code, department: result.department);
   }
 
   Future<void> _openCreateOrgSheet() async {
-    final created = await showModalBottomSheet<OrganizationSummary>(
+    final created = await showObsidianSheet<OrganizationSummary>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => const _CreateOrganizationSheet(),
     );
     if (created == null || !mounted) return;
@@ -240,10 +337,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   }
 
   Future<void> _openQuoteSheet({String initialTier = 'PRO'}) async {
-    final quote = await showModalBottomSheet<QuoteRequest>(
+    final quote = await showObsidianSheet<QuoteRequest>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _QuoteRequestSheet(
         initialTier: initialTier,
         initialOrgType: _roiCorporateMode ? 'CORPORATE' : 'GYM',
@@ -261,24 +356,101 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     );
   }
 
-  Future<void> _selfCheckIn(int orgId) async {
+  Future<void> _selfCheckIn(int orgId, {OrganizationSummary? org, BrandTheme? clubBrand}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       final res = await ref.read(organizationRepositoryProvider).checkIn(orgId, method: 'QR');
-      _invalidateOrgScope(orgId);
       if (!mounted) return;
-      if (res.accessGranted) AppTheme.celebrate();
+      _invalidateOrgScope(orgId);
+      if (res.accessGranted) {
+        AppTheme.celebrate();
+      }
       showBrandedSnackBar(
         context,
         res.message,
-        backgroundColor: res.accessGranted ? AppTheme.success : AppTheme.error,
+        backgroundColor: res.accessGranted
+            ? AppTheme.success
+            : (res.isWaiverBlocked ? AppTheme.warning : AppTheme.error),
       );
+      if (res.isWaiverBlocked && org != null && clubBrand != null && _isCurrentActiveOrg(orgId)) {
+        var waiver = ref.read(currentWaiverProvider(orgId)).valueOrNull;
+        if (waiver == null) {
+          try {
+            waiver = await ref.read(organizationRepositoryProvider).getCurrentWaiver(orgId);
+          } catch (_) {
+            waiver = null;
+          }
+        }
+        if (waiver != null && mounted && _isCurrentActiveOrg(orgId)) {
+          await _openWaiverSignSheet(org, waiver, clubBrand);
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _fetchAndOpenWaiverSignSheet(
+    OrganizationSummary org,
+    BrandTheme clubBrand,
+  ) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final waiver = await ref.read(organizationRepositoryProvider).getCurrentWaiver(org.id);
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (!_isCurrentActiveOrg(org.id)) return;
+      await _openWaiverSignSheet(org, waiver, clubBrand);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (!_isCurrentActiveOrg(org.id)) return;
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
+    }
+  }
+
+  Future<void> _openWaiverSignSheet(
+    OrganizationSummary org,
+    WaiverTemplate waiver,
+    BrandTheme clubBrand,
+  ) async {
+    final signed = await showObsidianSheet<WaiverAcceptance>(
+      context: context,
+      scopedBrand: clubBrand,
+      builder: (_) => _DigitalWaiverSignSheet(org: org, waiver: waiver),
+    );
+    if (signed == null || !mounted) return;
+    _invalidateOrgScope(org.id);
+    AppTheme.celebrate();
+    showBrandedSnackBar(
+      context,
+      signed.parqFlagged
+          ? 'Waiver v${signed.templateVersion} firmado · Tu club revisará tu PAR-Q+.'
+          : 'Waiver v${signed.templateVersion} & PAR-Q+ firmado con éxito.',
+      backgroundColor: signed.parqFlagged ? AppTheme.warning : AppTheme.success,
+      duration: const Duration(seconds: 4),
+    );
+  }
+
+  Future<void> _markAnnouncementRead(int orgId, ClubAnnouncement ann, {bool dismissUrgent = false}) async {
+    setState(() {
+      _optimisticReadAnnIds.add(ann.id);
+      if (dismissUrgent) _dismissedUrgentIds.add(ann.id);
+    });
+    try {
+      await ref.read(organizationRepositoryProvider).markAnnouncementRead(orgId, ann.id);
+      if (!mounted) return;
+      ref.invalidate(orgAnnouncementsProvider(orgId));
+      ref.invalidate(organizationDetailProvider(orgId));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _optimisticReadAnnIds.remove(ann.id));
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
     }
   }
 
@@ -290,9 +462,9 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       final updated = item.isBooked
           ? await repo.cancelBooking(orgId, item.id)
           : await repo.bookClass(orgId, item.id);
+      if (!mounted) return;
       ref.invalidate(organizationDetailProvider(orgId));
       ref.invalidate(wallboardProvider(orgId));
-      if (!mounted) return;
       AppTheme.impact();
       final msg = switch (updated.myBookingStatus) {
         'CONFIRMED' => 'Plaza confirmada en ${item.title}',
@@ -317,8 +489,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       await ref
           .read(organizationRepositoryProvider)
           .updateMyMembership(org.id, shareWellnessAggregate: share);
-      _invalidateOrgScope(org.id);
       if (!mounted) return;
+      _invalidateOrgScope(org.id);
       AppTheme.tap();
       showBrandedSnackBar(
         context,
@@ -335,10 +507,36 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     }
   }
 
+  Future<void> _updateCoachWellnessConsent(OrganizationSummary org, bool share) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref
+          .read(organizationRepositoryProvider)
+          .updateMyMembership(org.id, shareWellnessWithCoach: share);
+      if (!mounted) return;
+      _invalidateOrgScope(org.id);
+      AppTheme.tap();
+      showBrandedSnackBar(
+        context,
+        share
+            ? 'Telemetría Wellness compartida con tu entrenador asignado.'
+            : 'Telemetría Wellness privada para tu entrenador.',
+        backgroundColor: share ? AppTheme.success : AppTheme.cardHigh,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _editMyDepartment(OrganizationSummary org) async {
-    final dept = await showDialog<String>(
+    final dept = await showObsidianSheet<String>(
       context: context,
-      builder: (_) => _DepartmentEditDialog(
+      scopedBrand: brandThemeFromOrganization(org),
+      builder: (_) => _DepartmentEditSheet(
         initialDepartment: org.myDepartment ?? '',
         suggestions: (org.defaultDepartments ?? '')
             .split(',')
@@ -351,8 +549,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     setState(() => _busy = true);
     try {
       await ref.read(organizationRepositoryProvider).updateMyMembership(org.id, department: dept);
-      _invalidateOrgScope(org.id);
       if (!mounted) return;
+      _invalidateOrgScope(org.id);
       showBrandedSnackBar(
         context,
         'Departamento actualizado a "$dept"',
@@ -371,8 +569,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     setState(() => _busy = true);
     try {
       await ref.read(gamificationRepositoryProvider).joinChallenge(c.id);
-      ref.invalidate(orgChallengesProvider(orgId));
       if (!mounted) return;
+      ref.invalidate(orgChallengesProvider(orgId));
       AppTheme.celebrate();
       showBrandedSnackBar(
         context,
@@ -388,10 +586,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   }
 
   Future<void> _openChallengeDepartmentStandings(int orgId, Challenge c) async {
-    await showModalBottomSheet<void>(
+    await showObsidianSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _DepartmentChallengeStandingsSheet(orgId: orgId, challenge: c),
     );
   }
@@ -404,6 +600,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     });
     try {
       final html = await ref.read(organizationRepositoryProvider).exportQrPosterHtml(org.id);
+      if (!mounted) return;
       final slug = org.slug.isNotEmpty ? org.slug : 'club-${org.id}';
       final runner = widget.exportRunner ?? ReportExporter.saveAndOpenReport;
       final res = await runner(
@@ -422,41 +619,12 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
           duration: const Duration(seconds: 4),
         );
       } else {
-        await showDialog<void>(
-          context: context,
-          builder: (ctx) => Theme(
-            data: AppTheme.buildDarkTheme(brand: clubBrand),
-            child: AlertDialog(
-              title: Text('Póster QR A4 · ${org.name}'),
-              content: SizedBox(
-                width: 520,
-                child: SingleChildScrollView(
-                  child: SelectableText(
-                    html.length > 2600 ? '${html.substring(0, 2600)}\n...' : html,
-                    style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: html));
-                    Navigator.pop(ctx);
-                    if (mounted) {
-                      showBrandedSnackBar(
-                        context,
-                        'Póster QR copiado al portapapeles',
-                        backgroundColor: AppTheme.success,
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                  label: const Text('Copiar todo'),
-                ),
-              ],
-            ),
-          ),
+        await showExportPreviewSheet(
+          context,
+          title: 'Póster QR A4 · ${org.name}',
+          content: html,
+          copiedSnackMessage: 'Póster QR copiado al portapapeles',
+          scopedBrand: clubBrand,
         );
       }
     } catch (e) {
@@ -474,34 +642,23 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
 
   Future<void> _leaveOrganization(OrganizationSummary org) async {
     final isSoloOwner = org.myRole == 'OWNER' && org.memberCount <= 1;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showObsidianConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isSoloOwner ? '¿Cerrar ${org.name}?' : '¿Abandonar ${org.name}?'),
-        content: Text(
-          isSoloOwner
-              ? 'Eres el único miembro de esta organización. Al salir se eliminará junto con sus clases y anuncios.'
-              : 'Dejarás de tener acceso a tu pase QR y reservas en esta organización.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.error,
-              foregroundColor: pickOnColor(AppTheme.error),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(isSoloOwner ? 'Eliminar club' : 'Abandonar'),
-          ),
-        ],
-      ),
+      title: isSoloOwner ? '¿Cerrar ${org.name}?' : '¿Abandonar ${org.name}?',
+      message: isSoloOwner
+          ? 'Eres el único miembro de esta organización. Al salir se eliminará junto con sus clases y anuncios.'
+          : 'Dejarás de tener acceso a tu pase QR y reservas en esta organización.',
+      confirmLabel: isSoloOwner ? 'Eliminar club' : 'Abandonar',
+      cancelLabel: 'Cancelar',
+      icon: Icons.logout_rounded,
+      destructive: true,
     );
     if (confirmed != true || !mounted) return;
     setState(() => _busy = true);
     try {
       await ref.read(organizationRepositoryProvider).leaveOrganization(org.id);
-      _invalidateOrgScope(org.id);
       if (!mounted) return;
+      _invalidateOrgScope(org.id);
       _selectOrg(null);
       showBrandedSnackBar(
         context,
@@ -518,8 +675,18 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   @override
   Widget build(BuildContext context) {
     final myOrgsAsync = ref.watch(myOrganizationsProvider);
-    final hasOrgs = (myOrgsAsync.valueOrNull ?? const []).isNotEmpty;
+    final orgsList = myOrgsAsync.valueOrNull ?? const <OrganizationSummary>[];
+    final hasOrgs = orgsList.isNotEmpty;
     final brand = BrandTheme.of(context);
+    final selectedId = ref.watch(selectedOrganizationIdProvider);
+    OrganizationSummary? activeOrg;
+    if (hasOrgs && !_showShowcase) {
+      activeOrg = orgsList.firstWhere(
+        (o) => o.id == selectedId,
+        orElse: () => orgsList.first,
+      );
+    }
+    final activeBrand = activeOrg != null ? brandThemeFromOrganization(activeOrg) : brand;
 
     return Scaffold(
       appBar: AppBar(
@@ -599,23 +766,28 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: brand.primary,
-        backgroundColor: AppTheme.card,
-        onRefresh: _refresh,
-        child: myOrgsAsync.when(
-          loading: () => const ClubSkeleton(),
-          error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: _refresh),
-          data: (orgs) {
-            if (orgs.isEmpty || _showShowcase) {
-              return _buildCommercialShowcase();
-            }
-            final selectedId = ref.watch(selectedOrganizationIdProvider);
-            final activeId = (selectedId != null && orgs.any((o) => o.id == selectedId))
-                ? selectedId
-                : orgs.first.id;
-            return _buildMemberAndClubView(orgs, activeId);
-          },
+      body: HeroAtmosphere(
+        primaryColor: activeBrand.primary,
+        secondaryColor: activeBrand.secondary,
+        child: RefreshIndicator(
+          color: activeBrand.primary,
+          backgroundColor: AppTheme.card,
+          onRefresh: _refresh,
+          child: myOrgsAsync.when(
+            loading: () => const ClubSkeleton(),
+            error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: _refresh),
+            data: (orgs) {
+              if (orgs.isEmpty || _showShowcase) {
+                _schedulePublicStomp(null);
+                return _buildCommercialShowcase();
+              }
+              final activeId = (selectedId != null && orgs.any((o) => o.id == selectedId))
+                  ? selectedId
+                  : orgs.first.id;
+              _schedulePublicStomp(activeId);
+              return _buildMemberAndClubView(orgs, activeId);
+            },
+          ),
         ),
       ),
     );
@@ -632,78 +804,81 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
       children: [
-        ResponsiveContainer.dashboard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Organization selector strip
-              SizedBox(
-                height: 44,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    for (final o in orgs) ...[
-                      Builder(
-                        builder: (ctx) {
-                          final active = o.id == activeId;
-                          final chipBrand = brandThemeFromOrganization(o);
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              selectedColor: chipBrand.primary,
-                              avatar: Icon(
-                                SpanishLabels.orgTypeIcon(o.orgType),
-                                size: 16,
-                                color: active ? chipBrand.onPrimary : chipBrand.primary,
-                              ),
-                              label: Text(
-                                o.name,
-                                style: TextStyle(
-                                  color: active ? chipBrand.onPrimary : AppTheme.textPrimary,
-                                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+        SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.dashboard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Organization selector strip
+                SizedBox(
+                  height: 44,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final o in orgs) ...[
+                        Builder(
+                          builder: (ctx) {
+                            final active = o.id == activeId;
+                            final chipBrand = brandThemeFromOrganization(o);
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                selectedColor: chipBrand.primary,
+                                avatar: Icon(
+                                  SpanishLabels.orgTypeIcon(o.orgType),
+                                  size: 16,
+                                  color: active ? chipBrand.onPrimary : chipBrand.primary,
                                 ),
+                                label: Text(
+                                  o.name,
+                                  style: TextStyle(
+                                    color: active ? chipBrand.onPrimary : AppTheme.textPrimary,
+                                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                  ),
+                                ),
+                                selected: active,
+                                onSelected: (_) => _selectOrg(o.id),
                               ),
-                              selected: active,
-                              onSelected: (_) => _selectOrg(o.id),
-                            ),
-                          );
-                        },
+                            );
+                          },
+                        ),
+                      ],
+                      ActionChip(
+                        avatar: Icon(Icons.add_rounded, size: 16, color: brand.secondary),
+                        label: const Text('Nuevo Club / Empresa'),
+                        onPressed: _openCreateOrgSheet,
+                      ),
+                      const SizedBox(width: 8),
+                      ActionChip(
+                        avatar: const Icon(Icons.explore_rounded, size: 16, color: AppTheme.success),
+                        label: const Text('Explorar & ROI'),
+                        onPressed: () => setState(() => _showShowcase = true),
                       ),
                     ],
-                    ActionChip(
-                      avatar: Icon(Icons.add_rounded, size: 16, color: brand.secondary),
-                      label: const Text('Nuevo Club / Empresa'),
-                      onPressed: _openCreateOrgSheet,
-                    ),
-                    const SizedBox(width: 8),
-                    ActionChip(
-                      avatar: const Icon(Icons.explore_rounded, size: 16, color: AppTheme.success),
-                      label: const Text('Explorar & ROI'),
-                      onPressed: () => setState(() => _showShowcase = true),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 14),
+                const SizedBox(height: 14),
 
-              detailAsync.when(
-                loading: () => const ClubSkeleton(padding: EdgeInsets.zero),
-                error: (e, _) => ErrorState(
-                  apiErrorMessage(e),
-                  onRetry: () => ref.invalidate(organizationDetailProvider(activeId)),
+                detailAsync.when(
+                  loading: () => const ClubSkeleton(padding: EdgeInsets.zero),
+                  error: (e, _) => ErrorState(
+                    apiErrorMessage(e),
+                    onRetry: () => ref.invalidate(organizationDetailProvider(activeId)),
+                  ),
+                  data: (detail) {
+                    final org = detail.organization;
+                    final clubBrand = brandThemeFromOrganization(org);
+                    final scopedTheme = AppTheme.buildDarkTheme(brand: clubBrand);
+
+                    return Theme(
+                      data: scopedTheme,
+                      child: _buildClubDetailBody(detail, clubBrand, isWide: isWide),
+                    );
+                  },
                 ),
-                data: (detail) {
-                  final org = detail.organization;
-                  final clubBrand = brandThemeFromOrganization(org);
-                  final scopedTheme = AppTheme.buildDarkTheme(brand: clubBrand);
-
-                  return Theme(
-                    data: scopedTheme,
-                    child: _buildClubDetailBody(detail, clubBrand, isWide: isWide),
-                  );
-                },
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -716,16 +891,17 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     required bool isWide,
   }) {
     final org = detail.organization;
+    final effectiveAnnouncements = detail.announcements;
+    final urgentBanner = _buildUrgentAnnouncementBanner(org, effectiveAnnouncements, clubBrand);
+    final waiverBanner = _buildWaiverStatusBanner(org, clubBrand);
     final headerCard = _buildClubHeaderCard(detail, clubBrand);
     final passCard = _buildQrPassCard(detail, clubBrand);
     final coachingSection = detail.myCoachingPlan != null
         ? _buildMyCoachingPlanCard(org, detail.myCoachingPlan!, clubBrand)
         : const SizedBox.shrink();
-    final announcementsSection = _buildAnnouncementsSection(detail);
+    final announcementsSection = _buildAnnouncementsSection(org, effectiveAnnouncements, clubBrand);
     final classesSection = _buildClassesSection(detail, clubBrand);
-    final corporateSection = org.isCorporate
-        ? _buildCorporateMemberExtras(org, clubBrand)
-        : const SizedBox.shrink();
+    final privacySection = _buildPrivacyAndDepartmentSection(org, clubBrand);
     final challengesSection = _buildOrgChallengesSection(org, clubBrand);
     final leaderboardSection = _buildLeaderboardSection(detail, clubBrand);
 
@@ -750,6 +926,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          urgentBanner,
+          waiverBanner,
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -780,7 +958,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    corporateSection,
+                    privacySection,
                     leaderboardSection,
                     leaveBtn,
                   ],
@@ -795,17 +973,215 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        urgentBanner,
+        waiverBanner,
         headerCard,
         const SizedBox(height: 14),
         passCard,
         coachingSection,
         announcementsSection,
         classesSection,
-        corporateSection,
+        privacySection,
         challengesSection,
         leaderboardSection,
         leaveBtn,
       ],
+    );
+  }
+
+  Widget _buildUrgentAnnouncementBanner(
+    OrganizationSummary org,
+    List<ClubAnnouncement> announcements,
+    BrandTheme clubBrand,
+  ) {
+    ClubAnnouncement? urgent;
+    for (final a in announcements) {
+      final isRead = a.readByMe || _optimisticReadAnnIds.contains(a.id);
+      if (a.isUrgent && !_dismissedUrgentIds.contains(a.id) && !isRead) {
+        urgent = a;
+        break;
+      }
+    }
+    if (urgent == null) return const SizedBox.shrink();
+    final ann = urgent;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
+        key: Key('club_urgent_announcement_${ann.id}'),
+        glow: AppTheme.error,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const _MiniTag(label: 'AVISO URGENTE', color: AppTheme.error),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ann.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Descartar aviso urgente',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => _dismissedUrgentIds.add(ann.id)),
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              ann.content,
+              style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: ElevatedButton.icon(
+                onPressed: () => _markAnnouncementRead(org.id, ann, dismissUrgent: true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.error,
+                  foregroundColor: pickOnColor(AppTheme.error),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                ),
+                icon: const Icon(Icons.done_all_rounded, size: 16),
+                label: const Text('Entendido · Marcar leído', style: TextStyle(fontSize: 12)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWaiverStatusBanner(OrganizationSummary org, BrandTheme clubBrand) {
+    final shouldWatchWaiver =
+        org.requireWaiverForAccess || (org.myParqClearanceStatus?.trim().isNotEmpty ?? false);
+    if (!shouldWatchWaiver) return const SizedBox.shrink();
+    final waiverAsync = ref.watch(currentWaiverProvider(org.id));
+    final waiver = waiverAsync.valueOrNull;
+    if (waiver == null) {
+      if (waiverAsync.hasError && org.requireWaiverForAccess) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: AppCard(
+            key: const Key('club_waiver_error_banner'),
+            glow: AppTheme.warning,
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                const Icon(Icons.health_and_safety_rounded, color: AppTheme.warning, size: 20),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Este club exige Waiver & PAR-Q+ firmado para acceder.',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _busy ? null : () => _fetchAndOpenWaiverSignSheet(org, clubBrand),
+                  child: const Text('Cargar'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
+
+    if (!waiver.mySignedCurrentVersion) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: AppCard(
+          key: const Key('club_waiver_required_banner'),
+          glow: AppTheme.warning,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.health_and_safety_rounded, color: AppTheme.warning, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Waiver Digital & PAR-Q+ (v${waiver.versionNumber})',
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                        ),
+                        Text(
+                          waiver.myAcceptance != null
+                              ? 'Tu club ha publicado una nueva versión del consentimiento legal y cuestionario de salud.'
+                              : 'Completa el consentimiento digital, cuestionario PAR-Q+ y contacto de emergencia (ICE).',
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _busy ? null : () => _openWaiverSignSheet(org, waiver, clubBrand),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.warning,
+                    foregroundColor: pickOnColor(AppTheme.warning),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  ),
+                  icon: const Icon(Icons.draw_rounded, size: 17),
+                  label: const Text('Firmar Waiver & PAR-Q+'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final acceptance = waiver.myAcceptance;
+    final status = org.myParqClearanceStatus ??
+        ((acceptance?.parqFlagged ?? false) ? 'MEDICAL_REVIEW_REQUIRED' : 'CLEARED');
+    final needsMedical = status.toUpperCase() == 'MEDICAL_REVIEW_REQUIRED' ||
+        status.toUpperCase() == 'RESTRICTED';
+    final badgeColor = parqClearanceColor(status);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppCard(
+        key: const Key('club_waiver_signed_badge'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        glow: needsMedical ? AppTheme.warning : null,
+        child: Row(
+          children: [
+            Icon(
+              needsMedical ? Icons.medical_information_rounded : Icons.verified_user_rounded,
+              size: 18,
+              color: badgeColor,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Waiver v${waiver.versionNumber} firmado · ${parqClearanceLabel(status)}',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              onPressed: _busy ? null : () => _openWaiverSignSheet(org, waiver, clubBrand),
+              child: const Text('Revisar', style: TextStyle(fontSize: 12)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -819,13 +1195,9 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     final tierLabel = SpanishLabels.subscriptionTierLabel(org.effectiveTier).toUpperCase();
     final typeLabel = SpanishLabels.orgTypeLabel(org.orgType).toUpperCase();
 
-    return Container(
+    return AppCard(
+      variant: AppCardVariant.hero,
       padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(26),
-        gradient: clubBrand.heroGradient,
-        border: Border.all(color: clubBrand.primary.withValues(alpha: 0.6)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -837,73 +1209,73 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: clubBrand.primary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: clubBrand.primary.withValues(alpha: 0.7)),
-                ),
-                child: Text(
-                  org.isCorporate ? 'BIENESTAR CORPORATIVO · $tierLabel' : '$typeLabel · $tierLabel',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.7,
-                    color: clubBrand.primary,
-                  ),
-                ),
-              ),
-              if (org.isDemo)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: AppTheme.warning.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppTheme.warning),
+                    color: clubBrand.primary.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: clubBrand.primary.withValues(alpha: 0.7)),
                   ),
-                  child: const Text(
-                    'DEMO SANDBOX',
-                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.warning),
+                  child: Text(
+                    org.isCorporate ? 'BIENESTAR CORPORATIVO · $tierLabel' : '$typeLabel · $tierLabel',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.7,
+                      color: clubBrand.primary,
+                    ),
                   ),
                 ),
-              if (org.inviteCode.trim().isNotEmpty)
-                InkWell(
-                  onTap: () {
-                    Clipboard.setData(ClipboardData(text: org.inviteCode));
-                    AppTheme.tap();
-                    showBrandedSnackBar(
-                      context,
-                      'Código ${org.inviteCode} copiado para invitar',
-                      backgroundColor: clubBrand.primary,
-                    );
-                  },
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                if (org.isDemo)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppTheme.border),
+                      color: AppTheme.warning.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.warning),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          org.inviteCode,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 11,
-                            color: clubBrand.secondary,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(Icons.copy_rounded, size: 13, color: clubBrand.secondary),
-                      ],
+                    child: const Text(
+                      'DEMO SANDBOX',
+                      style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.warning),
                     ),
                   ),
-                ),
-            ],
+                if (org.inviteCode.trim().isNotEmpty)
+                  InkWell(
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: org.inviteCode));
+                      AppTheme.tap();
+                      showBrandedSnackBar(
+                        context,
+                        'Código ${org.inviteCode} copiado para invitar',
+                        backgroundColor: clubBrand.primary,
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: AppTheme.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            org.inviteCode,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
+                              color: clubBrand.secondary,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(Icons.copy_rounded, size: 13, color: clubBrand.secondary),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -997,11 +1369,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                 ),
                 ActionChip(
                   avatar: _exportingPoster
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                      ? const AppSpinner(size: 14, strokeWidth: 2)
                       : Icon(Icons.qr_code_2_rounded, size: 16, color: clubBrand.secondary),
                   label: const Text('Póster QR'),
                   onPressed: _busy ? null : () => _exportQrPoster(org, clubBrand),
@@ -1019,6 +1387,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     final statusLabel = SpanishLabels.membershipStatusLabel(org.myMembershipStatus);
     final statusColor = SpanishLabels.membershipStatusColor(org.myMembershipStatus);
     final roleLabel = SpanishLabels.roleLabel(org.myRole, orgType: org.orgType);
+    final ptCredits = org.myPtCreditsRemaining;
 
     void openFullPass() {
       AppTheme.tap();
@@ -1026,7 +1395,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
         context,
         org: org,
         occupancyPercent: detail.occupancyPercent,
-        onCheckIn: _busy ? null : () => _selfCheckIn(org.id),
+        onCheckIn: _busy ? null : () => _selfCheckIn(org.id, org: org, clubBrand: clubBrand),
       );
     }
 
@@ -1100,7 +1469,9 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: _busy ? null : () => _selfCheckIn(org.id),
+                  onPressed: _busy
+                      ? null
+                      : () => _selfCheckIn(org.id, org: org, clubBrand: clubBrand),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: clubBrand.primary,
                     foregroundColor: clubBrand.onPrimary,
@@ -1128,6 +1499,43 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               ],
             ],
           ),
+          if (!org.isCorporate || ptCredits > 0) ...[
+            const SizedBox(height: 10),
+            // PT Session Balance pill (clickable to open active packs & history sheet)
+            InkWell(
+              key: const Key('club_pt_balance_pill'),
+              onTap: () {
+                AppTheme.tap();
+                showMyPtPacksSheet(context, org: org);
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: clubBrand.secondary.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: clubBrand.secondary.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.fitness_center_rounded, size: 16, color: clubBrand.secondary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Mis sesiones PT: $ptCredits disponibles',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: ptCredits > 0 ? clubBrand.secondary : AppTheme.textSecondary,
+                        ),
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, size: 18, color: clubBrand.secondary),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1352,41 +1760,157 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     );
   }
 
-  Widget _buildAnnouncementsSection(OrganizationDetail detail) {
-    if (detail.announcements.isEmpty) return const SizedBox.shrink();
+  String _announcementCategoryLabel(String cat) => switch (cat.toUpperCase()) {
+        'GENERAL' => 'General',
+        'SCHEDULE' || 'HORARIO' => 'Horarios',
+        'EVENT' || 'EVENTS' || 'EVENTO' => 'Eventos',
+        'MAINTENANCE' || 'MANTENIMIENTO' => 'Mantenimiento',
+        'PROMO' || 'OFFER' => 'Promociones',
+        'WELLNESS' => 'Bienestar',
+        'CHALLENGE' || 'RETO' => 'Retos',
+        _ => cat,
+      };
+
+  Widget _buildAnnouncementsSection(
+    OrganizationSummary org,
+    List<ClubAnnouncement> announcements,
+    BrandTheme clubBrand,
+  ) {
+    if (announcements.isEmpty) return const SizedBox.shrink();
+    final categories = <String>{
+      for (final a in announcements)
+        if (a.category.trim().isNotEmpty) a.category.trim().toUpperCase(),
+    }.toList()
+      ..sort();
+    final activeFilter =
+        _annCategoryFilter == 'ALL' || categories.contains(_annCategoryFilter)
+            ? _annCategoryFilter
+            : 'ALL';
+    final filtered = activeFilter == 'ALL'
+        ? announcements
+        : announcements
+            .where((a) => a.category.trim().toUpperCase() == activeFilter)
+            .toList();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionHeader('Tablón del Club'),
-        for (final ann in detail.announcements.take(3))
-          AppCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        if (categories.length > 1) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text('Todas (${announcements.length})'),
+                      selected: activeFilter == 'ALL',
+                      onSelected: (_) => setState(() => _annCategoryFilter = 'ALL'),
+                    ),
+                  ),
+                  for (final cat in categories)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(_announcementCategoryLabel(cat)),
+                        selected: activeFilter == cat,
+                        onSelected: (_) => setState(() => _annCategoryFilter = cat),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        for (final ann in filtered.take(5)) ...[
+          Builder(
+            builder: (context) {
+              final isRead = ann.readByMe || _optimisticReadAnnIds.contains(ann.id);
+              final prioColor = ann.isUrgent
+                  ? AppTheme.error
+                  : (ann.isImportant ? AppTheme.warning : clubBrand.secondary);
+              return AppCard(
+                padding: const EdgeInsets.all(14),
+                glow: ann.isUrgent ? AppTheme.error : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (ann.pinned)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 6),
-                        child: Icon(Icons.push_pin_rounded, size: 14, color: AppTheme.warning),
+                    Row(
+                      children: [
+                        if (ann.pinned)
+                          const Padding(
+                            padding: EdgeInsets.only(right: 6),
+                            child: Icon(Icons.push_pin_rounded, size: 14, color: AppTheme.warning),
+                          ),
+                        Expanded(
+                          child: Text(
+                            ann.title,
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                          ),
+                        ),
+                        if (ann.isUrgent)
+                          const _MiniTag(label: 'URGENTE', color: AppTheme.error)
+                        else if (ann.isImportant)
+                          const _MiniTag(label: 'IMPORTANTE', color: AppTheme.warning),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      ann.content,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppTheme.textSecondary,
+                        height: 1.35,
                       ),
-                    Expanded(
-                      child: Text(
-                        ann.title,
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            if (ann.category.trim().isNotEmpty)
+                              _MiniTag(
+                                label: _announcementCategoryLabel(ann.category),
+                                color: prioColor,
+                              ),
+                            if (ann.audienceScope == 'DEPARTMENT' &&
+                                ann.targetDepartment?.isNotEmpty == true)
+                              _MiniTag(
+                                label: ann.targetDepartment!,
+                                color: clubBrand.primary,
+                              ),
+                          ],
+                        ),
+                        if (isRead)
+                          const _MiniTag(label: 'Leído ✓', color: AppTheme.success)
+                        else
+                          TextButton.icon(
+                            key: Key('club_mark_ann_read_${ann.id}'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            ),
+                            onPressed: () => _markAnnouncementRead(org.id, ann),
+                            icon: const Icon(Icons.done_rounded, size: 15),
+                            label: const Text('Marcar leído', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  ann.content,
-                  style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary, height: 1.35),
-                ),
-              ],
-            ),
+              );
+            },
           ),
+        ],
       ],
     );
   }
@@ -1541,15 +2065,21 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     );
   }
 
-  Widget _buildCorporateMemberExtras(OrganizationSummary org, BrandTheme clubBrand) {
-    final deptAsync = ref.watch(departmentLeaderboardProvider(org.id));
+  Widget _buildPrivacyAndDepartmentSection(OrganizationSummary org, BrandTheme clubBrand) {
+    final deptAsync = org.isCorporate ? ref.watch(departmentLeaderboardProvider(org.id)) : null;
+    final showDeptRow =
+        org.isCorporate || (org.defaultDepartments?.trim().isNotEmpty ?? false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SectionHeader('Privacidad RGPD y Departamento'),
+        SectionHeader(
+          org.isCorporate ? 'Privacidad RGPD y Departamento' : 'Privacidad y Consentimiento RGPD',
+        ),
         AppCard(
-          glow: org.myShareWellnessAggregate ? AppTheme.success : null,
+          glow: (org.myShareWellnessAggregate || org.myShareWellnessWithCoach)
+              ? AppTheme.success
+              : null,
           padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1557,12 +2087,15 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               Material(
                 type: MaterialType.transparency,
                 child: SwitchListTile(
+                  key: const Key('club_rgpd_aggregate_switch'),
                   contentPadding: EdgeInsets.zero,
                   value: org.myShareWellnessAggregate,
                   onChanged: _busy ? null : (v) => _updateGdprConsent(org, v),
-                  title: const Text(
-                    'Compartir bienestar agregado con RRHH (RGPD)',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                  title: Text(
+                    org.isCorporate
+                        ? 'Compartir bienestar agregado con RRHH (RGPD)'
+                        : 'Compartir bienestar agregado con el club (RGPD)',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                   ),
                   subtitle: const Text(
                     'Solo estadísticas anónimas por departamento con mínimo 5 personas (k-anonimato). Nunca se muestran datos individuales.',
@@ -1570,97 +2103,141 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                   ),
                 ),
               ),
-              const Divider(height: 16),
-              Row(
-                children: [
-                  Icon(Icons.groups_rounded, size: 18, color: clubBrand.secondary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Tu departamento: ${org.myDepartment?.isNotEmpty == true ? org.myDepartment! : 'Sin asignar'}',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                    ),
+              const Divider(height: 12),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  key: const Key('club_rgpd_coach_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  value: org.myShareWellnessWithCoach,
+                  onChanged: _busy ? null : (v) => _updateCoachWellnessConsent(org, v),
+                  title: const Text(
+                    'Compartir telemetría Wellness con mi entrenador (RGPD)',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                   ),
-                  TextButton(
-                    onPressed: _busy ? null : () => _editMyDepartment(org),
-                    child: const Text('Cambiar'),
+                  subtitle: const Text(
+                    'Permite a tu coach consultar sueño, estrés, energía y medidas corporales en tu Dossier 360°.',
+                    style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
                   ),
-                ],
+                ),
               ),
+              if (showDeptRow) ...[
+                const Divider(height: 16),
+                Row(
+                  children: [
+                    Icon(Icons.groups_rounded, size: 18, color: clubBrand.secondary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Tu departamento: ${org.myDepartment?.isNotEmpty == true ? org.myDepartment! : 'Sin asignar'}',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _busy ? null : () => _editMyDepartment(org),
+                      child: const Text('Cambiar'),
+                    ),
+                  ],
+                ),
+              ],
+              if (!org.requireWaiverForAccess &&
+                  (org.myParqClearanceStatus?.trim().isEmpty ?? true)) ...[
+                const Divider(height: 16),
+                Row(
+                  children: [
+                    Icon(Icons.health_and_safety_rounded, size: 18, color: clubBrand.primary),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Waiver Digital, PAR-Q+ y contacto ICE',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('club_open_optional_waiver_btn'),
+                      onPressed: _busy
+                          ? null
+                          : () => _fetchAndOpenWaiverSignSheet(org, clubBrand),
+                      child: const Text('Firmar'),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
-        deptAsync.when(
-          loading: () => const SizedBox.shrink(),
-          error: (_, __) => const SizedBox.shrink(),
-          data: (depts) {
-            if (depts.isEmpty) return const SizedBox.shrink();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SectionHeader('Liga de Departamentos (30d)'),
-                AppCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    children: [
-                      for (var i = 0; i < depts.length && i < 6; i++)
-                        Padding(
-                          padding: EdgeInsets.only(bottom: i == depts.length - 1 ? 0 : 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  SizedBox(
-                                    width: 26,
-                                    child: Text(
-                                      '#${i + 1}',
-                                      style: AppTheme.display(
-                                        17,
-                                        color: i < 3 ? AppTheme.warning : AppTheme.textSecondary,
+        if (deptAsync != null)
+          deptAsync.when(
+            loading: () => const SizedBox.shrink(),
+            error: (_, __) => const SizedBox.shrink(),
+            data: (depts) {
+              if (depts.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SectionHeader('Liga de Departamentos (30d)'),
+                  AppCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < depts.length && i < 6; i++)
+                          Padding(
+                            padding: EdgeInsets.only(bottom: i == depts.length - 1 ? 0 : 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 26,
+                                      child: Text(
+                                        '#${i + 1}',
+                                        style: AppTheme.display(
+                                          17,
+                                          color: i < 3 ? AppTheme.warning : AppTheme.textSecondary,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  Expanded(
-                                    child: Text(
-                                      depts[i].department,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                    Expanded(
+                                      child: Text(
+                                        depts[i].department,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    '${depts[i].participationPct.toStringAsFixed(0)}% activos',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: clubBrand.secondary,
+                                    Text(
+                                      '${depts[i].participationPct.toStringAsFixed(0)}% activos',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: clubBrand.secondary,
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 5),
-                              AnimatedProgressBar(
-                                value: (depts[i].participationPct / 100.0).clamp(0.0, 1.0),
-                                height: 6,
-                                color: clubBrand.primary,
-                                trackColor: AppTheme.surface,
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${depts[i].activeMembers}/${depts[i].members} activos · ${depts[i].totalWorkouts30d} entrenos',
-                                style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                              ),
-                            ],
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                AnimatedProgressBar(
+                                  value: (depts[i].participationPct / 100.0).clamp(0.0, 1.0),
+                                  height: 6,
+                                  color: clubBrand.primary,
+                                  trackColor: AppTheme.surface,
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${depts[i].activeMembers}/${depts[i].members} activos · ${depts[i].totalWorkouts30d} entrenos',
+                                  style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            );
-          },
-        ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
@@ -1837,93 +2414,88 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
       children: [
-        ResponsiveContainer.dashboard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (isWide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 6, child: heroBanner),
-                    const SizedBox(width: 16),
-                    Expanded(flex: 5, child: roiCard),
-                  ],
-                )
-              else ...[
-                heroBanner,
-                const SizedBox(height: 16),
-                roiCard,
-              ],
-
-              const SizedBox(height: 8),
-              // SaaS Pricing Header + Billing Cycle Toggle
-              const SectionHeader('Planes Licenciables B2B'),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    ChoiceChip(
-                      label: const Text('Mensual'),
-                      selected: !_annualPricing,
-                      onSelected: (_) => setState(() => _annualPricing = false),
-                    ),
-                    ChoiceChip(
-                      label: const Text('Anual -17%'),
-                      selected: _annualPricing,
-                      onSelected: (_) => setState(() => _annualPricing = true),
-                    ),
-                  ],
-                ),
-              ),
-              if (isWide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var i = 0; i < plans.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 12),
-                      Expanded(child: _pricingCardFromPlan(plans[i])),
-                    ],
-                  ],
-                )
-              else
-                for (final p in plans) _pricingCardFromPlan(p),
-
-              // Public Directory of Clubs
-              directoryAsync.when(
-                loading: () => const SizedBox.shrink(),
-                error: (_, __) => const SizedBox.shrink(),
-                data: (dir) {
-                  if (dir.isEmpty) return const SizedBox.shrink();
-                  return Column(
+        SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.dashboard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (isWide)
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const SectionHeader('Clubes y Empresas disponibles'),
-                      for (final o in dir) _buildDirectoryCard(o),
+                      Expanded(flex: 6, child: heroBanner),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 5, child: roiCard),
                     ],
-                  );
-                },
-              ),
-            ],
+                  )
+                else ...[
+                  heroBanner,
+                  const SizedBox(height: 16),
+                  roiCard,
+                ],
+
+                const SizedBox(height: 8),
+                // SaaS Pricing Header + Billing Cycle Toggle
+                const SectionHeader('Planes Licenciables B2B'),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Mensual'),
+                        selected: !_annualPricing,
+                        onSelected: (_) => setState(() => _annualPricing = false),
+                      ),
+                      ChoiceChip(
+                        label: const Text('Anual -17%'),
+                        selected: _annualPricing,
+                        onSelected: (_) => setState(() => _annualPricing = true),
+                      ),
+                    ],
+                  ),
+                ),
+                if (isWide)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var i = 0; i < plans.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 12),
+                        Expanded(child: _pricingCardFromPlan(plans[i])),
+                      ],
+                    ],
+                  )
+                else
+                  for (final p in plans) _pricingCardFromPlan(p),
+
+                // Public Directory of Clubs
+                directoryAsync.when(
+                  loading: () => const SizedBox.shrink(),
+                  error: (_, __) => const SizedBox.shrink(),
+                  data: (dir) {
+                    if (dir.isEmpty) return const SizedBox.shrink();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SectionHeader('Clubes y Empresas disponibles'),
+                        for (final o in dir) _buildDirectoryCard(o),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildPitchHeroBanner() => Container(
+  Widget _buildPitchHeroBanner() => AppCard(
+        variant: AppCardVariant.hero,
         padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(28),
-          gradient: const LinearGradient(
-            colors: [Color(0xFF331B80), Color(0xFF161A3E), Color(0xFF0A3248)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          border: Border.all(color: AppTheme.accent.withValues(alpha: 0.45)),
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2454,14 +3026,14 @@ class _MiniTag extends StatelessWidget {
 
 // ------------------------------------------------------------------ STATEFUL MODALS (ZERO LEAKED CONTROLLERS)
 
-class _JoinOrganizationDialog extends StatefulWidget {
-  const _JoinOrganizationDialog();
+class _JoinOrganizationSheet extends StatefulWidget {
+  const _JoinOrganizationSheet();
 
   @override
-  State<_JoinOrganizationDialog> createState() => _JoinOrganizationDialogState();
+  State<_JoinOrganizationSheet> createState() => _JoinOrganizationSheetState();
 }
 
-class _JoinOrganizationDialogState extends State<_JoinOrganizationDialog> {
+class _JoinOrganizationSheetState extends State<_JoinOrganizationSheet> {
   final _codeCtrl = TextEditingController();
   final _deptCtrl = TextEditingController();
   String? _codeError;
@@ -2484,12 +3056,18 @@ class _JoinOrganizationDialogState extends State<_JoinOrganizationDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Unirse a un Club o Empresa'),
-        content: SingleChildScrollView(
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Text(
+                'Unirse a un Club o Empresa',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _codeCtrl,
                 textCapitalization: TextCapitalization.characters,
@@ -2510,26 +3088,37 @@ class _JoinOrganizationDialogState extends State<_JoinOrganizationDialog> {
                   hintText: 'Ej: Ingeniería, Ventas, Diseño',
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancelar'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(onPressed: _submit, child: const Text('Unirme')),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-          ElevatedButton(onPressed: _submit, child: const Text('Unirme')),
-        ],
       );
 }
 
-class _DepartmentEditDialog extends StatefulWidget {
+class _DepartmentEditSheet extends StatefulWidget {
   final String initialDepartment;
   final List<String> suggestions;
-  const _DepartmentEditDialog({required this.initialDepartment, required this.suggestions});
+  const _DepartmentEditSheet({required this.initialDepartment, required this.suggestions});
 
   @override
-  State<_DepartmentEditDialog> createState() => _DepartmentEditDialogState();
+  State<_DepartmentEditSheet> createState() => _DepartmentEditSheetState();
 }
 
-class _DepartmentEditDialogState extends State<_DepartmentEditDialog> {
+class _DepartmentEditSheetState extends State<_DepartmentEditSheet> {
   late final TextEditingController _ctrl;
   String? _error;
 
@@ -2546,13 +3135,18 @@ class _DepartmentEditDialogState extends State<_DepartmentEditDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Tu departamento'),
-        content: SingleChildScrollView(
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Text(
+                'Tu departamento',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _ctrl,
                 onChanged: (_) {
@@ -2581,23 +3175,34 @@ class _DepartmentEditDialogState extends State<_DepartmentEditDialog> {
                   ],
                 ),
               ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancelar'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () {
+                        final val = _ctrl.text.trim();
+                        if (val.length < 2) {
+                          setState(() => _error = 'Introduce al menos 2 caracteres');
+                          return;
+                        }
+                        Navigator.pop(context, val);
+                      },
+                      child: const Text('Guardar'),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () {
-              final val = _ctrl.text.trim();
-              if (val.length < 2) {
-                setState(() => _error = 'Introduce al menos 2 caracteres');
-                return;
-              }
-              Navigator.pop(context, val);
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
       );
 }
 
@@ -2686,18 +3291,16 @@ class _CreateOrganizationSheetState extends ConsumerState<_CreateOrganizationShe
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Lanza tu Club o Programa Corporativo',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-                ),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Lanza tu Club o Programa Corporativo',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
                 const SizedBox(height: 4),
                 const Text(
                   'Acceso QR, Quiosco, TV Wallboard, Radar IA anti-abandono y CRM 360° de entrenadores.',
@@ -2860,8 +3463,7 @@ class _CreateOrganizationSheetState extends ConsumerState<_CreateOrganizationShe
               ],
             ),
           ),
-        ),
-      );
+        );
 }
 
 class _QuoteRequestSheet extends ConsumerStatefulWidget {
@@ -2965,18 +3567,16 @@ class _QuoteRequestSheetState extends ConsumerState<_QuoteRequestSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Solicitar Presupuesto Comercial',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-                ),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Solicitar Presupuesto Comercial',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
                 const SizedBox(height: 4),
                 const Text(
                   'Recibe una propuesta personalizada y activa una prueba guiada para tu equipo.',
@@ -3078,8 +3678,7 @@ class _QuoteRequestSheetState extends ConsumerState<_QuoteRequestSheet> {
               ],
             ),
           ),
-        ),
-      );
+        );
 }
 
 class _ColorSwatchRow extends StatelessWidget {
@@ -3150,17 +3749,15 @@ class _DepartmentChallengeStandingsSheetState
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Clasificación por departamentos',
-              style: AppTheme.label.copyWith(color: brand.secondary),
-            ),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Clasificación por departamentos',
+            style: AppTheme.label.copyWith(color: brand.secondary),
+          ),
             const SizedBox(height: 2),
             Text(
               widget.challenge.title,
@@ -3263,6 +3860,352 @@ class _DepartmentChallengeStandingsSheetState
                   ),
                 );
               },
+            ),
+          ],
+        ),
+      );
+  }
+}
+
+const _kDefaultParqQuestions = <ParqQuestion>[
+  ParqQuestion(
+    id: 'q1',
+    text: '¿Alguna vez un médico te ha dicho que tienes una afección cardíaca o presión arterial alta?',
+  ),
+  ParqQuestion(
+    id: 'q2',
+    text: '¿Sientes dolor en el pecho en reposo, durante tus actividades diarias o al hacer ejercicio?',
+  ),
+  ParqQuestion(
+    id: 'q3',
+    text: '¿Pierdes el equilibrio por mareos o has perdido el conocimiento en los últimos 12 meses?',
+  ),
+  ParqQuestion(
+    id: 'q4',
+    text: '¿Te han diagnosticado alguna otra enfermedad crónica aparte de una afección cardíaca o hipertensión?',
+  ),
+  ParqQuestion(
+    id: 'q5',
+    text: '¿Tomas actualmente medicamentos recetados para alguna afección médica crónica?',
+  ),
+  ParqQuestion(
+    id: 'q6',
+    text: '¿Tienes o has tenido en los últimos 12 meses un problema óseo, articular o de tejidos blandos que empeore con el ejercicio?',
+  ),
+  ParqQuestion(
+    id: 'q7',
+    text: '¿Alguna vez un médico te ha dicho que solo debes hacer actividad física bajo supervisión médica?',
+  ),
+];
+
+class _DigitalWaiverSignSheet extends ConsumerStatefulWidget {
+  final OrganizationSummary org;
+  final WaiverTemplate waiver;
+
+  const _DigitalWaiverSignSheet({
+    required this.org,
+    required this.waiver,
+  });
+
+  @override
+  ConsumerState<_DigitalWaiverSignSheet> createState() => _DigitalWaiverSignSheetState();
+}
+
+class _DigitalWaiverSignSheetState extends ConsumerState<_DigitalWaiverSignSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _iceNameCtrl;
+  late final TextEditingController _icePhoneCtrl;
+  late final TextEditingController _iceRelationCtrl;
+  late final List<ParqQuestion> _questions;
+  late final Map<String, bool> _answers;
+
+  bool _acceptedLegal = false;
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final prev = widget.waiver.myAcceptance;
+    _nameCtrl = TextEditingController(text: prev?.signedFullName ?? '');
+    _iceNameCtrl = TextEditingController(text: prev?.emergencyContactName ?? '');
+    _icePhoneCtrl = TextEditingController(text: prev?.emergencyContactPhone ?? '');
+    _iceRelationCtrl = TextEditingController(text: prev?.emergencyContactRelation ?? '');
+    _questions = widget.waiver.parqQuestions.isNotEmpty
+        ? widget.waiver.parqQuestions
+        : _kDefaultParqQuestions;
+    _answers = {
+      for (final q in _questions) q.id: false,
+    };
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _iceNameCtrl.dispose();
+    _icePhoneCtrl.dispose();
+    _iceRelationCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _hasAnyParqYes => _answers.values.any((v) => v);
+
+  Future<void> _submit() async {
+    final fullName = _nameCtrl.text.trim();
+    final iceName = _iceNameCtrl.text.trim();
+    final icePhone = _icePhoneCtrl.text.trim();
+    final iceRelation = _iceRelationCtrl.text.trim();
+
+    if (fullName.length < 2) {
+      setState(() => _error = 'Introduce tu nombre completo para la firma digital.');
+      return;
+    }
+    if (widget.waiver.requireEmergencyContact && (iceName.length < 2 || icePhone.length < 6)) {
+      setState(
+        () => _error = 'Indica un contacto de emergencia (ICE) y teléfono válido.',
+      );
+      return;
+    }
+    if (!_acceptedLegal) {
+      setState(() => _error = 'Debes marcar la casilla de consentimiento antes de firmar.');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final acceptance = await ref.read(organizationRepositoryProvider).acceptWaiver(
+            widget.org.id,
+            signedFullName: fullName,
+            parqAnswers: widget.waiver.requireParq ? Map<String, bool>.from(_answers) : const {},
+            emergencyContactName: iceName.isEmpty ? null : iceName,
+            emergencyContactPhone: icePhone.isEmpty ? null : icePhone,
+            emergencyContactRelation: iceRelation.isEmpty ? null : iceRelation,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(acceptance);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = apiErrorMessage(e);
+        _submitting = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'WAIVER DIGITAL · v${widget.waiver.versionNumber}',
+                        style: AppTheme.label.copyWith(color: brand.secondary),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.waiver.title,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Cerrar waiver',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              constraints: const BoxConstraints(maxHeight: 160),
+              decoration: BoxDecoration(
+                color: AppTheme.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  widget.waiver.legalBody,
+                  style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary, height: 1.45),
+                ),
+              ),
+            ),
+            if (widget.waiver.requireParq) ...[
+              const SizedBox(height: 14),
+              Text(
+                'CUESTIONARIO DE SALUD PAR-Q+ (7 PREGUNTAS)',
+                style: AppTheme.label.copyWith(color: brand.secondary),
+              ),
+              const SizedBox(height: 6),
+              for (var i = 0; i < _questions.length; i++) ...[
+                Builder(
+                  builder: (_) {
+                    final q = _questions[i];
+                    final val = _answers[q.id] ?? false;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: val
+                              ? AppTheme.warning.withValues(alpha: 0.65)
+                              : AppTheme.border,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${i + 1}. ${q.text}',
+                            style: const TextStyle(fontSize: 12.5, height: 1.35),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              ChoiceChip(
+                                key: Key('parq_${q.id}_no'),
+                                label: const Text('No'),
+                                selected: !val,
+                                onSelected: (_) => setState(() => _answers[q.id] = false),
+                              ),
+                              const SizedBox(width: 8),
+                              ChoiceChip(
+                                key: Key('parq_${q.id}_yes'),
+                                label: const Text('Sí'),
+                                selected: val,
+                                selectedColor: AppTheme.warning,
+                                onSelected: (_) => setState(() => _answers[q.id] = true),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+              if (_hasAnyParqYes)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppTheme.warning.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.warning.withValues(alpha: 0.55)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.medical_information_rounded, color: AppTheme.warning, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Has marcado "Sí" en una o más preguntas PAR-Q+. El equipo del club revisará tu aptitud médica.',
+                          style: TextStyle(fontSize: 11.5, color: AppTheme.textPrimary),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            const SizedBox(height: 8),
+            Text(
+              'CONTACTO DE EMERGENCIA (ICE)',
+              style: AppTheme.label.copyWith(color: brand.secondary),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('waiver_ice_name_field'),
+              controller: _iceNameCtrl,
+              decoration: InputDecoration(
+                labelText: widget.waiver.requireEmergencyContact
+                    ? 'Nombre contacto de emergencia (ICE) *'
+                    : 'Nombre contacto de emergencia (opcional)',
+                hintText: 'Ej: María Gómez',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('waiver_ice_phone_field'),
+                    controller: _icePhoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: InputDecoration(
+                      labelText: widget.waiver.requireEmergencyContact
+                          ? 'Teléfono ICE *'
+                          : 'Teléfono ICE',
+                      hintText: '+34 600 123 456',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const Key('waiver_ice_relation_field'),
+                    controller: _iceRelationCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Relación',
+                      hintText: 'Pareja / Familiar',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('waiver_signature_name_field'),
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nombre completo (firma digital) *',
+                hintText: 'Escribe tu nombre y apellidos',
+                prefixIcon: Icon(Icons.draw_rounded, size: 18),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Material(
+              type: MaterialType.transparency,
+              child: CheckboxListTile(
+                key: const Key('waiver_consent_checkbox'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _acceptedLegal,
+                onChanged: _submitting ? null : (v) => setState(() => _acceptedLegal = v ?? false),
+                title: const Text(
+                  'He leído y acepto las condiciones legales y declaro veraces mis respuestas PAR-Q+.',
+                  style: TextStyle(fontSize: 12.5, height: 1.3),
+                ),
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 6),
+              Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+            ],
+            const SizedBox(height: 12),
+            GradientButton(
+              key: const Key('waiver_submit_button'),
+              label: 'Firmar y aceptar Waiver',
+              icon: Icons.verified_user_rounded,
+              loading: _submitting,
+              onPressed: _submitting ? null : _submit,
             ),
           ],
         ),

@@ -9,13 +9,14 @@ import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.stats.dto.BiomechanicsDTO;
 import com.carvigym.api.stats.dto.MuscleRecoveryDTO;
 import com.carvigym.api.stats.dto.RecoveryDTO;
+import com.carvigym.api.stats.dto.RecoverySummaryDTO;
 import com.carvigym.api.stats.dto.SuggestedExerciseDTO;
 import com.carvigym.api.stats.dto.WorkoutSuggestionDTO;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
-import com.carvigym.api.wellness.entity.DailyWellnessLog;
 import com.carvigym.api.wellness.repository.DailyWellnessLogRepository;
 import com.carvigym.api.wellness.service.WellnessService;
+import com.carvigym.api.workout.entity.SetType;
 import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -33,7 +35,8 @@ import static com.carvigym.api.exercise.entity.MuscleGroup.*;
 
 /**
  * Estimates how recovered each muscle is from the sets trained recently and suggests what to
- * train today. Each set adds fatigue that decays exponentially; small muscles recover faster.
+ * train today. Each working set adds fatigue (subtly weighted by RPE/FAILURE) that decays exponentially;
+ * small muscles recover faster.
  */
 @Service
 @RequiredArgsConstructor
@@ -41,8 +44,10 @@ public class RecoveryService {
 
     /** Fatigue points per fresh set: eight hard sets right now leave a muscle at 0% recovery. */
     static final double FATIGUE_PER_SET = 12.5;
-    /** Below this much fatigue a muscle counts as fresh. */
+    /** Below this much fatigue a muscle counts as fresh (>= 85% recovery). */
     static final double FRESH_FATIGUE = 15;
+    /** Below this much fatigue a muscle counts as fully recovered (>= 98% recovery). */
+    static final double FULL_FATIGUE = 2.0;
     static final int WINDOW_HOURS = 120;
     static final int BIOMECHANICS_WINDOW_DAYS = 14;
     static final int DELOAD_SHIELD_DAYS = 7;
@@ -63,6 +68,7 @@ public class RecoveryService {
             Map.entry(TRAPS, "trapecio"), Map.entry(LATS, "dorsales"));
 
     private record Slot(MuscleGroup muscle, int exercises) {}
+    private record WeightedSetAge(double hoursAgo, double weight) {}
 
     private record Template(String type, String title, List<Slot> slots) {
         List<MuscleGroup> muscles() {
@@ -93,10 +99,31 @@ public class RecoveryService {
         };
     }
 
+    static double setFatigueWeight(WorkoutSet set) {
+        if (set == null) return 1.0;
+        if (set.getSetType() == SetType.FAILURE) {
+            return 1.2;
+        }
+        Double rpe = set.getRpe();
+        if (rpe != null) {
+            if (rpe >= 9.5) return 1.2;
+            if (rpe <= 6.5) return 0.75;
+        }
+        return 1.0;
+    }
+
     /** Uncapped fatigue load used to calculate realistic recovery hours for high-volume sessions. */
     static double rawFatigue(MuscleGroup muscle, Collection<Double> hoursAgo) {
         double load = 0;
         for (double h : hoursAgo) load += Math.exp(-Math.max(h, 0) / tau(muscle));
+        return load * FATIGUE_PER_SET;
+    }
+
+    private static double rawWeightedFatigue(MuscleGroup muscle, Collection<WeightedSetAge> sets) {
+        double load = 0;
+        for (WeightedSetAge s : sets) {
+            load += s.weight() * Math.exp(-Math.max(s.hoursAgo(), 0) / tau(muscle));
+        }
         return load * FATIGUE_PER_SET;
     }
 
@@ -108,6 +135,17 @@ public class RecoveryService {
     static int hoursUntilFresh(MuscleGroup muscle, double fatigue) {
         if (fatigue <= FRESH_FATIGUE) return 0;
         return (int) Math.ceil(tau(muscle) * Math.log(fatigue / FRESH_FATIGUE));
+    }
+
+    static int hoursUntilFull(MuscleGroup muscle, double fatigue) {
+        if (fatigue <= FULL_FATIGUE) return 0;
+        return (int) Math.ceil(tau(muscle) * Math.log(fatigue / FULL_FATIGUE));
+    }
+
+    /** Computes consistent hoursUntilFresh aligned with rounded recovery percentage (85% == FRESH -> 0h). */
+    public static int consistentHoursUntilFresh(MuscleGroup muscle, double rawFatigue, int roundedRecovery) {
+        if (roundedRecovery >= 85) return 0;
+        return hoursUntilFresh(muscle, rawFatigue);
     }
 
     static String status(int recovery) {
@@ -155,7 +193,7 @@ public class RecoveryService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
 
-        Map<MuscleGroup, List<Double>> hoursByMuscle = new EnumMap<>(MuscleGroup.class);
+        Map<MuscleGroup, List<WeightedSetAge>> setsByMuscle = new EnumMap<>(MuscleGroup.class);
         List<WorkoutSet> recent14d = workoutSetRepository.findByUserSince(userId, now.minusDays(BIOMECHANICS_WINDOW_DAYS));
         int pushSets = 0;
         int pullSets = 0;
@@ -164,11 +202,12 @@ public class RecoveryService {
         int setsLast7Days = 0;
 
         for (WorkoutSet s : recent14d) {
-            if (s.getCompletedAt() == null) continue;
+            if (s.getCompletedAt() == null || !s.isWorkingSet()) continue;
             double hours = Duration.between(s.getCompletedAt(), now).toMinutes() / 60.0;
             MuscleGroup mg = s.getExercise().getMuscleGroup();
             if (hours <= WINDOW_HOURS) {
-                hoursByMuscle.computeIfAbsent(mg, m -> new ArrayList<>()).add(hours);
+                setsByMuscle.computeIfAbsent(mg, m -> new ArrayList<>())
+                        .add(new WeightedSetAge(hours, setFatigueWeight(s)));
             }
             if (hours <= 168.0) {
                 setsLast7Days++;
@@ -185,18 +224,36 @@ public class RecoveryService {
 
         Map<MuscleGroup, Integer> recovery = new EnumMap<>(MuscleGroup.class);
         List<MuscleRecoveryDTO> muscles = new ArrayList<>();
+        int readyMuscles = 0;
+        int recoveringSoonMuscles = 0;
+        int fatiguedMuscles = 0;
+        ZoneId zoneId = ZoneId.systemDefault();
+
         for (MuscleGroup m : MuscleGroup.values()) {
-            List<Double> hours = hoursByMuscle.getOrDefault(m, List.of());
-            double raw = rawFatigue(m, hours);
+            List<WeightedSetAge> weighted = setsByMuscle.getOrDefault(m, List.of());
+            double raw = rawWeightedFatigue(m, weighted);
             double f = Math.min(100, raw);
             int r = (int) Math.round(100 - f);
+            String st = status(r);
+            if ("FRESH".equals(st)) readyMuscles++;
+            else if ("RECOVERING".equals(st)) recoveringSoonMuscles++;
+            else fatiguedMuscles++;
+
+            // Prevent rounding contradiction where raw = 15.4 rounds to 85% FRESH yet reports >0h until fresh
+            int hoursFresh = consistentHoursUntilFresh(m, raw, r);
+            int hoursFull = r >= 98 ? 0 : Math.max(hoursFresh, hoursUntilFull(m, raw));
+            String readyAtIso = now.plusHours(hoursFresh).atZone(zoneId).toInstant()
+                    .truncatedTo(ChronoUnit.SECONDS).toString();
+
             recovery.put(m, r);
             muscles.add(MuscleRecoveryDTO.builder()
                     .muscleGroup(m.name())
                     .recovery(r)
-                    .status(status(r))
-                    .hoursUntilFresh(hoursUntilFresh(m, raw))
-                    .recentSets((int) hours.stream().filter(h -> h <= 72).count())
+                    .status(st)
+                    .hoursUntilFresh(hoursFresh)
+                    .hoursUntilFull(hoursFull)
+                    .readyAtIso(readyAtIso)
+                    .recentSets((int) weighted.stream().filter(w -> w.hoursAgo() <= 72).count())
                     .lastTrainedAt(lastTrained.get(m))
                     .build());
         }
@@ -213,6 +270,11 @@ public class RecoveryService {
 
         return RecoveryDTO.builder()
                 .overall(overall)
+                .readinessSummary(RecoverySummaryDTO.builder()
+                        .readyMuscles(readyMuscles)
+                        .recoveringSoonMuscles(recoveringSoonMuscles)
+                        .fatiguedMuscles(fatiguedMuscles)
+                        .build())
                 .muscles(muscles)
                 .suggestion(suggest(user, recovery, lastTrained, now, biomechanics.isDeloadShieldActive(), todayReadiness))
                 .biomechanics(biomechanics)
@@ -336,8 +398,11 @@ public class RecoveryService {
         } else if (lowWellness) {
             reason = "Readiness de bienestar en " + todayWellnessReadiness + "/100: reducimos 1 serie para cuidar tu recuperación en "
                     + joinSpanish(names) + ".";
+        } else if (todayWellnessReadiness != null && effectiveReadiness < bestReadiness) {
+            reason = "Disponibilidad al " + effectiveReadiness + " % (músculos " + bestReadiness
+                    + " %, bienestar " + todayWellnessReadiness + "/100): " + joinSpanish(names) + ".";
         } else {
-            reason = (bestReadiness >= 85 ? "Listos al " + bestReadiness + " %: " : "Lo más recuperado (" + bestReadiness + " %): ")
+            reason = (effectiveReadiness >= 85 ? "Listos al " + effectiveReadiness + " %: " : "Lo más recuperado (" + effectiveReadiness + " %): ")
                     + joinSpanish(names) + ".";
         }
         return WorkoutSuggestionDTO.builder()
@@ -382,6 +447,7 @@ public class RecoveryService {
 
         Map<MuscleGroup, List<Exercise>> exercisesByMuscle = exerciseRepository
                 .findByMuscleGroupIn(template.muscles()).stream()
+                .filter(e -> !Boolean.TRUE.equals(e.getArchived()))
                 .filter(e -> Boolean.TRUE.equals(e.getIsDefault())
                         || (e.getCreatedBy() != null && e.getCreatedBy().getId().equals(userId)))
                 .collect(Collectors.groupingBy(Exercise::getMuscleGroup));

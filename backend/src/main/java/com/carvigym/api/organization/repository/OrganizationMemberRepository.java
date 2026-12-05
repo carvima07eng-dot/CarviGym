@@ -3,8 +3,10 @@ package com.carvigym.api.organization.repository;
 import com.carvigym.api.organization.entity.MembershipStatus;
 import com.carvigym.api.organization.entity.OrganizationMember;
 import com.carvigym.api.organization.entity.OrganizationRole;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -34,10 +36,20 @@ public interface OrganizationMemberRepository extends JpaRepository<Organization
     @EntityGraph(attributePaths = {"organization", "user", "assignedCoach"})
     Optional<OrganizationMember> findByOrganizationIdAndUserId(Long organizationId, Long userId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM OrganizationMember m WHERE m.organization.id = :orgId AND m.user.id = :userId")
+    Optional<OrganizationMember> findByOrganizationIdAndUserIdForUpdate(@Param("orgId") Long organizationId,
+                                                                        @Param("userId") Long userId);
+
     List<OrganizationMember> findByOrganizationIdAndUserIdIn(Long organizationId, Collection<Long> userIds);
 
     @EntityGraph(attributePaths = {"organization", "user", "assignedCoach"})
     Optional<OrganizationMember> findByOrganizationIdAndPassToken(Long organizationId, String passToken);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM OrganizationMember m WHERE m.organization.id = :orgId AND m.passToken = :passToken")
+    Optional<OrganizationMember> findByOrganizationIdAndPassTokenForUpdate(@Param("orgId") Long organizationId,
+                                                                           @Param("passToken") String passToken);
 
     @EntityGraph(attributePaths = {"organization", "user", "assignedCoach"})
     Optional<OrganizationMember> findByOrganizationIdAndPassTokenIgnoreCase(Long organizationId, String passToken);
@@ -54,6 +66,29 @@ public interface OrganizationMemberRepository extends JpaRepository<Organization
     boolean existsActiveStaff(@Param("orgId") Long organizationId,
                               @Param("userId") Long userId,
                               @Param("roles") Collection<OrganizationRole> roles);
+
+    @Query("SELECT CASE WHEN COUNT(m1) > 0 THEN true ELSE false END " +
+            "FROM OrganizationMember m1, OrganizationMember m2 " +
+            "WHERE m1.organization.id = m2.organization.id " +
+            "AND m1.user.id = :u1 AND m2.user.id = :u2 " +
+            "AND m1.membershipStatus IN (com.carvigym.api.organization.entity.MembershipStatus.ACTIVE, com.carvigym.api.organization.entity.MembershipStatus.TRIAL) " +
+            "AND m2.membershipStatus IN (com.carvigym.api.organization.entity.MembershipStatus.ACTIVE, com.carvigym.api.organization.entity.MembershipStatus.TRIAL)")
+    boolean shareActiveOrganization(@Param("u1") Long u1, @Param("u2") Long u2);
+
+    @Query("SELECT CASE WHEN COUNT(staff) > 0 THEN true ELSE false END " +
+            "FROM OrganizationMember staff, OrganizationMember peer " +
+            "WHERE staff.organization.id = peer.organization.id " +
+            "AND staff.role IN (com.carvigym.api.organization.entity.OrganizationRole.OWNER, " +
+            "com.carvigym.api.organization.entity.OrganizationRole.ADMIN, " +
+            "com.carvigym.api.organization.entity.OrganizationRole.COACH) " +
+            "AND staff.membershipStatus = com.carvigym.api.organization.entity.MembershipStatus.ACTIVE " +
+            "AND ((staff.user.id = :senderId AND peer.user.id = :receiverId " +
+            "      AND peer.membershipStatus NOT IN (com.carvigym.api.organization.entity.MembershipStatus.LEFT, " +
+            "          com.carvigym.api.organization.entity.MembershipStatus.PENDING)) " +
+            "  OR (staff.user.id = :receiverId AND peer.user.id = :senderId " +
+            "      AND peer.membershipStatus IN (com.carvigym.api.organization.entity.MembershipStatus.ACTIVE, " +
+            "          com.carvigym.api.organization.entity.MembershipStatus.TRIAL)))")
+    boolean hasSharedActiveOrgCoachRelationship(@Param("senderId") Long senderId, @Param("receiverId") Long receiverId);
 
     @Query("SELECT m.organization.id FROM OrganizationMember m WHERE m.user.id = :userId " +
             "AND m.membershipStatus IN (com.carvigym.api.organization.entity.MembershipStatus.ACTIVE, " +

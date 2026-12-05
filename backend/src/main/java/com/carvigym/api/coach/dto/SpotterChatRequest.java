@@ -53,6 +53,13 @@ public class SpotterChatRequest {
     @DecimalMax("360.0")
     private Double minAngleReached;
 
+    @DecimalMin("0.0")
+    @DecimalMax("600.0")
+    private Double weight;
+
+    @Size(max = 6)
+    private List<@NotNull @Size(max = 180) String> exerciseCues;
+
     @Size(max = 10)
     private List<@NotNull @Size(max = 180) String> recentIssues;
 

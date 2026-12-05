@@ -37,48 +37,43 @@ public class BodyMeasurementService {
         return buildOverview(user.getId());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
+    public BodyMeasurementOverviewDTO getOverviewByUserId(Long userId) {
+        return buildOverview(userId);
+    }
+
     public BodyMeasurementOverviewDTO upsert(User user, UpsertBodyMeasurementRequest req) {
         LocalDate date = req.getMeasuredOn() != null ? req.getMeasuredOn() : LocalDate.now();
         validateDate(date);
         validateMetrics(req);
 
-        Double syncedWeightKg = req.getWeightKg() != null ? round1(req.getWeightKg()) : null;
-        Optional<BodyMeasurement> existing = measurementRepository.findByUserIdAndMeasuredOnForUpdate(user.getId(), date);
-        if (existing.isPresent()) {
-            BodyMeasurement entity = existing.get();
-            applyMetrics(entity, req);
-            measurementRepository.saveAndFlush(entity);
-        } else {
-            boolean insertedInNewTx = false;
+        DataIntegrityViolationException lastConflict = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 TransactionTemplate tx = new TransactionTemplate(transactionManager);
-                tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-                tx.executeWithoutResult(status -> {
-                    BodyMeasurement fresh = BodyMeasurement.builder()
-                            .user(userRepository.getReferenceById(user.getId()))
-                            .measuredOn(date)
-                            .createdAt(LocalDateTime.now())
-                            .build();
-                    applyMetrics(fresh, req);
-                    measurementRepository.saveAndFlush(fresh);
-                });
-                insertedInNewTx = true;
-            } catch (DataIntegrityViolationException ignored) {
-                // Either a concurrent request inserted this user/date row first, or the user exists only in an uncommitted outer tx.
-            }
-
-            if (!insertedInNewTx) {
-                BodyMeasurement entity = measurementRepository.findByUserIdAndMeasuredOnForUpdate(user.getId(), date)
-                        .orElseGet(() -> BodyMeasurement.builder()
-                                .user(user)
-                                .measuredOn(date)
-                                .createdAt(LocalDateTime.now())
-                                .build());
-                applyMetrics(entity, req);
-                measurementRepository.saveAndFlush(entity);
+                tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+                return tx.execute(status -> upsertAtomically(user, date, req));
+            } catch (DataIntegrityViolationException ex) {
+                lastConflict = ex;
             }
         }
+        throw lastConflict;
+    }
+
+    /**
+     * Persists BodyMeasurement and syncs weight into DailyWellnessLog inside the SAME transaction
+     * so a syncWeight failure rolls back both cleanly with zero partial commits.
+     */
+    private BodyMeasurementOverviewDTO upsertAtomically(User user, LocalDate date, UpsertBodyMeasurementRequest req) {
+        Double syncedWeightKg = req.getWeightKg() != null ? round1(req.getWeightKg()) : null;
+        Optional<BodyMeasurement> existing = measurementRepository.findByUserIdAndMeasuredOnForUpdate(user.getId(), date);
+        BodyMeasurement entity = existing.orElseGet(() -> BodyMeasurement.builder()
+                .user(userRepository.getReferenceById(user.getId()))
+                .measuredOn(date)
+                .createdAt(LocalDateTime.now())
+                .build());
+        applyMetrics(entity, req);
+        measurementRepository.saveAndFlush(entity);
 
         LocalDate today = LocalDate.now();
         if (syncedWeightKg != null && !date.isBefore(today.minusDays(1)) && !date.isAfter(today.plusDays(1))) {

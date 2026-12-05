@@ -11,4 +11,9 @@ public class CoachStatusDTO {
     private boolean configured;
     private String provider;
     private String model;
+    private boolean canWriteLocalKey;
+
+    public CoachStatusDTO(boolean configured, String provider, String model) {
+        this(configured, provider, model, false);
+    }
 }

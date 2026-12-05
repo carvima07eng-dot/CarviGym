@@ -1,18 +1,13 @@
 package com.carvigym.api.coach.controller;
 
-import com.carvigym.api.coach.dto.CoachAskRequest;
-import com.carvigym.api.coach.dto.CoachConversationDTO;
-import com.carvigym.api.coach.dto.CoachKeyRequest;
-import com.carvigym.api.coach.dto.CoachMessageDTO;
-import com.carvigym.api.coach.dto.CoachRoutineRequest;
-import com.carvigym.api.coach.dto.CoachStatusDTO;
-import com.carvigym.api.coach.dto.SpotterChatRequest;
-import com.carvigym.api.coach.dto.SpotterChatResponse;
+import com.carvigym.api.coach.dto.*;
 import com.carvigym.api.coach.service.CoachService;
 import com.carvigym.api.common.exception.ForbiddenException;
+import com.carvigym.api.program.dto.TrainingProgramDTO;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.user.entity.User;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.List;
@@ -40,8 +36,9 @@ public class CoachController {
     private boolean allowLocalKeyWrite;
 
     @GetMapping("/status")
-    public ResponseEntity<CoachStatusDTO> getStatus() {
-        return ResponseEntity.ok(coachService.status());
+    public ResponseEntity<CoachStatusDTO> getStatus(HttpServletRequest http) {
+        boolean canWrite = allowLocalKeyWrite && isDirectLocalRequest(http);
+        return ResponseEntity.ok(coachService.status(canWrite));
     }
 
     /**
@@ -56,7 +53,7 @@ public class CoachController {
                     "La clave de IA solo se puede actualizar en modo local directamente desde el equipo servidor.");
         }
         coachService.saveKey(request.getKey());
-        return ResponseEntity.ok(coachService.status());
+        return ResponseEntity.ok(coachService.status(true));
     }
 
     private static boolean isDirectLocalRequest(HttpServletRequest http) {
@@ -73,8 +70,20 @@ public class CoachController {
     }
 
     @GetMapping("/conversations")
-    public ResponseEntity<List<CoachConversationDTO>> getConversations(@AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(coachService.conversations(user.getId()));
+    public ResponseEntity<List<CoachConversationDTO>> getConversations(
+            @AuthenticationPrincipal User user,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "30") int size) {
+        return ResponseEntity.ok(coachService.conversations(user.getId(), q, page, size));
+    }
+
+    @PatchMapping("/conversations/{id}")
+    public ResponseEntity<CoachConversationDTO> renameConversation(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long id,
+            @Valid @RequestBody RenameConversationRequest request) {
+        return ResponseEntity.ok(coachService.renameConversation(user.getId(), id, request.getTitle()));
     }
 
     @DeleteMapping("/conversations/{id}")
@@ -95,6 +104,14 @@ public class CoachController {
         return ResponseEntity.ok(coachService.ask(user, request.getContent(), request.getConversationId()));
     }
 
+    // No static `produces` so 400/404/429 return JSON while 200 writes text/event-stream;charset=UTF-8 directly
+    @PostMapping("/messages/stream")
+    public void streamAsk(@AuthenticationPrincipal User user,
+                          @Valid @RequestBody CoachAskRequest request,
+                          HttpServletResponse response) throws IOException {
+        coachService.streamAskToResponse(user, request.getContent(), request.getConversationId(), response);
+    }
+
     @DeleteMapping("/messages")
     public ResponseEntity<Void> clear(@AuthenticationPrincipal User user) {
         coachService.clear(user.getId());
@@ -105,6 +122,13 @@ public class CoachController {
     public ResponseEntity<RoutineDTO> generateRoutine(@AuthenticationPrincipal User user,
                                                       @Valid @RequestBody CoachRoutineRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(coachService.generateRoutine(user, request.getGoal()));
+    }
+
+    @PostMapping("/mesocycle")
+    public ResponseEntity<TrainingProgramDTO> generateMesocycle(
+            @AuthenticationPrincipal User user,
+            @RequestBody(required = false) @Valid CoachMesocycleRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(coachService.generateMesocycle(user, request));
     }
 
     @PostMapping("/spotter-chat")

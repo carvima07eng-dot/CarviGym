@@ -25,6 +25,7 @@ public class CommentService {
     private final CommentRepository commentRepository;
     private final PostRepository postRepository;
     private final PostService postService;
+    private final BlockService blockService;
 
     @Transactional
     public CommentDTO addComment(Long postId, CommentCreateRequest request, User user) {
@@ -50,8 +51,10 @@ public class CommentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Publicación no encontrada"));
         postService.assertCanView(post, viewerId);
 
-        Page<Comment> comments = commentRepository.findByPostIdOrderByCreatedAtAscIdAsc(
-                postId, PaginationUtils.of(page, size));
+        java.util.Set<Long> blockedIds = blockService.getAllBlockedPeerIds(viewerId);
+        Page<Comment> comments = blockedIds.isEmpty()
+                ? commentRepository.findByPostIdOrderByCreatedAtAscIdAsc(postId, PaginationUtils.of(page, size))
+                : commentRepository.findByPostIdExcludingAuthors(postId, blockedIds, PaginationUtils.of(page, size));
         return new PagedResponse<>(
                 comments.getContent().stream().map(this::toDTO).collect(Collectors.toList()),
                 comments.getNumber(), comments.getSize(),

@@ -11,6 +11,7 @@ class Pressable extends StatefulWidget {
   final double pressedScale;
   final String? semanticLabel;
   final BorderRadiusGeometry? borderRadius;
+  final BoxShape shape;
   final String? tooltip;
   final bool haptic;
   final bool showHoverOverlay;
@@ -27,6 +28,7 @@ class Pressable extends StatefulWidget {
     this.pressedScale = 0.96,
     this.semanticLabel,
     this.borderRadius,
+    this.shape = BoxShape.rectangle,
     this.tooltip,
     this.haptic = true,
     this.showHoverOverlay = true,
@@ -127,8 +129,10 @@ class _PressableState extends State<Pressable> {
                 duration: animDuration,
                 curve: Curves.easeOut,
                 decoration: BoxDecoration(
+                  shape: widget.shape,
                   color: overlayColor,
-                  borderRadius: effectiveRadius,
+                  borderRadius:
+                      widget.shape == BoxShape.circle ? null : effectiveRadius,
                   border: overlayBorder,
                 ),
               ),
@@ -138,16 +142,22 @@ class _PressableState extends State<Pressable> {
       );
     }
 
+    final scaleDuration = disableAnimations
+        ? Duration.zero
+        : (_down
+            ? const Duration(milliseconds: 100)
+            : const Duration(milliseconds: 220));
+
     Widget content = GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => _setDown(true),
-      onTapUp: (_) => _setDown(false),
-      onTapCancel: () => _setDown(false),
+      onTapDown: enabled ? (_) => _setDown(true) : null,
+      onTapUp: enabled ? (_) => _setDown(false) : null,
+      onTapCancel: enabled ? () => _setDown(false) : null,
       onTap: enabled ? _trigger : null,
       child: AnimatedScale(
         scale: _down ? widget.pressedScale : 1.0,
-        duration: animDuration,
-        curve: Curves.easeOut,
+        duration: scaleDuration,
+        curve: _down ? Curves.easeOut : Curves.easeOutBack,
         child: visualChild,
       ),
     );

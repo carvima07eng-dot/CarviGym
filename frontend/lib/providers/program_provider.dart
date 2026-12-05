@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/program.dart';
 import '../repositories/program_repository.dart';
@@ -21,6 +20,6 @@ final activeProgramProvider =
 final programDetailProvider =
     FutureProvider.autoDispose.family<TrainingProgram, int>((ref, id) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<TrainingProgram>().future;
+  if (uid == null) throw const UnauthenticatedException();
   return ref.read(programRepositoryProvider).getProgram(id);
 });

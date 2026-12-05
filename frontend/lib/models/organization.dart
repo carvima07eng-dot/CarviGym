@@ -20,12 +20,17 @@ class OrganizationSummary {
   final String subscriptionTier; // STARTER | PRO | ENTERPRISE
   final String effectiveSubscriptionTier; // STARTER | PRO | ENTERPRISE
   final String billingCycle; // MONTHLY | ANNUAL
+  final String? billingEmail;
   final String? trialTier;
   final DateTime? trialEndsAt;
   final bool isDemo;
   final int? parentOrganizationId;
   final String? siteLabel;
+  final bool isPublicDirectory;
   final bool requireJoinApproval;
+  final bool allowSelfCheckIn;
+  final bool requireWaiverForAccess;
+  final int lateCancelHours;
   final int maxMembers;
   final int maxStaffSeats;
   final int maxCapacity;
@@ -37,6 +42,9 @@ class OrganizationSummary {
   final String? myPlanName;
   final String? myDepartment;
   final bool myShareWellnessAggregate;
+  final bool myShareWellnessWithCoach;
+  final String? myParqClearanceStatus;
+  final int myPtCreditsRemaining;
   final String? myPassToken;
   final String? myQrPayload;
   final List<String> includedFeatures;
@@ -60,12 +68,17 @@ class OrganizationSummary {
     this.subscriptionTier = 'PRO',
     String? effectiveSubscriptionTier,
     this.billingCycle = 'MONTHLY',
+    this.billingEmail,
     this.trialTier,
     this.trialEndsAt,
     this.isDemo = false,
     this.parentOrganizationId,
     this.siteLabel,
+    this.isPublicDirectory = false,
     this.requireJoinApproval = false,
+    this.allowSelfCheckIn = true,
+    this.requireWaiverForAccess = false,
+    this.lateCancelHours = 0,
     this.maxMembers = 500,
     this.maxStaffSeats = 15,
     this.maxCapacity = 80,
@@ -77,6 +90,9 @@ class OrganizationSummary {
     this.myPlanName,
     this.myDepartment,
     this.myShareWellnessAggregate = false,
+    this.myShareWellnessWithCoach = false,
+    this.myParqClearanceStatus,
+    this.myPtCreditsRemaining = 0,
     this.myPassToken,
     this.myQrPayload,
     this.includedFeatures = const [],
@@ -90,6 +106,8 @@ class OrganizationSummary {
   bool get isChain => orgType == 'CHAIN';
   bool get isStaff => myRole == 'OWNER' || myRole == 'ADMIN' || myRole == 'COACH';
   bool get isOperationalStaff => isStaff && myMembershipStatus == 'ACTIVE';
+  bool get isKioskStaff =>
+      isStaff && (myMembershipStatus == null || myMembershipStatus == 'ACTIVE');
   bool get isAdmin => myRole == 'OWNER' || myRole == 'ADMIN';
   bool get isOwner => myRole == 'OWNER';
   bool get isTrialActive =>
@@ -131,12 +149,17 @@ class OrganizationSummary {
       subscriptionTier: baseTier,
       effectiveSubscriptionTier: effectiveTier,
       billingCycle: j['billingCycle']?.toString() ?? 'MONTHLY',
+      billingEmail: j['billingEmail']?.toString(),
       trialTier: j['trialTier']?.toString(),
       trialEndsAt: _parseDateTime(j['trialEndsAt']),
       isDemo: j['isDemo'] as bool? ?? false,
       parentOrganizationId: (j['parentOrganizationId'] as num?)?.toInt(),
       siteLabel: j['siteLabel']?.toString(),
+      isPublicDirectory: j['isPublicDirectory'] as bool? ?? false,
       requireJoinApproval: j['requireJoinApproval'] as bool? ?? false,
+      allowSelfCheckIn: j['allowSelfCheckIn'] as bool? ?? true,
+      requireWaiverForAccess: j['requireWaiverForAccess'] as bool? ?? false,
+      lateCancelHours: (j['lateCancelHours'] as num?)?.toInt() ?? 0,
       maxMembers: (j['maxMembers'] as num?)?.toInt() ?? 500,
       maxStaffSeats:
           (j['maxStaffSeats'] as num?)?.toInt() ?? (j['maxStaff'] as num?)?.toInt() ?? 15,
@@ -149,6 +172,9 @@ class OrganizationSummary {
       myPlanName: j['myPlanName']?.toString(),
       myDepartment: j['myDepartment']?.toString(),
       myShareWellnessAggregate: j['myShareWellnessAggregate'] as bool? ?? false,
+      myShareWellnessWithCoach: j['myShareWellnessWithCoach'] as bool? ?? false,
+      myParqClearanceStatus: j['myParqClearanceStatus']?.toString(),
+      myPtCreditsRemaining: (j['myPtCreditsRemaining'] as num?)?.toInt() ?? 0,
       myPassToken: j['myPassToken']?.toString(),
       myQrPayload: j['myQrPayload']?.toString(),
       includedFeatures: rawFeatures is List
@@ -229,8 +255,17 @@ class ClubAnnouncement {
   final String content;
   final String category;
   final bool pinned;
+  final String audienceScope; // ALL | DEPARTMENT | COACH_CLIENTS | AT_RISK
+  final String? targetDepartment;
+  final int? targetCoachUserId;
+  final String priority; // NORMAL | IMPORTANT | URGENT
+  final DateTime? expiresAt;
   final String authorName;
   final DateTime createdAt;
+  final DateTime? updatedAt;
+  final bool readByMe;
+  final int readCount;
+  final double readRatePct;
 
   const ClubAnnouncement({
     required this.id,
@@ -238,9 +273,21 @@ class ClubAnnouncement {
     required this.content,
     required this.category,
     required this.pinned,
+    this.audienceScope = 'ALL',
+    this.targetDepartment,
+    this.targetCoachUserId,
+    this.priority = 'NORMAL',
+    this.expiresAt,
     required this.authorName,
     required this.createdAt,
+    this.updatedAt,
+    this.readByMe = false,
+    this.readCount = 0,
+    this.readRatePct = 0.0,
   });
+
+  bool get isUrgent => priority.toUpperCase() == 'URGENT';
+  bool get isImportant => priority.toUpperCase() == 'IMPORTANT';
 
   factory ClubAnnouncement.fromJson(Map<String, dynamic> j) => ClubAnnouncement(
         id: (j['id'] as num?)?.toInt() ?? 0,
@@ -248,8 +295,17 @@ class ClubAnnouncement {
         content: j['content']?.toString() ?? '',
         category: j['category']?.toString() ?? 'GENERAL',
         pinned: j['pinned'] as bool? ?? false,
+        audienceScope: j['audienceScope']?.toString() ?? 'ALL',
+        targetDepartment: j['targetDepartment']?.toString(),
+        targetCoachUserId: (j['targetCoachUserId'] as num?)?.toInt(),
+        priority: j['priority']?.toString() ?? 'NORMAL',
+        expiresAt: _parseDateTime(j['expiresAt']),
         authorName: j['authorName']?.toString() ?? '',
         createdAt: _parseDateTime(j['createdAt']) ?? DateTime.now(),
+        updatedAt: _parseDateTime(j['updatedAt']),
+        readByMe: j['readByMe'] as bool? ?? false,
+        readCount: (j['readCount'] as num?)?.toInt() ?? 0,
+        readRatePct: (j['readRatePct'] as num?)?.toDouble() ?? 0.0,
       );
 }
 
@@ -346,7 +402,7 @@ class OrganizationDetail {
 
 class CheckInResult {
   final bool accessGranted;
-  final String action; // CHECK_IN | CHECK_OUT
+  final String action; // CHECK_IN | CHECK_OUT | ALREADY_CHECKED_IN | WAIVER_REQUIRED
   final bool alreadyCheckedIn;
   final String message;
   final int memberUserId;
@@ -362,6 +418,8 @@ class CheckInResult {
   final int? currentStreak;
   final String? churnRiskLevel;
   final String? churnAlert;
+  final bool waiverRequired;
+  final String? parqClearanceStatus;
 
   const CheckInResult({
     required this.accessGranted,
@@ -381,9 +439,12 @@ class CheckInResult {
     this.currentStreak,
     this.churnRiskLevel,
     this.churnAlert,
+    this.waiverRequired = false,
+    this.parqClearanceStatus,
   });
 
   bool get isCheckOut => action.toUpperCase() == 'CHECK_OUT';
+  bool get isWaiverBlocked => waiverRequired || action.toUpperCase() == 'WAIVER_REQUIRED';
 
   factory CheckInResult.fromJson(Map<String, dynamic> j) => CheckInResult(
         accessGranted: j['accessGranted'] as bool? ?? false,
@@ -403,6 +464,8 @@ class CheckInResult {
         currentStreak: (j['currentStreak'] as num?)?.toInt(),
         churnRiskLevel: j['churnRiskLevel']?.toString(),
         churnAlert: j['churnAlert']?.toString(),
+        waiverRequired: j['waiverRequired'] as bool? ?? false,
+        parqClearanceStatus: j['parqClearanceStatus']?.toString(),
       );
 }
 
@@ -438,6 +501,11 @@ class OrganizationMemberItem {
   final int? coachingCapacity;
   final int? targetWorkoutsPerWeek;
   final bool shareWellnessAggregate;
+  final bool shareWellnessWithCoach;
+  final bool currentlyInside;
+  final DateTime? checkedInSince;
+  final String? parqClearanceStatus;
+  final int ptCreditsRemaining;
 
   const OrganizationMemberItem({
     required this.userId,
@@ -469,6 +537,11 @@ class OrganizationMemberItem {
     this.coachingCapacity,
     this.targetWorkoutsPerWeek,
     this.shareWellnessAggregate = false,
+    this.shareWellnessWithCoach = false,
+    this.currentlyInside = false,
+    this.checkedInSince,
+    this.parqClearanceStatus,
+    this.ptCreditsRemaining = 0,
   });
 
   factory OrganizationMemberItem.fromJson(Map<String, dynamic> j) {
@@ -504,6 +577,11 @@ class OrganizationMemberItem {
       coachingCapacity: (j['coachingCapacity'] as num?)?.toInt(),
       targetWorkoutsPerWeek: (j['targetWorkoutsPerWeek'] as num?)?.toInt(),
       shareWellnessAggregate: j['shareWellnessAggregate'] as bool? ?? false,
+      shareWellnessWithCoach: j['shareWellnessWithCoach'] as bool? ?? false,
+      currentlyInside: j['currentlyInside'] as bool? ?? false,
+      checkedInSince: _parseDateTime(j['checkedInSince']),
+      parqClearanceStatus: j['parqClearanceStatus']?.toString(),
+      ptCreditsRemaining: (j['ptCreditsRemaining'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -587,6 +665,7 @@ class B2bDashboard {
   final int expiredMembers;
   final double estimatedMrrEur;
   final double mrrAtRiskEur;
+  final double recoverableExpiredMrrEur;
   final double saasPlanMonthlyEur;
   final int liveOccupancy;
   final int occupancyPercent;
@@ -615,6 +694,7 @@ class B2bDashboard {
     required this.expiredMembers,
     required this.estimatedMrrEur,
     required this.mrrAtRiskEur,
+    this.recoverableExpiredMrrEur = 0.0,
     required this.saasPlanMonthlyEur,
     required this.liveOccupancy,
     required this.occupancyPercent,
@@ -648,6 +728,8 @@ class B2bDashboard {
         expiredMembers: (j['expiredMembers'] as num?)?.toInt() ?? 0,
         estimatedMrrEur: (j['estimatedMrrEur'] as num?)?.toDouble() ?? 0.0,
         mrrAtRiskEur: (j['mrrAtRiskEur'] as num?)?.toDouble() ?? 0.0,
+        recoverableExpiredMrrEur:
+            (j['recoverableExpiredMrrEur'] as num?)?.toDouble() ?? 0.0,
         saasPlanMonthlyEur: (j['saasPlanMonthlyEur'] as num?)?.toDouble() ?? 249.0,
         liveOccupancy: (j['liveOccupancy'] as num?)?.toInt() ?? 0,
         occupancyPercent: (j['occupancyPercent'] as num?)?.toInt() ?? 0,
@@ -732,6 +814,7 @@ class BossWallboardData {
 class WallboardData {
   final int organizationId;
   final String name;
+  final String orgType;
   final String? tagline;
   final String? logoUrl;
   final String brandColor;
@@ -751,6 +834,7 @@ class WallboardData {
   const WallboardData({
     required this.organizationId,
     required this.name,
+    this.orgType = 'GYM',
     this.tagline,
     this.logoUrl,
     this.brandColor = '#7C5CFF',
@@ -771,6 +855,7 @@ class WallboardData {
   factory WallboardData.fromJson(Map<String, dynamic> j) => WallboardData(
         organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
         name: j['name']?.toString() ?? '',
+        orgType: j['orgType']?.toString() ?? 'GYM',
         tagline: j['tagline']?.toString(),
         logoUrl: j['logoUrl']?.toString(),
         brandColor: j['brandColor']?.toString() ?? '#7C5CFF',
@@ -826,7 +911,9 @@ class OrgLiveEvent {
         eventType: j['eventType']?.toString() ?? '',
         summary: j['summary']?.toString() ?? '',
         actorUserId: (j['actorUserId'] as num?)?.toInt(),
-        targetId: (j['targetId'] as num?)?.toInt(),
+        targetId: j['targetId'] is num
+            ? (j['targetId'] as num).toInt()
+            : int.tryParse(j['targetId']?.toString() ?? ''),
         liveOccupancy: (j['liveOccupancy'] as num?)?.toInt(),
         occupancyPercent: (j['occupancyPercent'] as num?)?.toInt(),
         occurredAt: _parseDateTime(j['occurredAt']),
@@ -1206,5 +1293,774 @@ class ClassRoster {
             .whereType<Map>()
             .map((e) => ClassAttendee.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+      );
+}
+
+// ============================================================================
+// WAVE 9B / 9D — ENTERPRISE v4.0 MODELS
+// (Digital Waivers / PAR-Q+, PT Session Packs, 90d Check-In Analytics,
+//  Automated Retention Playbooks & Win-Back Offers, Immutable Audit Logs)
+// ============================================================================
+
+class ParqQuestion {
+  final String id;
+  final String text;
+
+  const ParqQuestion({
+    required this.id,
+    required this.text,
+  });
+
+  factory ParqQuestion.fromJson(Map<String, dynamic> j) => ParqQuestion(
+        id: j['id']?.toString() ?? '',
+        text: j['text']?.toString() ?? '',
+      );
+}
+
+class WaiverAcceptance {
+  final int id;
+  final int organizationId;
+  final int userId;
+  final String memberName;
+  final int waiverTemplateId;
+  final int templateVersion;
+  final String signedFullName;
+  final String legalBodySha256;
+  final bool parqFlagged;
+  final String clearanceStatus; // CLEARED | MEDICAL_REVIEW_REQUIRED | RESTRICTED
+  final String? emergencyContactName;
+  final String? emergencyContactPhone;
+  final String? emergencyContactRelation;
+  final DateTime? acceptedAt;
+
+  const WaiverAcceptance({
+    required this.id,
+    required this.organizationId,
+    required this.userId,
+    required this.memberName,
+    required this.waiverTemplateId,
+    required this.templateVersion,
+    required this.signedFullName,
+    this.legalBodySha256 = '',
+    this.parqFlagged = false,
+    this.clearanceStatus = 'CLEARED',
+    this.emergencyContactName,
+    this.emergencyContactPhone,
+    this.emergencyContactRelation,
+    this.acceptedAt,
+  });
+
+  bool get isCleared => clearanceStatus.toUpperCase() == 'CLEARED';
+  bool get needsMedicalReview =>
+      clearanceStatus.toUpperCase() == 'MEDICAL_REVIEW_REQUIRED';
+
+  factory WaiverAcceptance.fromJson(Map<String, dynamic> j) => WaiverAcceptance(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        userId: (j['userId'] as num?)?.toInt() ?? 0,
+        memberName: j['memberName']?.toString() ?? '',
+        waiverTemplateId: (j['waiverTemplateId'] as num?)?.toInt() ?? 0,
+        templateVersion: (j['templateVersion'] as num?)?.toInt() ?? 1,
+        signedFullName: j['signedFullName']?.toString() ?? '',
+        legalBodySha256: j['legalBodySha256']?.toString() ?? '',
+        parqFlagged: j['parqFlagged'] as bool? ?? false,
+        clearanceStatus: j['clearanceStatus']?.toString() ?? 'CLEARED',
+        emergencyContactName: j['emergencyContactName']?.toString(),
+        emergencyContactPhone: j['emergencyContactPhone']?.toString(),
+        emergencyContactRelation: j['emergencyContactRelation']?.toString(),
+        acceptedAt: _parseDateTime(j['acceptedAt']),
+      );
+}
+
+class WaiverTemplate {
+  final int id;
+  final int organizationId;
+  final String title;
+  final int versionNumber;
+  final String legalBody;
+  final String legalBodySha256;
+  final bool requireParq;
+  final bool requireEmergencyContact;
+  final bool requireWaiverForAccess;
+  final bool active;
+  final List<ParqQuestion> parqQuestions;
+  final bool mySignedCurrentVersion;
+  final WaiverAcceptance? myAcceptance;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  const WaiverTemplate({
+    required this.id,
+    required this.organizationId,
+    required this.title,
+    required this.versionNumber,
+    required this.legalBody,
+    this.legalBodySha256 = '',
+    this.requireParq = true,
+    this.requireEmergencyContact = true,
+    this.requireWaiverForAccess = false,
+    this.active = true,
+    this.parqQuestions = const [],
+    this.mySignedCurrentVersion = false,
+    this.myAcceptance,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  factory WaiverTemplate.fromJson(Map<String, dynamic> j) => WaiverTemplate(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        title: j['title']?.toString() ?? 'Exención de Responsabilidad y PAR-Q+',
+        versionNumber: (j['versionNumber'] as num?)?.toInt() ?? 1,
+        legalBody: j['legalBody']?.toString() ?? '',
+        legalBodySha256: j['legalBodySha256']?.toString() ?? '',
+        requireParq: j['requireParq'] as bool? ?? true,
+        requireEmergencyContact: j['requireEmergencyContact'] as bool? ?? true,
+        requireWaiverForAccess: j['requireWaiverForAccess'] as bool? ?? false,
+        active: j['active'] as bool? ?? true,
+        parqQuestions: ((j['parqQuestions'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => ParqQuestion.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        mySignedCurrentVersion: j['mySignedCurrentVersion'] as bool? ?? false,
+        myAcceptance: j['myAcceptance'] is Map
+            ? WaiverAcceptance.fromJson(
+                Map<String, dynamic>.from(j['myAcceptance'] as Map),
+              )
+            : null,
+        createdAt: _parseDateTime(j['createdAt']),
+        updatedAt: _parseDateTime(j['updatedAt']),
+      );
+}
+
+class MemberWaiverStatus {
+  final int userId;
+  final String username;
+  final String displayName;
+  final String role;
+  final String membershipStatus;
+  final bool signedCurrentVersion;
+  final int? signedVersionNumber;
+  final bool parqFlagged;
+  final String? clearanceStatus;
+  final String? emergencyContactName;
+  final String? emergencyContactPhone;
+  final String? emergencyContactRelation;
+  final DateTime? acceptedAt;
+
+  const MemberWaiverStatus({
+    required this.userId,
+    required this.username,
+    required this.displayName,
+    this.role = 'MEMBER',
+    this.membershipStatus = 'ACTIVE',
+    this.signedCurrentVersion = false,
+    this.signedVersionNumber,
+    this.parqFlagged = false,
+    this.clearanceStatus,
+    this.emergencyContactName,
+    this.emergencyContactPhone,
+    this.emergencyContactRelation,
+    this.acceptedAt,
+  });
+
+  String get name => displayName.trim().isNotEmpty ? displayName : username;
+  bool get needsMedicalReview =>
+      clearanceStatus?.toUpperCase() == 'MEDICAL_REVIEW_REQUIRED' ||
+      (parqFlagged && clearanceStatus?.toUpperCase() != 'CLEARED');
+
+  factory MemberWaiverStatus.fromJson(Map<String, dynamic> j) {
+    final username = j['username']?.toString() ?? '';
+    final display = j['displayName']?.toString();
+    return MemberWaiverStatus(
+      userId: (j['userId'] as num?)?.toInt() ?? 0,
+      username: username,
+      displayName: (display != null && display.trim().isNotEmpty) ? display : username,
+      role: j['role']?.toString() ?? 'MEMBER',
+      membershipStatus: j['membershipStatus']?.toString() ?? 'ACTIVE',
+      signedCurrentVersion: j['signedCurrentVersion'] as bool? ?? false,
+      signedVersionNumber: (j['signedVersionNumber'] as num?)?.toInt(),
+      parqFlagged: j['parqFlagged'] as bool? ?? false,
+      clearanceStatus: j['clearanceStatus']?.toString(),
+      emergencyContactName: j['emergencyContactName']?.toString(),
+      emergencyContactPhone: j['emergencyContactPhone']?.toString(),
+      emergencyContactRelation: j['emergencyContactRelation']?.toString(),
+      acceptedAt: _parseDateTime(j['acceptedAt']),
+    );
+  }
+}
+
+class WaiverCompliance {
+  final int organizationId;
+  final int currentVersionNumber;
+  final bool requireWaiverForAccess;
+  final int totalMembers;
+  final int signedCurrentCount;
+  final int pendingSignatureCount;
+  final int medicalReviewCount;
+  final int clearedCount;
+  final double compliancePct;
+  final List<MemberWaiverStatus> members;
+
+  const WaiverCompliance({
+    required this.organizationId,
+    required this.currentVersionNumber,
+    this.requireWaiverForAccess = false,
+    this.totalMembers = 0,
+    this.signedCurrentCount = 0,
+    this.pendingSignatureCount = 0,
+    this.medicalReviewCount = 0,
+    this.clearedCount = 0,
+    this.compliancePct = 0.0,
+    this.members = const [],
+  });
+
+  factory WaiverCompliance.fromJson(Map<String, dynamic> j) => WaiverCompliance(
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        currentVersionNumber: (j['currentVersionNumber'] as num?)?.toInt() ?? 1,
+        requireWaiverForAccess: j['requireWaiverForAccess'] as bool? ?? false,
+        totalMembers: (j['totalMembers'] as num?)?.toInt() ?? 0,
+        signedCurrentCount: (j['signedCurrentCount'] as num?)?.toInt() ?? 0,
+        pendingSignatureCount: (j['pendingSignatureCount'] as num?)?.toInt() ?? 0,
+        medicalReviewCount: (j['medicalReviewCount'] as num?)?.toInt() ?? 0,
+        clearedCount: (j['clearedCount'] as num?)?.toInt() ?? 0,
+        compliancePct: (j['compliancePct'] as num?)?.toDouble() ?? 0.0,
+        members: ((j['members'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => MemberWaiverStatus.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class PtSessionPack {
+  final int id;
+  final int organizationId;
+  final int userId;
+  final String memberName;
+  final int? coachUserId;
+  final String? coachName;
+  final String packName;
+  final int totalCredits;
+  final int remainingCredits;
+  final int consumedCredits;
+  final double priceEur;
+  final double pricePerSessionEur;
+  final String? expiresAt;
+  final String status; // ACTIVE | EXHAUSTED | EXPIRED | CANCELLED
+  final String? notes;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+
+  const PtSessionPack({
+    required this.id,
+    required this.organizationId,
+    required this.userId,
+    required this.memberName,
+    this.coachUserId,
+    this.coachName,
+    required this.packName,
+    required this.totalCredits,
+    required this.remainingCredits,
+    this.consumedCredits = 0,
+    required this.priceEur,
+    this.pricePerSessionEur = 0.0,
+    this.expiresAt,
+    this.status = 'ACTIVE',
+    this.notes,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  bool get isActive => status.toUpperCase() == 'ACTIVE';
+  bool get isLowBalance => isActive && remainingCredits > 0 && remainingCredits <= 2;
+
+  factory PtSessionPack.fromJson(Map<String, dynamic> j) {
+    final total = (j['totalCredits'] as num?)?.toInt() ?? 0;
+    final rem = (j['remainingCredits'] as num?)?.toInt() ?? 0;
+    final price = (j['priceEur'] as num?)?.toDouble() ?? 0.0;
+    return PtSessionPack(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+      userId: (j['userId'] as num?)?.toInt() ?? 0,
+      memberName: j['memberName']?.toString() ?? '',
+      coachUserId: (j['coachUserId'] as num?)?.toInt(),
+      coachName: j['coachName']?.toString(),
+      packName: j['packName']?.toString() ?? 'Bono PT',
+      totalCredits: total,
+      remainingCredits: rem,
+      consumedCredits: (j['consumedCredits'] as num?)?.toInt() ?? (total - rem).clamp(0, total),
+      priceEur: price,
+      pricePerSessionEur: (j['pricePerSessionEur'] as num?)?.toDouble() ??
+          (total > 0 ? price / total : 0.0),
+      expiresAt: j['expiresAt']?.toString(),
+      status: j['status']?.toString() ?? 'ACTIVE',
+      notes: j['notes']?.toString(),
+      createdAt: _parseDateTime(j['createdAt']),
+      updatedAt: _parseDateTime(j['updatedAt']),
+    );
+  }
+}
+
+class PtCreditTransaction {
+  final int id;
+  final int packId;
+  final String packName;
+  final int userId;
+  final int deltaCredits;
+  final int balanceAfter;
+  final String transactionType;
+  final String? reason;
+  final int? actorUserId;
+  final String? actorName;
+  final DateTime? createdAt;
+
+  const PtCreditTransaction({
+    required this.id,
+    required this.packId,
+    required this.packName,
+    required this.userId,
+    required this.deltaCredits,
+    required this.balanceAfter,
+    required this.transactionType,
+    this.reason,
+    this.actorUserId,
+    this.actorName,
+    this.createdAt,
+  });
+
+  factory PtCreditTransaction.fromJson(Map<String, dynamic> j) => PtCreditTransaction(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        packId: (j['packId'] as num?)?.toInt() ?? 0,
+        packName: j['packName']?.toString() ?? '',
+        userId: (j['userId'] as num?)?.toInt() ?? 0,
+        deltaCredits: (j['deltaCredits'] as num?)?.toInt() ?? 0,
+        balanceAfter: (j['balanceAfter'] as num?)?.toInt() ?? 0,
+        transactionType: j['transactionType']?.toString() ?? 'CONSUME',
+        reason: j['reason']?.toString(),
+        actorUserId: (j['actorUserId'] as num?)?.toInt(),
+        actorName: j['actorName']?.toString(),
+        createdAt: _parseDateTime(j['createdAt']),
+      );
+}
+
+class MyPtPacks {
+  final int organizationId;
+  final int totalRemainingCredits;
+  final List<PtSessionPack> packs;
+  final List<PtCreditTransaction> recentTransactions;
+
+  const MyPtPacks({
+    required this.organizationId,
+    this.totalRemainingCredits = 0,
+    this.packs = const [],
+    this.recentTransactions = const [],
+  });
+
+  factory MyPtPacks.fromJson(Map<String, dynamic> j) => MyPtPacks(
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        totalRemainingCredits: (j['totalRemainingCredits'] as num?)?.toInt() ?? 0,
+        packs: ((j['packs'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => PtSessionPack.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        recentTransactions: ((j['recentTransactions'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => PtCreditTransaction.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class LowBalanceUpsell {
+  final int packId;
+  final int userId;
+  final String memberName;
+  final String packName;
+  final int remainingCredits;
+  final int totalCredits;
+  final String? expiresAt;
+  final String? coachName;
+
+  const LowBalanceUpsell({
+    required this.packId,
+    required this.userId,
+    required this.memberName,
+    required this.packName,
+    required this.remainingCredits,
+    required this.totalCredits,
+    this.expiresAt,
+    this.coachName,
+  });
+
+  factory LowBalanceUpsell.fromJson(Map<String, dynamic> j) => LowBalanceUpsell(
+        packId: (j['packId'] as num?)?.toInt() ?? 0,
+        userId: (j['userId'] as num?)?.toInt() ?? 0,
+        memberName: j['memberName']?.toString() ?? '',
+        packName: j['packName']?.toString() ?? '',
+        remainingCredits: (j['remainingCredits'] as num?)?.toInt() ?? 0,
+        totalCredits: (j['totalCredits'] as num?)?.toInt() ?? 0,
+        expiresAt: j['expiresAt']?.toString(),
+        coachName: j['coachName']?.toString(),
+      );
+}
+
+class PtRevenueForecast {
+  final int organizationId;
+  final int activePacksCount;
+  final int totalRemainingCredits;
+  final int sessionsConsumed30d;
+  final double deferredRevenueEur;
+  final double recognizedRevenue30dEur;
+  final double avgRevenuePerSessionEur;
+  final List<LowBalanceUpsell> lowBalanceUpsellCandidates;
+
+  const PtRevenueForecast({
+    required this.organizationId,
+    this.activePacksCount = 0,
+    this.totalRemainingCredits = 0,
+    this.sessionsConsumed30d = 0,
+    this.deferredRevenueEur = 0.0,
+    this.recognizedRevenue30dEur = 0.0,
+    this.avgRevenuePerSessionEur = 0.0,
+    this.lowBalanceUpsellCandidates = const [],
+  });
+
+  factory PtRevenueForecast.fromJson(Map<String, dynamic> j) => PtRevenueForecast(
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        activePacksCount: (j['activePacksCount'] as num?)?.toInt() ?? 0,
+        totalRemainingCredits: (j['totalRemainingCredits'] as num?)?.toInt() ?? 0,
+        sessionsConsumed30d: (j['sessionsConsumed30d'] as num?)?.toInt() ?? 0,
+        deferredRevenueEur: (j['deferredRevenueEur'] as num?)?.toDouble() ?? 0.0,
+        recognizedRevenue30dEur: (j['recognizedRevenue30dEur'] as num?)?.toDouble() ?? 0.0,
+        avgRevenuePerSessionEur: (j['avgRevenuePerSessionEur'] as num?)?.toDouble() ?? 0.0,
+        lowBalanceUpsellCandidates: ((j['lowBalanceUpsellCandidates'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => LowBalanceUpsell.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class WeeklyCheckInTrendPoint {
+  final String weekStart;
+  final int checkIns;
+
+  const WeeklyCheckInTrendPoint({
+    required this.weekStart,
+    required this.checkIns,
+  });
+
+  factory WeeklyCheckInTrendPoint.fromJson(Map<String, dynamic> j) =>
+      WeeklyCheckInTrendPoint(
+        weekStart: j['weekStart']?.toString() ?? '',
+        checkIns: (j['checkIns'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class CheckInTimelineEntry {
+  final int id;
+  final String method;
+  final DateTime checkedInAt;
+  final DateTime? checkedOutAt;
+  final int? durationMinutes;
+
+  const CheckInTimelineEntry({
+    required this.id,
+    required this.method,
+    required this.checkedInAt,
+    this.checkedOutAt,
+    this.durationMinutes,
+  });
+
+  factory CheckInTimelineEntry.fromJson(Map<String, dynamic> j) =>
+      CheckInTimelineEntry(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        method: j['method']?.toString() ?? 'QR',
+        checkedInAt: _parseDateTime(j['checkedInAt']) ?? DateTime.now(),
+        checkedOutAt: _parseDateTime(j['checkedOutAt']),
+        durationMinutes: (j['durationMinutes'] as num?)?.toInt(),
+      );
+}
+
+class MemberCheckInAnalytics {
+  final int organizationId;
+  final int userId;
+  final int totalCheckIns90d;
+  final double avgWeeklyCheckIns;
+  final int? avgSessionDurationMinutes;
+  final String? preferredTimeSlot;
+  final int classesAttended90d;
+  final int classesNoShow90d;
+  final double? classAttendanceRatePct;
+  final List<WeeklyCheckInTrendPoint> weeklyTrend8w;
+  final List<CheckInTimelineEntry> recentTimeline;
+
+  const MemberCheckInAnalytics({
+    required this.organizationId,
+    required this.userId,
+    this.totalCheckIns90d = 0,
+    this.avgWeeklyCheckIns = 0.0,
+    this.avgSessionDurationMinutes,
+    this.preferredTimeSlot,
+    this.classesAttended90d = 0,
+    this.classesNoShow90d = 0,
+    this.classAttendanceRatePct,
+    this.weeklyTrend8w = const [],
+    this.recentTimeline = const [],
+  });
+
+  factory MemberCheckInAnalytics.fromJson(Map<String, dynamic> j) =>
+      MemberCheckInAnalytics(
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        userId: (j['userId'] as num?)?.toInt() ?? 0,
+        totalCheckIns90d: (j['totalCheckIns90d'] as num?)?.toInt() ?? 0,
+        avgWeeklyCheckIns: (j['avgWeeklyCheckIns'] as num?)?.toDouble() ?? 0.0,
+        avgSessionDurationMinutes: (j['avgSessionDurationMinutes'] as num?)?.toInt(),
+        preferredTimeSlot: j['preferredTimeSlot']?.toString(),
+        classesAttended90d: (j['classesAttended90d'] as num?)?.toInt() ?? 0,
+        classesNoShow90d: (j['classesNoShow90d'] as num?)?.toInt() ?? 0,
+        classAttendanceRatePct: (j['classAttendanceRatePct'] as num?)?.toDouble(),
+        weeklyTrend8w: ((j['weeklyTrend8w'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => WeeklyCheckInTrendPoint.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        recentTimeline: ((j['recentTimeline'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => CheckInTimelineEntry.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class RetentionPlaybook {
+  final int id;
+  final int organizationId;
+  final String name;
+  final String triggerType;
+  final int inactivityDays;
+  final String channel; // CHAT_NUDGE | WINBACK_OFFER
+  final String messageTemplate;
+  final bool active;
+  final DateTime? updatedAt;
+
+  const RetentionPlaybook({
+    required this.id,
+    required this.organizationId,
+    required this.name,
+    required this.triggerType,
+    this.inactivityDays = 14,
+    this.channel = 'CHAT_NUDGE',
+    required this.messageTemplate,
+    this.active = true,
+    this.updatedAt,
+  });
+
+  factory RetentionPlaybook.fromJson(Map<String, dynamic> j) => RetentionPlaybook(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        name: j['name']?.toString() ?? '',
+        triggerType: j['triggerType']?.toString() ?? 'INACTIVE_14D',
+        inactivityDays: (j['inactivityDays'] as num?)?.toInt() ?? 14,
+        channel: j['channel']?.toString() ?? 'CHAT_NUDGE',
+        messageTemplate: j['messageTemplate']?.toString() ?? '',
+        active: j['active'] as bool? ?? true,
+        updatedAt: _parseDateTime(j['updatedAt']),
+      );
+}
+
+class RetentionIntervention {
+  final int id;
+  final int organizationId;
+  final int userId;
+  final String memberName;
+  final int? assignedStaffUserId;
+  final String? assignedStaffName;
+  final double? riskScore;
+  final String status; // OPEN | REDEEMED | RESCUED | EXPIRED
+  final String? offerCode;
+  final String? offerType;
+  final String? offerLabel;
+  final String? offerExpiresAt;
+  final String message;
+  final int? chatMessageId;
+  final DateTime? triggeredAt;
+  final DateTime? resolvedAt;
+
+  const RetentionIntervention({
+    required this.id,
+    required this.organizationId,
+    required this.userId,
+    required this.memberName,
+    this.assignedStaffUserId,
+    this.assignedStaffName,
+    this.riskScore,
+    required this.status,
+    this.offerCode,
+    this.offerType,
+    this.offerLabel,
+    this.offerExpiresAt,
+    this.message = '',
+    this.chatMessageId,
+    this.triggeredAt,
+    this.resolvedAt,
+  });
+
+  factory RetentionIntervention.fromJson(Map<String, dynamic> j) =>
+      RetentionIntervention(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        userId: (j['userId'] as num?)?.toInt() ?? 0,
+        memberName: j['memberName']?.toString() ?? '',
+        assignedStaffUserId: (j['assignedStaffUserId'] as num?)?.toInt(),
+        assignedStaffName: j['assignedStaffName']?.toString(),
+        riskScore: (j['riskScore'] as num?)?.toDouble(),
+        status: j['status']?.toString() ?? 'OPEN',
+        offerCode: j['offerCode']?.toString(),
+        offerType: j['offerType']?.toString(),
+        offerLabel: j['offerLabel']?.toString(),
+        offerExpiresAt: j['offerExpiresAt']?.toString(),
+        message: j['message']?.toString() ?? '',
+        chatMessageId: (j['chatMessageId'] as num?)?.toInt(),
+        triggeredAt: _parseDateTime(j['triggeredAt']),
+        resolvedAt: _parseDateTime(j['resolvedAt']),
+      );
+}
+
+class RetentionSummary {
+  final int organizationId;
+  final double recoveredMrr30dEur;
+  final int membersRescued30d;
+  final int totalInterventions30d;
+  final int openInterventions;
+  final double rescueConversionPct;
+  final List<RetentionPlaybook> playbooks;
+  final List<RetentionIntervention> recentInterventions;
+
+  const RetentionSummary({
+    required this.organizationId,
+    this.recoveredMrr30dEur = 0.0,
+    this.membersRescued30d = 0,
+    this.totalInterventions30d = 0,
+    this.openInterventions = 0,
+    this.rescueConversionPct = 0.0,
+    this.playbooks = const [],
+    this.recentInterventions = const [],
+  });
+
+  factory RetentionSummary.fromJson(Map<String, dynamic> j) => RetentionSummary(
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        recoveredMrr30dEur: (j['recoveredMrr30dEur'] as num?)?.toDouble() ?? 0.0,
+        membersRescued30d: (j['membersRescued30d'] as num?)?.toInt() ?? 0,
+        totalInterventions30d: (j['totalInterventions30d'] as num?)?.toInt() ?? 0,
+        openInterventions: (j['openInterventions'] as num?)?.toInt() ?? 0,
+        rescueConversionPct: (j['rescueConversionPct'] as num?)?.toDouble() ?? 0.0,
+        playbooks: ((j['playbooks'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => RetentionPlaybook.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        recentInterventions: ((j['recentInterventions'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => RetentionIntervention.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class BatchOutreachResult {
+  final int sentCount;
+  final int skippedCooldownCount;
+  final int skippedIneligibleCount;
+  final List<RetentionIntervention> interventions;
+
+  const BatchOutreachResult({
+    this.sentCount = 0,
+    this.skippedCooldownCount = 0,
+    this.skippedIneligibleCount = 0,
+    this.interventions = const [],
+  });
+
+  factory BatchOutreachResult.fromJson(Map<String, dynamic> j) =>
+      BatchOutreachResult(
+        sentCount: (j['sentCount'] as num?)?.toInt() ?? 0,
+        skippedCooldownCount: (j['skippedCooldownCount'] as num?)?.toInt() ?? 0,
+        skippedIneligibleCount: (j['skippedIneligibleCount'] as num?)?.toInt() ?? 0,
+        interventions: ((j['interventions'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => RetentionIntervention.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class OrganizationAuditLog {
+  final int id;
+  final int organizationId;
+  final int? actorUserId;
+  final String actorName;
+  final String actorUsername;
+  final String action;
+  final String? targetType;
+  final int? targetId;
+  final String summary;
+  final String? metadataJson;
+  final String? ipAddress;
+  final DateTime? createdAt;
+
+  const OrganizationAuditLog({
+    required this.id,
+    required this.organizationId,
+    this.actorUserId,
+    required this.actorName,
+    this.actorUsername = '',
+    required this.action,
+    this.targetType,
+    this.targetId,
+    required this.summary,
+    this.metadataJson,
+    this.ipAddress,
+    this.createdAt,
+  });
+
+  factory OrganizationAuditLog.fromJson(Map<String, dynamic> j) =>
+      OrganizationAuditLog(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        organizationId: (j['organizationId'] as num?)?.toInt() ?? 0,
+        actorUserId: (j['actorUserId'] as num?)?.toInt(),
+        actorName: j['actorName']?.toString() ?? 'Sistema',
+        actorUsername: j['actorUsername']?.toString() ?? '',
+        action: j['action']?.toString() ?? '',
+        targetType: j['targetType']?.toString(),
+        targetId: j['targetId'] is num
+            ? (j['targetId'] as num).toInt()
+            : int.tryParse(j['targetId']?.toString() ?? ''),
+        summary: j['summary']?.toString() ?? '',
+        metadataJson: j['metadataJson']?.toString(),
+        ipAddress: j['ipAddress']?.toString(),
+        createdAt: _parseDateTime(j['createdAt']),
+      );
+}
+
+class AuditLogPage {
+  final List<OrganizationAuditLog> items;
+  final int page;
+  final int size;
+  final int totalElements;
+  final int totalPages;
+  final int retentionDays;
+
+  const AuditLogPage({
+    this.items = const [],
+    this.page = 0,
+    this.size = 25,
+    this.totalElements = 0,
+    this.totalPages = 0,
+    this.retentionDays = 90,
+  });
+
+  factory AuditLogPage.fromJson(Map<String, dynamic> j) => AuditLogPage(
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => OrganizationAuditLog.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        page: (j['page'] as num?)?.toInt() ?? 0,
+        size: (j['size'] as num?)?.toInt() ?? 25,
+        totalElements: (j['totalElements'] as num?)?.toInt() ?? 0,
+        totalPages: (j['totalPages'] as num?)?.toInt() ?? 0,
+        retentionDays: (j['retentionDays'] as num?)?.toInt() ?? 90,
       );
 }

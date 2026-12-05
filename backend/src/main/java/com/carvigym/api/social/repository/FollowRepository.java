@@ -5,6 +5,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -31,4 +32,8 @@ public interface FollowRepository extends JpaRepository<Follow, Long> {
 
     @Query("SELECT f.followed.id FROM Follow f WHERE f.follower.id = :userId AND f.followed.id IN :candidateIds")
     Set<Long> findFollowedIdsIn(@Param("userId") Long userId, @Param("candidateIds") Collection<Long> candidateIds);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("DELETE FROM Follow f WHERE (f.follower.id = :u1 AND f.followed.id = :u2) OR (f.follower.id = :u2 AND f.followed.id = :u1)")
+    void deleteAllBetween(@Param("u1") Long u1, @Param("u2") Long u2);
 }

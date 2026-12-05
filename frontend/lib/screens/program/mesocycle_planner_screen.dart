@@ -63,13 +63,11 @@ class _MesocyclePlannerScreenState
     TrainingProgram program,
     List<ProgramWeek> weeks,
   ) {
-    if (_selectedWeekProgramId != program.id) {
-      _selectedWeekProgramId = program.id;
-      _selectedWeek = program.currentWeek;
-    }
+    final candidate =
+        _selectedWeekProgramId == program.id ? _selectedWeek : program.currentWeek;
     if (weeks.isEmpty) return program.currentWeek;
-    final hasMatch = weeks.any((w) => w.weekNumber == _selectedWeek);
-    if (hasMatch) return _selectedWeek;
+    final hasMatch = weeks.any((w) => w.weekNumber == candidate);
+    if (hasMatch) return candidate;
     return weeks.first.weekNumber;
   }
 
@@ -99,6 +97,7 @@ class _MesocyclePlannerScreenState
           .completeDay(program.id, day.id);
       if (!mounted) return;
       if (updated.currentWeek > 0) {
+        _selectedWeekProgramId = updated.id;
         _selectedWeek = updated.currentWeek;
       }
       ref.invalidate(activeProgramProvider);
@@ -107,7 +106,7 @@ class _MesocyclePlannerScreenState
       ref.invalidate(progressProvider);
       ref.invalidate(leagueProvider);
       AppTheme.celebrate();
-      final xp = updated.xpAwarded ?? 30;
+      final xp = updated.xpAwarded ?? 0;
       final msg = updated.isCompleted && xp >= 200
           ? '¡Mesociclo completado! +$xp XP ganados'
           : (xp > 0
@@ -196,6 +195,7 @@ class _MesocyclePlannerScreenState
       ref.invalidate(activeProgramProvider);
       ref.invalidate(programsProvider);
       ref.invalidate(programDetailProvider(program.id));
+      ref.invalidate(myRoutinesProvider);
       messenger.showSnackBar(
         SnackBar(content: Text('Mesociclo "${program.name}" eliminado')),
       );
@@ -794,17 +794,13 @@ class _MesocyclePlannerScreenState
               key: const Key('mesocycle_complete_next_btn'),
               onPressed: busy ? null : () => _completeDay(program, nextDay),
               icon: busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
+                  ? const AppSpinner(size: 16, strokeWidth: 2)
                   : const Icon(
                       Icons.check_circle_outline_rounded,
                       color: AppTheme.success,
                     ),
               label: const Text(
-                'Marcar completada (+30 XP)',
+                'Marcar completada',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -839,11 +835,10 @@ class _MesocyclePlannerScreenState
           subtitle:
               '${program.durationWeeks} semanas · Sobrecarga progresiva y control de volumen',
         ),
-        SizedBox(
-          height: 52,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(vertical: 4),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
             children: [
               for (final w in weeks)
                 () {
@@ -877,7 +872,10 @@ class _MesocyclePlannerScreenState
                       selected: isSelected,
                       onSelected: (_) {
                         AppTheme.tap();
-                        setState(() => _selectedWeek = w.weekNumber);
+                        setState(() {
+                          _selectedWeekProgramId = program.id;
+                          _selectedWeek = w.weekNumber;
+                        });
                       },
                     ),
                   );
@@ -1060,18 +1058,14 @@ class _MesocyclePlannerScreenState
                   key: Key('mesocycle_complete_day_${day.id}'),
                   onPressed: busy ? null : () => _completeDay(program, day),
                   icon: busy
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                      ? const AppSpinner(size: 14, strokeWidth: 2)
                       : const Icon(
                           Icons.check_circle_outline_rounded,
                           size: 17,
                           color: AppTheme.success,
                         ),
                   label: const Text(
-                    'Completar (+30 XP)',
+                    'Completar',
                     style: TextStyle(color: AppTheme.success),
                   ),
                 ),
@@ -1142,10 +1136,10 @@ class _MesocyclePlannerScreenState
                       key: Key('mesocycle_delete_${p.id}'),
                       tooltip: 'Eliminar programa',
                       icon: _deletingProgramId == p.id
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                          ? const AppSpinner(
+                              size: 18,
+                              strokeWidth: 2,
+                              color: AppTheme.error,
                             )
                           : const Icon(
                               Icons.delete_outline_rounded,

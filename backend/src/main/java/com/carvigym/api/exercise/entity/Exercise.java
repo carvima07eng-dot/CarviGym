@@ -23,7 +23,7 @@ public class Exercise {
     private Long id;
 
     @NotBlank
-    @Column(unique = true, nullable = false)
+    @Column(nullable = false)
     private String name;
 
     @NotNull
@@ -39,6 +39,27 @@ public class Exercise {
     private String description;
 
     private String imageUrl;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 24)
+    private Equipment equipment = Equipment.MACHINE;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Difficulty difficulty = Difficulty.INTERMEDIATE;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "movement_pattern", length = 24)
+    private MovementPattern movementPattern;
+
+    @Column(name = "default_rest_seconds")
+    private Integer defaultRestSeconds;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private Boolean archived = false;
 
     @Builder.Default
     @Column(nullable = false)

@@ -9,6 +9,7 @@ import 'package:carvigym/repositories/api_client.dart';
 import 'package:carvigym/repositories/auth_repository.dart';
 import 'package:carvigym/services/local_server.dart';
 import 'package:carvigym/services/report_exporter.dart';
+import 'package:carvigym/services/report_exporter_io.dart' as report_exporter_io;
 import 'package:carvigym/services/safe_storage.dart';
 import 'package:carvigym/services/server_discovery.dart';
 import 'package:carvigym/services/websocket_service.dart';
@@ -793,7 +794,7 @@ void main() {
       goodHttp.listen((req) {
         req.response
           ..statusCode = req.uri.path == '/api/health' ? 200 : 404
-          ..write('{"status":"UP"}')
+          ..write('{"status":"UP","service":"carvigym"}')
           ..close();
       });
 
@@ -1050,6 +1051,20 @@ void main() {
   });
 
   group('ReportExporter', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('carvigym_exporter_test_');
+      report_exporter_io.outputDirectoryProvider = () => tempDir;
+    });
+
+    tearDown(() async {
+      report_exporter_io.outputDirectoryProvider = null;
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
     test('saves UTF-8 report safely with sanitized filename on desktop', () async {
       final result = await ReportExporter.saveAndOpenReport(
         filename: '../carvigym_test_report:2026.html',

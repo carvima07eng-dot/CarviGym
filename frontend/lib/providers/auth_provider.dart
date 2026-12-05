@@ -2,7 +2,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../config/api_config.dart';
 import '../models/auth.dart';
 import '../repositories/auth_repository.dart';
+import '../services/websocket_service.dart';
 import 'workout_provider.dart';
+
+/// Typed exception thrown by authenticated providers when queried without an
+/// active session, preventing leaked `Completer<T>().future` hangs.
+class UnauthenticatedException implements Exception {
+  final String message;
+  const UnauthenticatedException([this.message = 'Sin sesión activa']);
+
+  @override
+  String toString() => message;
+}
 
 final authStateProvider =
     StateNotifierProvider<AuthNotifier, AsyncValue<AuthResponse?>>((ref) {
@@ -20,23 +31,32 @@ class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
     _checkAuth();
   }
 
+  void _disconnectRealtimeIfActive() {
+    if (_ref.exists(webSocketServiceProvider)) {
+      _ref.read(webSocketServiceProvider).disconnect();
+    }
+  }
+
   Future<void> _checkAuth() async {
     try {
       final token = await _repo.getToken();
-      if (token != null && token.isNotEmpty) {
-        final userId = await _repo.getUserId();
-        if (userId != null) {
-          final username = await _repo.getUsername() ?? '';
-          final refresh = await _repo.getRefreshToken() ?? '';
-          if (!mounted) return;
-          state = AsyncValue.data(AuthResponse(
-            accessToken: token,
-            refreshToken: refresh,
-            userId: userId,
-            username: username,
-          ));
-          return;
-        }
+      final userId = await _repo.getUserId();
+      if (token != null && token.trim().isNotEmpty && userId != null && userId > 0) {
+        final username = await _repo.getUsername() ?? '';
+        final refresh = await _repo.getRefreshToken() ?? '';
+        if (!mounted) return;
+        state = AsyncValue.data(AuthResponse(
+          accessToken: token,
+          refreshToken: refresh,
+          userId: userId,
+          username: username,
+        ));
+        return;
+      }
+      // Wipe any partial or orphaned keys (e.g. dangling refresh_token without
+      // access_token or corrupt user_id) so no zombie credentials survive.
+      if (await _repo.hasAnySessionKey()) {
+        await _repo.clearLocalSession();
       }
       if (mounted) state = const AsyncValue.data(null);
     } catch (_) {
@@ -76,6 +96,7 @@ class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
   /// The API rejected our tokens (expired, or the account no longer exists).
   void sessionExpired() {
     _ref.read(restTimerProvider.notifier).stop();
+    _disconnectRealtimeIfActive();
     if (mounted && state.valueOrNull != null) {
       state = const AsyncValue.data(null);
     }
@@ -86,9 +107,62 @@ class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
   /// leaves a dangling logout call that wipes a fresh session.
   Future<void> logout({String? revokeBaseUrl}) async {
     _ref.read(restTimerProvider.notifier).stop();
+    _disconnectRealtimeIfActive();
     final origin = revokeBaseUrl ?? ApiConfig.baseUrl;
-    final refreshToken = await _repo.clearLocalSession();
+    final refreshToken =
+        await _repo.clearLocalSession(captureAccessForRevoke: true);
     if (mounted) state = const AsyncValue.data(null);
-    await _repo.revokeRefreshToken(refreshToken, baseUrl: origin);
+    try {
+      await _repo.revokeRefreshToken(refreshToken, baseUrl: origin);
+    } finally {
+      _repo.clearPendingRevokeToken();
+    }
   }
+
+  Future<void> _logoutAll() async {
+    await _repo.logoutAll();
+    _ref.read(restTimerProvider.notifier).stop();
+    _disconnectRealtimeIfActive();
+    await _repo.clearLocalSession();
+    if (mounted) state = const AsyncValue.data(null);
+  }
+
+  Future<void> _changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    await _repo.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    _ref.read(restTimerProvider.notifier).stop();
+    _disconnectRealtimeIfActive();
+    await _repo.clearLocalSession();
+    if (mounted) state = const AsyncValue.data(null);
+  }
+
+  Future<void> _clearSessionAfterDeletion() async {
+    _ref.read(restTimerProvider.notifier).stop();
+    _disconnectRealtimeIfActive();
+    await _repo.clearLocalSession();
+    if (mounted) state = const AsyncValue.data(null);
+  }
+}
+
+/// Account-security & GDPR session actions exposed on [AuthNotifier] via
+/// extension so existing test doubles using `implements AuthNotifier` remain
+/// 100% source-compatible.
+extension AuthNotifierSecurityActions on AuthNotifier {
+  /// Revokes all active sessions across all devices (`POST /auth/logout-all`),
+  /// disconnects WebSocket, and wipes local session credentials.
+  Future<void> logoutAll() => _logoutAll();
+
+  /// Changes account password (`POST /auth/change-password`). Since the server
+  /// bumps `tokenVersion` and revokes all active tokens on password change, the
+  /// local session is cleanly cleared on success.
+  Future<void> changePassword(String currentPassword, String newPassword) =>
+      _changePassword(currentPassword, newPassword);
+
+  /// Clears local session state immediately after permanent GDPR account deletion.
+  Future<void> clearSessionAfterDeletion() => _clearSessionAfterDeletion();
 }

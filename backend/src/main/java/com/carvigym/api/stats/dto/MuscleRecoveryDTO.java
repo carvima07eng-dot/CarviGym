@@ -18,6 +18,8 @@ public class MuscleRecoveryDTO {
     /** FRESH, RECOVERING or FATIGUED. */
     private String status;
     private int hoursUntilFresh;
+    private int hoursUntilFull;
+    private String readyAtIso;
     private int recentSets;
     private LocalDateTime lastTrainedAt;
 }

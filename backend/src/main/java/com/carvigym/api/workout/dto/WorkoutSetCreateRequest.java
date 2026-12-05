@@ -1,5 +1,6 @@
 package com.carvigym.api.workout.dto;
 
+import com.carvigym.api.workout.entity.SetType;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -24,9 +25,17 @@ public class WorkoutSetCreateRequest {
     @Max(value = 200, message = "Máximo 200 repeticiones")
     private Integer reps;
 
-    @Min(value = 1, message = "RPE mínimo 1")
-    @Max(value = 10, message = "RPE máximo 10")
-    private Integer rpe;
+    @DecimalMin(value = "1.0", message = "RPE mínimo 1.0")
+    @DecimalMax(value = "10.0", message = "RPE máximo 10.0")
+    private Double rpe;
+
+    private SetType setType;
+
+    @Size(max = 8, message = "El grupo de superserie no puede superar 8 caracteres")
+    private String supersetGroup;
+
+    @Size(max = 255, message = "Las notas de la serie no pueden superar 255 caracteres")
+    private String notes;
 
     @Min(value = 0, message = "Puntuación técnica mínima 0")
     @Max(value = 100, message = "Puntuación técnica máxima 100")

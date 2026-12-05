@@ -41,4 +41,12 @@ public class UpdateSubscriptionRequest {
     private Boolean isPublicDirectory;
 
     private Boolean requireJoinApproval;
+
+    private Boolean allowSelfCheckIn;
+
+    private Boolean requireWaiverForAccess;
+
+    @Min(0)
+    @Max(72)
+    private Integer lateCancelHours;
 }

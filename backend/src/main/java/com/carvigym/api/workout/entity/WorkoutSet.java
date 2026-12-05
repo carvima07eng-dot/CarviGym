@@ -2,6 +2,8 @@ package com.carvigym.api.workout.entity;
 
 import com.carvigym.api.exercise.entity.Exercise;
 import jakarta.persistence.*;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -38,7 +40,7 @@ public class WorkoutSet {
     private Integer setNumber;
 
     @NotNull
-    @Min(0)
+    @DecimalMin("0.0")
     @Column(nullable = false)
     private Double weight;
 
@@ -47,9 +49,20 @@ public class WorkoutSet {
     @Column(nullable = false)
     private Integer reps;
 
-    @Min(1)
-    @Max(10)
-    private Integer rpe;
+    @DecimalMin("1.0")
+    @DecimalMax("10.0")
+    private Double rpe;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "set_type", nullable = false, length = 16)
+    private SetType setType = SetType.NORMAL;
+
+    @Column(name = "superset_group", length = 8)
+    private String supersetGroup;
+
+    @Column(length = 255)
+    private String notes;
 
     private Double estimated1RM;
 
@@ -68,4 +81,12 @@ public class WorkoutSet {
 
     @Column(nullable = false)
     private LocalDateTime completedAt;
+
+    public boolean isWarmup() {
+        return setType == SetType.WARMUP;
+    }
+
+    public boolean isWorkingSet() {
+        return setType == null || setType.isWorkingSet();
+    }
 }

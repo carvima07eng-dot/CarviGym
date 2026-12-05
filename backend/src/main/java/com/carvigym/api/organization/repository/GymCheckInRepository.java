@@ -56,6 +56,33 @@ public interface GymCheckInRepository extends JpaRepository<GymCheckIn, Long> {
                                             @Param("userId") Long userId,
                                             @Param("since") LocalDateTime since);
 
+    @Query("SELECT c FROM GymCheckIn c WHERE c.organization.id = :orgId AND c.user.id = :userId " +
+            "AND c.checkedInAt >= :since ORDER BY c.checkedInAt DESC")
+    List<GymCheckIn> findRecentAnyCheckIns(@Param("orgId") Long orgId,
+                                           @Param("userId") Long userId,
+                                           @Param("since") LocalDateTime since);
+
+    @Query("SELECT c FROM GymCheckIn c WHERE c.organization.id = :orgId AND c.user.id = :userId " +
+            "AND c.method = 'SELF' AND c.checkedInAt >= :since ORDER BY c.checkedInAt DESC")
+    List<GymCheckIn> findRecentSelfCheckIns(@Param("orgId") Long orgId,
+                                            @Param("userId") Long userId,
+                                            @Param("since") LocalDateTime since);
+
+    @Query("SELECT COUNT(c) FROM GymCheckIn c WHERE c.organization.id = :orgId AND c.user.id = :userId " +
+            "AND c.method = 'SELF' AND c.checkedInAt >= :since")
+    long countSelfCheckInsSince(@Param("orgId") Long orgId,
+                                @Param("userId") Long userId,
+                                @Param("since") LocalDateTime since);
+
+    @Query("SELECT c.user.id, MAX(c.checkedInAt) FROM GymCheckIn c " +
+            "WHERE c.organization.id = :orgId AND c.checkedInAt >= :since AND c.checkedOutAt IS NULL " +
+            "GROUP BY c.user.id")
+    List<Object[]> findActiveOpenCheckInsByOrg(@Param("orgId") Long orgId,
+                                               @Param("since") LocalDateTime since);
+
+    List<GymCheckIn> findByOrganizationIdAndUserIdAndCheckedInAtAfterOrderByCheckedInAtDesc(
+            Long organizationId, Long userId, LocalDateTime since);
+
     @Modifying(flushAutomatically = true)
     @Query("UPDATE GymCheckIn c SET c.checkedOutAt = :now " +
             "WHERE c.organization.id = :orgId AND c.user.id = :userId AND c.checkedOutAt IS NULL")

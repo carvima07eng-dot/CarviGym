@@ -23,6 +23,8 @@ public class WorkoutDTO {
     private Boolean isLive;
     private Integer durationMinutes;
     private Double totalVolume;
+    private int workingSetsCount;
+    private int warmupSetsCount;
     private Long routineId;
     private String routineName;
     private List<WorkoutSetDTO> sets;

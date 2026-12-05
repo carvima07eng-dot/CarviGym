@@ -31,6 +31,9 @@ public class RoutineExerciseRequest {
     @Max(value = 3600, message = "El descanso máximo es 3600 segundos")
     private Integer restSeconds;
 
+    @Size(max = 8, message = "El grupo de superserie no puede superar los 8 caracteres")
+    private String supersetGroup;
+
     @Size(max = 255, message = "Las notas no pueden superar los 255 caracteres")
     private String notes;
 }

@@ -80,7 +80,7 @@ class V10StagedMigrationUpgradeTest {
              Statement st = conn.createStatement()) {
             try (ResultSet rs = st.executeQuery("SELECT MAX(CAST(\"version\" AS INT)) FROM \"flyway_schema_history\" WHERE \"success\" = TRUE")) {
                 assertThat(rs.next()).isTrue();
-                assertThat(rs.getInt(1)).isEqualTo(10);
+                assertThat(rs.getInt(1)).isGreaterThanOrEqualTo(10);
             }
             try (ResultSet rs = st.executeQuery("SELECT title, recurrence_group_id FROM gym_classes WHERE id = 1")) {
                 assertThat(rs.next()).isTrue();
@@ -158,7 +158,7 @@ class V10StagedMigrationUpgradeTest {
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery("SELECT MAX(CAST(\"version\" AS INT)) FROM \"flyway_schema_history\" WHERE \"success\" = TRUE")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getInt(1)).isEqualTo(10);
+            assertThat(rs.getInt(1)).isGreaterThanOrEqualTo(10);
         }
     }
 

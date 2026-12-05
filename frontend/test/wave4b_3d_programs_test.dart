@@ -1172,9 +1172,9 @@ void main() {
         expect(find.byType(AnatomyViewer3D), findsOneWidget);
         expect(find.byType(ProgressRing), findsOneWidget);
         expect(find.byType(RecoveryLegend), findsOneWidget);
+        expect(find.text('Agotado'), findsOneWidget);
         expect(find.text('Fatigado'), findsOneWidget);
-        expect(find.text('Recuperando'), findsOneWidget);
-        expect(find.text('Casi listo'), findsOneWidget);
+        expect(find.text('Moderado'), findsOneWidget);
         expect(find.text('Listo'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
@@ -1974,7 +1974,7 @@ void main() {
         expect(find.text('Cuádriceps'), findsOneWidget);
         expect(find.text('QUADS'), findsNothing);
         expect(find.text('Fatigado · Fatigado'), findsNothing);
-        expect(find.text('Fatigado · Descanso recomendado'), findsOneWidget);
+        expect(find.text('Agotado · Descanso recomendado'), findsOneWidget);
         Navigator.of(tester.element(find.text('Cuádriceps'))).pop();
         await tester.pumpAndSettle();
 

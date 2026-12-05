@@ -101,4 +101,30 @@ public class OrganizationMember {
 
     @Column(name = "last_coach_checkin_at")
     private LocalDateTime lastCoachCheckinAt;
+
+    @Builder.Default
+    @Column(name = "share_wellness_with_coach", nullable = false)
+    private Boolean shareWellnessWithCoach = false;
+
+    @Column(name = "emergency_contact_name", length = 100)
+    private String emergencyContactName;
+
+    @Column(name = "emergency_contact_phone", length = 32)
+    private String emergencyContactPhone;
+
+    @Column(name = "emergency_contact_relation", length = 40)
+    private String emergencyContactRelation;
+
+    @Builder.Default
+    @Column(name = "parq_clearance_status", nullable = false, length = 24)
+    private String parqClearanceStatus = "UNSIGNED";
+
+    @Builder.Default
+    @Column(name = "pt_credits_remaining", nullable = false)
+    private Integer ptCreditsRemaining = 0;
+
+    @Version
+    @Builder.Default
+    @Column(nullable = false)
+    private Long version = 0L;
 }

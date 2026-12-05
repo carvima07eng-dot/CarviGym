@@ -9,4 +9,6 @@ public class UpdateMyMembershipRequest {
     private String department;
 
     private Boolean shareWellnessAggregate;
+
+    private Boolean shareWellnessWithCoach;
 }

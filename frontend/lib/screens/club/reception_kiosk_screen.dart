@@ -15,7 +15,8 @@ import '../../widgets/club/member_pass_sheet.dart';
 import '../../widgets/ui/ui.dart';
 
 /// Full-screen reception kiosk for HID/USB QR scanning, live member search,
-/// `EN SALA` check-in/check-out, and real-time `/topic/org/{orgId}` STOMP sync.
+/// scrollable `EN SALA` check-in/check-out, digital waiver red-flag override,
+/// `WIN-XXXXX` win-back offer redemption, and staff-only `/topic/org/{orgId}/staff` STOMP sync.
 class ReceptionKioskScreen extends ConsumerStatefulWidget {
   final int orgId;
   const ReceptionKioskScreen({super.key, required this.orgId});
@@ -27,18 +28,27 @@ class ReceptionKioskScreen extends ConsumerStatefulWidget {
 class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
   final _passCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
+  final _offerCtrl = TextEditingController();
   final _passFocusNode = FocusNode();
 
-  VoidCallback? _unsubOrgTopic;
+  VoidCallback? _unsubStaffTopic;
   StreamSubscription<void>? _reconnectSub;
   StreamSubscription<WebSocketConnectionState>? _wsStateSub;
+  Timer? _stompDebounce;
+  bool _staffTopicSubscribed = false;
+  bool? _desiredStaffSub;
+  bool _staffSubScheduled = false;
 
   WebSocketConnectionState _wsState = WebSocketConnectionState.disconnected;
   bool _submitting = false;
+  bool _redeemingOffer = false;
   bool _checkOutMode = false;
   String _searchQuery = '';
   String _rosterFilter = 'ALL'; // ALL | INSIDE
   CheckInResult? _lastResult;
+  String? _lastAttemptedPassCode;
+  int? _lastAttemptedMemberUserId;
+  RetentionIntervention? _lastRedeemedOffer;
   int? _liveOccupancyOverride;
   int? _liveOccupancyPctOverride;
   String? _lastLiveEventSummary;
@@ -46,36 +56,67 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
   @override
   void initState() {
     super.initState();
-    _initRealtime();
+    _initWsStateListener();
   }
 
   @override
   void didUpdateWidget(covariant ReceptionKioskScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.orgId != widget.orgId) {
-      _unsubOrgTopic?.call();
-      _reconnectSub?.cancel();
-      _wsStateSub?.cancel();
+      _teardownRealtime();
       _lastResult = null;
+      _lastAttemptedPassCode = null;
+      _lastAttemptedMemberUserId = null;
+      _lastRedeemedOffer = null;
       _liveOccupancyOverride = null;
       _liveOccupancyPctOverride = null;
       _lastLiveEventSummary = null;
-      _initRealtime();
+      _initWsStateListener();
     }
   }
 
-  void _initRealtime() {
+  void _initWsStateListener() {
     final ws = ref.read(webSocketServiceProvider);
     _wsState = ws.state;
+    _wsStateSub?.cancel();
     _wsStateSub = ws.stateStream.listen((next) {
       if (!mounted) return;
       setState(() => _wsState = next);
     });
+    _reconnectSub?.cancel();
     _reconnectSub = ws.onReconnect.listen((_) {
-      if (!mounted) return;
+      if (!mounted || !_staffTopicSubscribed) return;
       _refreshAll();
     });
-    _unsubOrgTopic = ws.subscribe('/topic/org/${widget.orgId}', (frame) {
+  }
+
+  void _scheduleStaffSubscription(bool isAuthorizedStaff) {
+    _desiredStaffSub = isAuthorizedStaff;
+    if (_staffSubScheduled) return;
+    _staffSubScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _staffSubScheduled = false;
+      if (!mounted) return;
+      final desired = _desiredStaffSub;
+      if (desired != null) {
+        _ensureStaffSubscription(desired);
+      }
+    });
+  }
+
+  void _ensureStaffSubscription(bool isAuthorizedStaff) {
+    if (!isAuthorizedStaff) {
+      if (_staffTopicSubscribed) {
+        _unsubStaffTopic?.call();
+        _unsubStaffTopic = null;
+        _staffTopicSubscribed = false;
+      }
+      return;
+    }
+    if (_staffTopicSubscribed) return;
+    _staffTopicSubscribed = true;
+    final ws = ref.read(webSocketServiceProvider);
+    _unsubStaffTopic = ws.subscribe('/topic/org/${widget.orgId}/staff', (frame) {
       if (!mounted || frame.body == null) return;
       try {
         final map = jsonDecode(frame.body!);
@@ -86,26 +127,44 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
             if (ev.occupancyPercent != null) _liveOccupancyPctOverride = ev.occupancyPercent;
             if (ev.summary.isNotEmpty) _lastLiveEventSummary = ev.summary;
           });
-          ref.invalidate(organizationDetailProvider(widget.orgId));
-          ref.invalidate(b2bDashboardProvider(widget.orgId));
+          _stompDebounce?.cancel();
+          _stompDebounce = Timer(const Duration(milliseconds: 450), () {
+            if (!mounted) return;
+            ref.invalidate(organizationDetailProvider(widget.orgId));
+            ref.invalidate(b2bDashboardProvider(widget.orgId));
+          });
         }
       } catch (_) {}
     });
   }
 
+  void _teardownRealtime() {
+    _stompDebounce?.cancel();
+    _stompDebounce = null;
+    _unsubStaffTopic?.call();
+    _unsubStaffTopic = null;
+    _staffTopicSubscribed = false;
+    _desiredStaffSub = null;
+    _staffSubScheduled = false;
+    _reconnectSub?.cancel();
+    _reconnectSub = null;
+    _wsStateSub?.cancel();
+    _wsStateSub = null;
+  }
+
   @override
   void dispose() {
-    _unsubOrgTopic?.call();
-    _reconnectSub?.cancel();
-    _wsStateSub?.cancel();
+    _teardownRealtime();
     _passCtrl.dispose();
     _searchCtrl.dispose();
+    _offerCtrl.dispose();
     _passFocusNode.dispose();
     super.dispose();
   }
 
   void _refreshAll({bool clearOverrides = false}) {
-    if (clearOverrides && mounted) {
+    if (!mounted) return;
+    if (clearOverrides) {
       setState(() {
         _liveOccupancyOverride = null;
         _liveOccupancyPctOverride = null;
@@ -129,6 +188,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
     required bool isCheckOut,
     String? passCode,
     int? memberUserId,
+    bool overrideWaiver = false,
   }) async {
     final effectiveCode = passCode ?? _passCtrl.text.trim();
     if (memberUserId == null && effectiveCode.isEmpty) {
@@ -148,16 +208,26 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
               memberUserId: memberUserId,
               method: memberUserId == null ? 'KIOSK' : 'MANUAL',
             )
-          : await repo.checkIn(
-              widget.orgId,
-              passCode: memberUserId == null ? effectiveCode : null,
-              memberUserId: memberUserId,
-              method: memberUserId == null ? 'KIOSK' : 'MANUAL',
-            );
+          : (overrideWaiver
+              ? await repo.checkInWithWaiverOverride(
+                  widget.orgId,
+                  passCode: memberUserId == null ? effectiveCode : null,
+                  memberUserId: memberUserId,
+                  method: memberUserId == null ? 'KIOSK' : 'MANUAL',
+                  overrideWaiver: true,
+                )
+              : await repo.checkIn(
+                  widget.orgId,
+                  passCode: memberUserId == null ? effectiveCode : null,
+                  memberUserId: memberUserId,
+                  method: memberUserId == null ? 'KIOSK' : 'MANUAL',
+                ));
       if (!mounted) return;
       _passCtrl.clear();
       setState(() {
         _lastResult = res;
+        _lastAttemptedPassCode = memberUserId == null ? effectiveCode : null;
+        _lastAttemptedMemberUserId = memberUserId ?? (res.memberUserId > 0 ? res.memberUserId : null);
         _liveOccupancyOverride = res.currentOccupancy;
         _liveOccupancyPctOverride = res.occupancyPercent;
       });
@@ -178,11 +248,79 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
     }
   }
 
+  Future<void> _confirmWaiverOverride(CheckInResult blocked) async {
+    final confirmed = await showObsidianConfirmDialog(
+      context: context,
+      title: '¿Autorizar entrada sin Waiver?',
+      message:
+          'Se registrará un evento inmutable de auditoría autorizando el acceso puntual de ${blocked.memberName.isNotEmpty ? blocked.memberName : 'este socio'} pese a tener Waiver/PAR-Q+ pendiente.',
+      confirmLabel: 'Confirmar override',
+      cancelLabel: 'Cancelar',
+      icon: Icons.gpp_maybe_rounded,
+      accentColor: AppTheme.warning,
+    );
+    if (confirmed != true || !mounted) return;
+    final hasPassCode =
+        _lastAttemptedPassCode != null && _lastAttemptedPassCode!.trim().isNotEmpty;
+    await _submit(
+      isCheckOut: false,
+      passCode: hasPassCode ? _lastAttemptedPassCode : null,
+      memberUserId: hasPassCode ? null : _lastAttemptedMemberUserId,
+      overrideWaiver: true,
+    );
+  }
+
+  Future<void> _redeemWinBackOffer() async {
+    final code = _offerCtrl.text.trim().toUpperCase();
+    if (code.length < 4) {
+      showBrandedSnackBar(context, 'Introduce un código de oferta válido (ej. WIN-ABC12)');
+      return;
+    }
+    if (_redeemingOffer) return;
+    setState(() => _redeemingOffer = true);
+    try {
+      final redeemed = await ref
+          .read(organizationRepositoryProvider)
+          .redeemRetentionOffer(widget.orgId, code);
+      if (!mounted) return;
+      _offerCtrl.clear();
+      setState(() => _lastRedeemedOffer = redeemed);
+      ref.invalidate(retentionSummaryProvider(widget.orgId));
+      ref.invalidate(b2bDashboardProvider(widget.orgId));
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Oferta ${redeemed.offerCode ?? code} canjeada para ${redeemed.memberName}',
+        backgroundColor: AppTheme.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
+    } finally {
+      if (mounted) setState(() => _redeemingOffer = false);
+    }
+  }
+
+  void _exitKiosk() {
+    if (Navigator.canPop(context)) {
+      Navigator.pop(context);
+    } else {
+      GoRouter.maybeOf(context)?.go('/club');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final detailAsync = ref.watch(organizationDetailProvider(widget.orgId));
-    final b2bAsync = ref.watch(b2bDashboardProvider(widget.orgId));
     final org = detailAsync.valueOrNull?.organization;
+    final isAuthorizedStaff = org != null && org.isKioskStaff;
+
+    if (org != null) {
+      _scheduleStaffSubscription(isAuthorizedStaff);
+    }
+
+    // Only watch staff-restricted B2B dashboard when viewer is confirmed staff.
+    final b2bAsync = isAuthorizedStaff ? ref.watch(b2bDashboardProvider(widget.orgId)) : null;
     final scopedBrand = org != null ? brandThemeFromOrganization(org) : BrandTheme.of(context);
     final scopedTheme = AppTheme.buildDarkTheme(brand: scopedBrand);
 
@@ -193,13 +331,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
           leading: IconButton(
             tooltip: 'Salir del quiosco',
             icon: const Icon(Icons.close_rounded),
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              } else {
-                GoRouter.maybeOf(context)?.go('/club');
-              }
-            },
+            onPressed: _exitKiosk,
           ),
           title: const FittedBox(
             fit: BoxFit.scaleDown,
@@ -211,44 +343,45 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
             ),
           ),
           actions: [
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: (_wsState == WebSocketConnectionState.connected
-                            ? AppTheme.success
-                            : AppTheme.textSecondary)
-                        .withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
+            if (isAuthorizedStaff)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
                       color: (_wsState == WebSocketConnectionState.connected
                               ? AppTheme.success
-                              : AppTheme.border)
-                          .withValues(alpha: 0.6),
+                              : AppTheme.textSecondary)
+                          .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: (_wsState == WebSocketConnectionState.connected
+                                ? AppTheme.success
+                                : AppTheme.border)
+                            .withValues(alpha: 0.6),
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.circle,
-                        size: 8,
-                        color: _wsState == WebSocketConnectionState.connected
-                            ? AppTheme.success
-                            : AppTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _wsState == WebSocketConnectionState.connected ? 'En vivo' : 'Sinc.',
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                      ),
-                    ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.circle,
+                          size: 8,
+                          color: _wsState == WebSocketConnectionState.connected
+                              ? AppTheme.success
+                              : AppTheme.textSecondary,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _wsState == WebSocketConnectionState.connected ? 'En vivo' : 'Sinc.',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
             IconButton(
               tooltip: 'Actualizar aforo',
               icon: const Icon(Icons.refresh_rounded),
@@ -256,62 +389,165 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
             ),
           ],
         ),
-        body: detailAsync.when(
-          loading: () => const ClubSkeleton(),
-          error: (e, _) => ErrorState(
-            apiErrorMessage(e),
-            onRetry: _refreshAll,
-          ),
-          data: (detail) {
-            final organization = detail.organization;
-            final occ = _liveOccupancyOverride ?? organization.currentOccupancy;
-            final occPct = _liveOccupancyPctOverride ?? detail.occupancyPercent;
-            final b2b = b2bAsync.valueOrNull;
-            final isWide = MediaQuery.sizeOf(context).width >= 900;
+        body: HeroAtmosphere(
+          primaryColor: scopedBrand.primary,
+          secondaryColor: scopedBrand.secondary,
+          child: detailAsync.when(
+            loading: () => const ClubSkeleton(),
+            error: (e, _) => ErrorState(
+              apiErrorMessage(e),
+              onRetry: _refreshAll,
+            ),
+            data: (detail) {
+              final organization = detail.organization;
+              if (!organization.isKioskStaff) {
+                return _buildUnauthorizedGuard(organization, scopedBrand);
+              }
 
-            final leftColumn = Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildClubBanner(organization, detail, scopedBrand, occ, occPct),
-                _buildScannerCard(scopedBrand),
-                if (_lastResult != null) _buildAccessDecisionBanner(_lastResult!, scopedBrand),
-              ],
-            );
+              final occ = _liveOccupancyOverride ?? organization.currentOccupancy;
+              final occPct = _liveOccupancyPctOverride ?? detail.occupancyPercent;
+              final isWide = MediaQuery.sizeOf(context).width >= 900;
 
-            final rightColumn = Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildLiveOccupancyCard(organization, detail, scopedBrand, occ, occPct),
-                if (b2b != null) _buildLiveRosterPanel(b2b, scopedBrand),
-              ],
-            );
-
-            return SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
-              child: ResponsiveContainer.dashboard(
-                child: isWide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 6, child: leftColumn),
-                          const SizedBox(width: 18),
-                          Expanded(flex: 5, child: rightColumn),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          leftColumn,
-                          rightColumn,
-                        ],
+              final clubBanner = _buildClubBanner(organization, detail, scopedBrand, occ, occPct);
+              final scannerCard = _buildScannerCard(scopedBrand);
+              final decisionBanner = _lastResult != null
+                  ? _buildAccessDecisionBanner(_lastResult!, scopedBrand)
+                  : const SizedBox.shrink();
+              final offerRedeemCard = _buildOfferRedeemCard(scopedBrand);
+              final occupancyCard =
+                  _buildLiveOccupancyCard(organization, detail, scopedBrand, occ, occPct);
+              final rosterPanel = b2bAsync == null
+                  ? const SizedBox.shrink()
+                  : b2bAsync.when(
+                      loading: () => const SizedBox.shrink(),
+                      error: (e, _) => AppCard(
+                        key: const Key('kiosk_roster_error_card'),
+                        padding: const EdgeInsets.all(14),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.cloud_off_rounded, color: AppTheme.warning, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'No se pudo cargar el listado de socios en sala: ${apiErrorMessage(e)}',
+                                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => ref.invalidate(b2bDashboardProvider(widget.orgId)),
+                              child: const Text('Reintentar'),
+                            ),
+                          ],
+                        ),
                       ),
-              ),
-            );
-          },
+                      data: (b2b) => _buildLiveRosterPanel(b2b, scopedBrand),
+                    );
+
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ResponsiveContainer.dashboard(
+                    child: isWide
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 6,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    clubBanner,
+                                    scannerCard,
+                                    decisionBanner,
+                                    offerRedeemCard,
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 18),
+                              Expanded(
+                                flex: 5,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    occupancyCard,
+                                    rosterPanel,
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              clubBanner,
+                              scannerCard,
+                              decisionBanner,
+                              occupancyCard,
+                              rosterPanel,
+                              offerRedeemCard,
+                            ],
+                          ),
+                  ),
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
   }
+
+  Widget _buildUnauthorizedGuard(OrganizationSummary org, BrandTheme brand) => SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.narrow(
+            child: AppCard(
+              glow: AppTheme.error,
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: AppTheme.error.withValues(alpha: 0.16),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppTheme.error.withValues(alpha: 0.55)),
+                    ),
+                    child: const Icon(Icons.lock_person_rounded, size: 28, color: AppTheme.error),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Acceso restringido al personal',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'El Quiosco de Recepción de ${org.name} solo está disponible para personal activo (Propietario, Administrador o Entrenador).',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppTheme.textSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  GradientButton(
+                    label: 'Volver a mi Club',
+                    icon: Icons.arrow_back_rounded,
+                    height: 46,
+                    onPressed: _exitKiosk,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
 
   Widget _buildClubBanner(
     OrganizationSummary org,
@@ -321,7 +557,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
     int occPct,
   ) =>
       AppCard(
-        gradient: brand.heroGradient,
+        variant: AppCardVariant.hero,
         glow: brand.primary,
         child: Row(
           children: [
@@ -353,7 +589,11 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                       'Último evento: $_lastLiveEventSummary',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: brand.secondary, fontSize: 11.5, fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        color: brand.secondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ],
@@ -439,6 +679,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
       );
 
   Widget _buildAccessDecisionBanner(CheckInResult res, BrandTheme brand) {
+    final isWaiverBlocked = res.isWaiverBlocked && !res.accessGranted;
     final isDenied = !res.accessGranted;
     final isOut = res.isCheckOut;
     final bannerColor = isDenied
@@ -447,13 +688,15 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
             ? AppTheme.accent
             : AppTheme.success;
     final onBanner = pickOnColor(bannerColor);
-    final headline = isDenied
-        ? 'ACCESO DENEGADO'
-        : isOut
-            ? 'SALIDA REGISTRADA'
-            : res.alreadyCheckedIn
-                ? 'YA EN SALA'
-                : 'ACCESO CONCEDIDO';
+    final headline = isWaiverBlocked
+        ? 'WAIVER REQUERIDO'
+        : isDenied
+            ? 'ACCESO DENEGADO'
+            : isOut
+                ? 'SALIDA REGISTRADA'
+                : res.alreadyCheckedIn
+                    ? 'YA EN SALA'
+                    : 'ACCESO CONCEDIDO';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -479,11 +722,13 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
             child: Row(
               children: [
                 Icon(
-                  isDenied
-                      ? Icons.block_rounded
-                      : isOut
-                          ? Icons.logout_rounded
-                          : Icons.verified_rounded,
+                  isWaiverBlocked
+                      ? Icons.gpp_maybe_rounded
+                      : isDenied
+                          ? Icons.block_rounded
+                          : isOut
+                              ? Icons.logout_rounded
+                              : Icons.verified_rounded,
                   size: 36,
                   color: onBanner,
                 ),
@@ -535,6 +780,13 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                       label: SpanishLabels.checkInMethodLabel(res.method),
                       color: brand.secondary,
                     ),
+                    if (res.parqClearanceStatus != null &&
+                        res.parqClearanceStatus!.trim().isNotEmpty)
+                      _KioskBadge(
+                        label: parqClearanceLabel(res.parqClearanceStatus),
+                        color: parqClearanceColor(res.parqClearanceStatus),
+                        icon: Icons.health_and_safety_rounded,
+                      ),
                     if (res.currentStreak != null && res.currentStreak! > 0)
                       _KioskBadge(
                         label: '${res.currentStreak} días racha',
@@ -548,6 +800,48 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                   res.message,
                   style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                 ),
+                if (isWaiverBlocked) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.error.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.error),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.assignment_late_rounded, size: 18, color: AppTheme.error),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Exención digital / PAR-Q+ pendiente o requiere aptitud médica',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.error,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: _submitting ? null : () => _confirmWaiverOverride(res),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppTheme.warning,
+                            side: const BorderSide(color: AppTheme.warning),
+                          ),
+                          icon: const Icon(Icons.admin_panel_settings_rounded, size: 17),
+                          label: const Text('Autorizar entrada (Override auditado)'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (res.capacityWarning) ...[
                   const SizedBox(height: 10),
                   Container(
@@ -610,6 +904,85 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
     );
   }
 
+  Widget _buildOfferRedeemCard(BrandTheme brand) => AppCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.confirmation_number_rounded, size: 18, color: brand.secondary),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Canjear oferta Win-Back (WIN-XXXXX)',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _offerCtrl,
+                    enabled: !_redeemingOffer,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      hintText: 'WIN-7X9KP',
+                      prefixIcon: Icon(Icons.local_offer_rounded, size: 18),
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => _redeemWinBackOffer(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: _redeemingOffer ? null : _redeemWinBackOffer,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: brand.secondary,
+                    foregroundColor: pickOnColor(brand.secondary),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  ),
+                  child: _redeemingOffer
+                      ? const AppSpinner(size: 16, strokeWidth: 2)
+                      : const Text('Canjear', style: TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+            if (_lastRedeemedOffer != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppTheme.success.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.success),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.check_circle_rounded, size: 18, color: AppTheme.success),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${_lastRedeemedOffer!.offerCode ?? 'OFERTA'} canjeada · ${_lastRedeemedOffer!.memberName}'
+                        '${_lastRedeemedOffer!.offerLabel != null ? ' (${_lastRedeemedOffer!.offerLabel})' : ''}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.success,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+
   Widget _buildLiveOccupancyCard(
     OrganizationSummary org,
     OrganizationDetail detail,
@@ -665,10 +1038,10 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
   }
 
   Widget _buildLiveRosterPanel(B2bDashboard b2b, BrandTheme brand) {
-    final activeInsideIds = b2b.recentCheckIns
-        .where((c) => c.isActiveInside)
-        .map((c) => c.userId)
-        .toSet();
+    final activeInsideIds = <int>{
+      for (final c in b2b.recentCheckIns.where((c) => c.isActiveInside)) c.userId,
+      for (final m in b2b.members.where((m) => m.currentlyInside)) m.userId,
+    };
     final activeCheckInsByUser = <int, RecentCheckInItem>{
       for (final c in b2b.recentCheckIns.where((c) => c.isActiveInside)) c.userId: c,
     };
@@ -744,11 +1117,16 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
               ),
             )
           else
-            for (final m in filtered.take(12)) ...[
-              Builder(
-                builder: (_) {
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 420),
+              child: ListView.builder(
+                key: const Key('kiosk_live_roster_list'),
+                shrinkWrap: true,
+                itemCount: filtered.length,
+                itemBuilder: (_, index) {
+                  final m = filtered[index];
                   final isInside = activeInsideIds.contains(m.userId);
-                  final insideEntry = activeCheckInsByUser[m.userId];
+                  final since = m.checkedInSince ?? activeCheckInsByUser[m.userId]?.checkedInAt;
                   final statusColor = SpanishLabels.membershipStatusColor(m.membershipStatus);
                   return Container(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -773,7 +1151,10 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                                       m.displayName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                      ),
                                     ),
                                   ),
                                   if (isInside) ...[
@@ -785,7 +1166,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                               const SizedBox(height: 2),
                               Text(
                                 '${SpanishLabels.membershipStatusLabel(m.membershipStatus)} · ${m.planName}'
-                                '${insideEntry != null ? ' · Desde ${DateFormat('HH:mm').format(insideEntry.checkedInAt)}' : ''}',
+                                '${since != null ? ' · Desde ${DateFormat('HH:mm').format(since)}' : ''}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(fontSize: 11.5, color: statusColor),
@@ -823,7 +1204,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                   );
                 },
               ),
-            ],
+            ),
         ],
       ),
     );

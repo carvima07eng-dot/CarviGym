@@ -16,18 +16,39 @@ class UserProfile {
   final int weeklyGoal;
   final bool onboardingCompleted;
   final String? deloadShieldUntil;
+  final String profileVisibility;
+  final String allowDmsFrom;
+  final String avatarMorphology;
 
   UserProfile({
-    required this.id, required this.username,
-    this.displayName, this.bio, this.profileImageUrl,
-    this.isOnline = false, this.lastSeen, required this.createdAt,
-    this.totalWorkouts = 0, this.followersCount = 0, this.followingCount = 0,
-    this.followedByMe = false, this.fitnessGoal, this.experienceLevel,
-    this.weeklyGoal = 3, this.onboardingCompleted = false,
+    required this.id,
+    required this.username,
+    this.displayName,
+    this.bio,
+    this.profileImageUrl,
+    this.isOnline = false,
+    this.lastSeen,
+    required this.createdAt,
+    this.totalWorkouts = 0,
+    this.followersCount = 0,
+    this.followingCount = 0,
+    this.followedByMe = false,
+    this.fitnessGoal,
+    this.experienceLevel,
+    this.weeklyGoal = 3,
+    this.onboardingCompleted = false,
     this.deloadShieldUntil,
+    this.profileVisibility = 'PUBLIC',
+    this.allowDmsFrom = 'EVERYONE',
+    this.avatarMorphology = 'ATHLETIC',
   });
 
   String get name => (displayName != null && displayName!.isNotEmpty) ? displayName! : username;
+
+  static String _stringOrDefault(dynamic value, String fallback) {
+    final s = value?.toString().trim();
+    return (s != null && s.isNotEmpty) ? s : fallback;
+  }
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
         id: (json['id'] as num?)?.toInt() ?? 0,
@@ -47,6 +68,9 @@ class UserProfile {
         weeklyGoal: (json['weeklyGoal'] as num?)?.toInt() ?? 3,
         onboardingCompleted: json['onboardingCompleted'] as bool? ?? false,
         deloadShieldUntil: json['deloadShieldUntil']?.toString(),
+        profileVisibility: _stringOrDefault(json['profileVisibility'], 'PUBLIC'),
+        allowDmsFrom: _stringOrDefault(json['allowDmsFrom'], 'EVERYONE'),
+        avatarMorphology: _stringOrDefault(json['avatarMorphology'], 'ATHLETIC'),
       );
 }
 

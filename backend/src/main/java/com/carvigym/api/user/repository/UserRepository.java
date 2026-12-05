@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<User, Long> {
@@ -21,9 +22,13 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByUsername(String username);
 
+    Optional<User> findByUsernameNormalized(String usernameNormalized);
+
     Optional<User> findByEmail(String email);
 
     boolean existsByUsername(String username);
+
+    boolean existsByUsernameNormalized(String usernameNormalized);
 
     boolean existsByEmail(String email);
 
@@ -34,11 +39,23 @@ public interface UserRepository extends JpaRepository<User, Long> {
             "OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\')")
     Page<User> searchUsers(@Param("query") String query, Pageable pageable);
 
+    @Query("SELECT u FROM User u WHERE u.isDemo = false AND u.id NOT IN :excludedIds AND (" +
+            "LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\' " +
+            "OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\')")
+    Page<User> searchUsersExcluding(@Param("query") String query,
+                                    @Param("excludedIds") Collection<Long> excludedIds,
+                                    Pageable pageable);
+
     @Modifying
     @Query("UPDATE User u SET u.isOnline = :online, u.lastSeen = :lastSeen WHERE u.id = :userId")
     void updateOnlineStatus(@Param("userId") Long userId,
                             @Param("online") boolean online,
                             @Param("lastSeen") LocalDateTime lastSeen);
+
+    @Modifying
+    @Query("UPDATE User u SET u.lastSeen = :lastSeen WHERE u.id = :userId")
+    void updateLastSeen(@Param("userId") Long userId,
+                        @Param("lastSeen") LocalDateTime lastSeen);
 
     @Modifying
     @Query("UPDATE User u SET u.isOnline = false WHERE u.isOnline = true")

@@ -95,16 +95,44 @@ public class OrganizationAccessGuard {
         return Math.round(v * 10.0) / 10.0;
     }
 
-    /** Neutralizes Excel/LibreOffice CSV formula injection per OWASP guidelines. */
+    /**
+     * Neutralizes Excel/LibreOffice/Google Sheets CSV formula injection per OWASP guidelines,
+     * including Unicode whitespace, zero-width characters, BOM, and control chars preceding formula prefixes.
+     */
     public static String csvCell(Object raw) {
         if (raw == null) return "\"\"";
         String s = String.valueOf(raw).replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ');
-        if (!s.isEmpty()) {
-            char first = s.charAt(0);
-            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t') {
-                s = "'" + s;
+        int idx = 0;
+        while (idx < s.length()) {
+            char c = s.charAt(idx);
+            int type = Character.getType(c);
+            boolean ignorablePrefix = c == '\u00A0' || c == '\u200B' || c == '\u200C' || c == '\u200D'
+                    || c == '\uFEFF' || c == '\u2060' || c == '\t' || c == ' '
+                    || Character.isWhitespace(c) || Character.isSpaceChar(c)
+                    || type == Character.FORMAT || type == Character.CONTROL;
+            if (!ignorablePrefix) {
+                break;
+            }
+            idx++;
+        }
+        String stripped = idx > 0 ? s.substring(idx) : s;
+        if (!stripped.isEmpty()) {
+            char first = stripped.charAt(0);
+            if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '|') {
+                s = "'" + stripped;
             }
         }
         return "\"" + s.replace("\"", "\"\"") + "\"";
+    }
+
+    /** Sanitizes export filenames for safe Content-Disposition headers. */
+    public static String sanitizeFilename(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        String clean = raw.replaceAll("[^a-zA-Z0-9._-]", "-").replaceAll("-{2,}", "-");
+        while (clean.startsWith(".") || clean.startsWith("-")) {
+            clean = clean.substring(1);
+        }
+        if (clean.length() > 80) clean = clean.substring(0, 80);
+        return clean.isBlank() ? fallback : clean;
     }
 }

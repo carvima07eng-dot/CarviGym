@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -10,7 +11,9 @@ import 'muscle_mesh_builder.dart';
 ///
 /// Supports 360° drag orbit with inertial velocity decay, vertical pitch tilt,
 /// pinch/wheel zoom, exact 3D screen-space muscle hit testing from front/side/back,
-/// idle breathing, auto-turntable, rotating 3D holo-pedestal, and X-Ray wireframe mode.
+/// 3 parametric body morphologies, interactive 3D floating callout pins,
+/// idle breathing, ambient fatigued pulsing, auto-turntable, rotating 3D holo-pedestal,
+/// and X-Ray wireframe + interior holographic skeleton mode.
 class AnatomyViewer3D extends StatefulWidget {
   final Map<String, Color> muscleColors;
   final Map<String, double> muscleIntensity;
@@ -26,6 +29,10 @@ class AnatomyViewer3D extends StatefulWidget {
   final double initialPitch;
   final bool initialXray;
   final Set<String> pulsingMuscles;
+  final AvatarMorphology morphology;
+  final bool showCallouts;
+  final Map<String, String> muscleCalloutBadges;
+  final bool enableAmbientPulse;
 
   const AnatomyViewer3D({
     super.key,
@@ -43,6 +50,10 @@ class AnatomyViewer3D extends StatefulWidget {
     this.initialPitch = 0.08,
     this.initialXray = false,
     this.pulsingMuscles = const {},
+    this.morphology = AvatarMorphology.athletic,
+    this.showCallouts = false,
+    this.muscleCalloutBadges = const {},
+    this.enableAmbientPulse = false,
   });
 
   /// Maps recovery percentage (`0..100`) to CarviGym's neon recovery palette:
@@ -105,6 +116,20 @@ class AnatomyViewer3D extends StatefulWidget {
     return 0.35;
   }
 
+  /// Compact display tier badge label for 3D callout pins.
+  static String rankBadgeFor(String tier) {
+    final t = tier.trim().toUpperCase();
+    if (t.contains('LEYENDA') || t.contains('LEGEND')) return 'Leyenda';
+    if (t.contains('ELITE') || t.contains('ÉLITE')) return 'Élite';
+    if (t.contains('MAESTRO') || t.contains('MASTER')) return 'Maestro';
+    if (t.contains('DIAMANTE') || t.contains('DIAMOND')) return 'Diamante';
+    if (t.contains('PLATINO') || t.contains('PLATINUM')) return 'Platino';
+    if (t.contains('ORO') || t.contains('GOLD')) return 'Oro';
+    if (t.contains('PLATA') || t.contains('SILVER')) return 'Plata';
+    if (t.contains('BRONCE') || t.contains('BRONZE')) return 'Bronce';
+    return tier.trim();
+  }
+
   /// Recovery heatmap preset (`>=80` emerald, `60..79` cyan, `40..59` amber, `<40` pulsing crimson).
   factory AnatomyViewer3D.recovery(
     Map<String, double> recoveryByMuscle, {
@@ -119,15 +144,20 @@ class AnatomyViewer3D extends StatefulWidget {
     Color? accentColor,
     double initialYaw = 0.0,
     double initialPitch = 0.08,
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+    bool showCallouts = false,
+    bool enableAmbientPulse = false,
   }) {
     final colors = <String, Color>{};
     final intensities = <String, double>{};
     final pulsing = <String>{};
+    final badges = <String, String>{};
     for (final entry in recoveryByMuscle.entries) {
       final norm = AnatomyMuscleGroups.fromBackendCode(entry.key);
       final pct = entry.value.isFinite ? entry.value.clamp(0.0, 100.0).toDouble() : 100.0;
       colors[norm] = recoveryColorFor(pct);
       intensities[norm] = recoveryIntensityFor(pct);
+      badges[norm] = '${pct.round()}%';
       if (pct < 40.0) pulsing.add(norm);
     }
     final normSelected =
@@ -147,6 +177,10 @@ class AnatomyViewer3D extends StatefulWidget {
       initialYaw: initialYaw,
       initialPitch: initialPitch,
       pulsingMuscles: pulsing,
+      morphology: morphology,
+      showCallouts: showCallouts,
+      muscleCalloutBadges: badges,
+      enableAmbientPulse: enableAmbientPulse,
     );
   }
 
@@ -164,13 +198,18 @@ class AnatomyViewer3D extends StatefulWidget {
     Color? accentColor,
     double initialYaw = 0.0,
     double initialPitch = 0.08,
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+    bool showCallouts = false,
+    bool enableAmbientPulse = false,
   }) {
     final colors = <String, Color>{};
     final intensities = <String, double>{};
+    final badges = <String, String>{};
     for (final entry in tierByMuscle.entries) {
       final norm = AnatomyMuscleGroups.fromBackendCode(entry.key);
       colors[norm] = rankColorFor(entry.value);
       intensities[norm] = rankIntensityFor(entry.value);
+      badges[norm] = rankBadgeFor(entry.value);
     }
     final normSelected =
         selectedMuscle != null ? AnatomyMuscleGroups.fromBackendCode(selectedMuscle) : null;
@@ -188,6 +227,10 @@ class AnatomyViewer3D extends StatefulWidget {
       accentColor: accentColor,
       initialYaw: initialYaw,
       initialPitch: initialPitch,
+      morphology: morphology,
+      showCallouts: showCallouts,
+      muscleCalloutBadges: badges,
+      enableAmbientPulse: enableAmbientPulse,
     );
   }
 
@@ -208,15 +251,20 @@ class AnatomyViewer3D extends StatefulWidget {
     Color? accentColor,
     double? initialYaw,
     double initialPitch = 0.08,
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+    bool showCallouts = false,
+    bool enableAmbientPulse = false,
   }) {
     final normPrimary = AnatomyMuscleGroups.fromBackendCode(primaryMuscle);
     final colors = <String, Color>{normPrimary: primaryColor};
     final intensities = <String, double>{normPrimary: 0.96};
+    final badges = <String, String>{normPrimary: 'Principal'};
     for (final sec in secondaryMuscles) {
       final normSec = AnatomyMuscleGroups.fromBackendCode(sec);
       if (normSec == normPrimary) continue;
       colors[normSec] = secondaryColor;
       intensities[normSec] = 0.56;
+      badges[normSec] = 'Sinergista';
     }
     final normSelected = selectedMuscle != null
         ? AnatomyMuscleGroups.fromBackendCode(selectedMuscle)
@@ -238,6 +286,10 @@ class AnatomyViewer3D extends StatefulWidget {
       accentColor: accentColor ?? primaryColor,
       initialYaw: resolvedYaw,
       initialPitch: initialPitch,
+      morphology: morphology,
+      showCallouts: showCallouts,
+      muscleCalloutBadges: badges,
+      enableAmbientPulse: enableAmbientPulse,
     );
   }
 
@@ -273,17 +325,23 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
   Duration? _lastTick;
   Ticker? _ticker;
 
-  // Retained projected screen polygons from latest paint for instant 3D hit testing
+  // Retained projected screen polygons & callout rects from latest paint for instant 3D hit testing
   List<HitPolygon3D> _lastHitPolygons = const [];
+  List<CalloutHitRect3D> _lastCalloutHitRects = const [];
   Size _lastViewport = Size.zero;
 
-  // Static drag mesh cache: avoids rebuilding 680+ faces during static orbit drag/zoom/X-Ray toggles.
+  // Desktop hover feedback & cached callout TextPainters (disposed cleanly in dispose())
+  String? _hoveredMuscle;
+  final Map<String, TextPainter> _calloutTextCache = {};
+
+  // Static drag mesh cache: avoids rebuilding 668 faces during static orbit drag/zoom/X-Ray toggles.
   List<MeshFace3D>? _cachedFaces;
   Map<String, Color>? _cacheMuscleColors;
   Map<String, double>? _cacheMuscleIntensity;
   String? _cacheSelectedMuscle;
   Set<String>? _cachePulsingMuscles;
   Color? _cacheAccentColor;
+  AvatarMorphology? _cacheMorphology;
   double _cacheAnimSeconds = double.nan;
 
   bool _animationsDisabled = false;
@@ -311,10 +369,8 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
     if (oldWidget.autoRotate != widget.autoRotate) {
       _autoRotate = widget.autoRotate;
     }
-    if (oldWidget.initialYaw != widget.initialYaw) {
-      _yaw = widget.initialYaw;
-      _presetAnimating = false;
-      _angularVelocity = 0.0;
+    if ((oldWidget.initialYaw - widget.initialYaw).abs() > 1e-4) {
+      _animateToPreset(widget.initialYaw, targetPitch: _pitch, haptic: false);
     }
     _syncTicker();
   }
@@ -322,14 +378,22 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
   @override
   void dispose() {
     _ticker?.dispose();
+    for (final tp in _calloutTextCache.values) {
+      tp.dispose();
+    }
+    _calloutTextCache.clear();
     super.dispose();
   }
+
+  bool get _isAmbientPulsing =>
+      widget.enableAmbientPulse && widget.pulsingMuscles.isNotEmpty;
 
   bool get _needsTicker {
     if (_animationsDisabled) return false;
     return (_autoRotate && !_isDragging) ||
         _angularVelocity.abs() > 0.01 ||
-        _presetAnimating;
+        _presetAnimating ||
+        _isAmbientPulsing;
   }
 
   void _syncTicker() {
@@ -383,9 +447,12 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
       changed = true;
     }
 
-    // 3. Auto-turntable + continuous breathing & crimson pulse (skip rebuilding static faces during fling/preset flips)
-    if (_autoRotate || widget.pulsingMuscles.isNotEmpty) {
+    // 3. Auto-turntable + continuous breathing & fatigued (<40%) ambient crimson pulse
+    if (_autoRotate || _isAmbientPulsing) {
       _animSeconds += dt;
+      if (_isAmbientPulsing) {
+        changed = true;
+      }
     }
     if (_autoRotate && !_isDragging && !_presetAnimating) {
       _yaw += 0.48 * dt;
@@ -402,8 +469,12 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
     }
   }
 
-  void _animateToPreset(double targetYaw, {double targetPitch = 0.08}) {
-    AppTheme.tap();
+  void _animateToPreset(
+    double targetYaw, {
+    double targetPitch = 0.08,
+    bool haptic = true,
+  }) {
+    if (haptic) AppTheme.tap();
     _angularVelocity = 0.0;
     if (_animationsDisabled) {
       setState(() {
@@ -475,10 +546,30 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
     });
   }
 
+  String? _hitTestCallouts(Offset local) {
+    for (var i = _lastCalloutHitRects.length - 1; i >= 0; i--) {
+      if (_lastCalloutHitRects[i].rect.contains(local)) {
+        return _lastCalloutHitRects[i].muscleGroup;
+      }
+    }
+    return null;
+  }
+
+  void _handleHover(PointerHoverEvent event) {
+    if (_isDragging) return;
+    final local = event.localPosition;
+    final hit = _hitTestCallouts(local) ?? Renderer3D.hitTestPolygons(local, _lastHitPolygons);
+    if (hit != _hoveredMuscle) {
+      setState(() => _hoveredMuscle = hit);
+    }
+  }
+
   void _handleTapUp(TapUpDetails details, Color accentColor) {
     if (widget.onMuscleTap == null) return;
     final local = details.localPosition;
-    String? hit = Renderer3D.hitTestPolygons(local, _lastHitPolygons);
+    // Callout-first hit-testing so floating 3D pins are effortlessly tappable.
+    String? hit = _hitTestCallouts(local);
+    hit ??= Renderer3D.hitTestPolygons(local, _lastHitPolygons);
     if (hit == null && _lastHitPolygons.isEmpty && _lastViewport != Size.zero) {
       final faces = _buildCurrentFaces(accentColor);
       hit = _renderer.hitTestScene(
@@ -524,6 +615,7 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
         _cacheAnimSeconds == _animSeconds &&
         _cacheSelectedMuscle == widget.selectedMuscle &&
         _cacheAccentColor == accentColor &&
+        _cacheMorphology == widget.morphology &&
         _mapsEqual(_cacheMuscleColors, widget.muscleColors) &&
         _mapsEqual(_cacheMuscleIntensity, widget.muscleIntensity) &&
         _setsEqual(_cachePulsingMuscles, widget.pulsingMuscles)) {
@@ -549,6 +641,7 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
       selectedMuscle: widget.selectedMuscle,
       breathPhase: _animSeconds * 2.1,
       accentColor: accentColor,
+      morphology: widget.morphology,
     );
 
     _cachedFaces = built;
@@ -557,8 +650,53 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
     _cacheSelectedMuscle = widget.selectedMuscle;
     _cachePulsingMuscles = Set<String>.of(widget.pulsingMuscles);
     _cacheAccentColor = accentColor;
+    _cacheMorphology = widget.morphology;
     _cacheAnimSeconds = _animSeconds;
     return built;
+  }
+
+  List<CalloutPin3D> _buildCalloutPins(Color accent, String? selectedNorm) {
+    if (!widget.showCallouts) return const [];
+    final breathPhase = _animSeconds * 2.1;
+    final pins = <CalloutPin3D>[];
+
+    final candidates = <String>{};
+    if (selectedNorm != null) candidates.add(selectedNorm);
+    for (final k in widget.muscleColors.keys) {
+      candidates.add(AnatomyMuscleGroups.normalize(k));
+    }
+    for (final k in widget.muscleCalloutBadges.keys) {
+      candidates.add(AnatomyMuscleGroups.normalize(k));
+    }
+    if (candidates.isEmpty) return const [];
+
+    for (final mg in candidates) {
+      final anchor = MuscleMeshBuilder.anchorFor(
+        mg,
+        morphology: widget.morphology,
+        breathPhase: breathPhase,
+      );
+      final isSel = mg == selectedNorm;
+      final isPulsing = widget.pulsingMuscles.contains(mg);
+      final col = AnatomyMuscleGroups.lookup(widget.muscleColors, mg) ?? accent;
+      final inten = AnatomyMuscleGroups.lookup(widget.muscleIntensity, mg) ?? 0.5;
+      final badge = AnatomyMuscleGroups.lookup(widget.muscleCalloutBadges, mg);
+      final priority = isSel
+          ? 3.0
+          : (isPulsing ? 2.0 + inten * 0.5 : inten);
+
+      pins.add(CalloutPin3D(
+        muscleGroup: mg,
+        title: AnatomyMuscleGroups.label(mg),
+        badge: badge,
+        worldAnchor: anchor.position,
+        worldNormal: anchor.normal,
+        color: col,
+        priority: priority,
+        isSelected: isSel,
+      ));
+    }
+    return pins;
   }
 
   bool get _isFrontFacing => math.cos(_yaw) >= 0;
@@ -578,6 +716,13 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
     final selectedColor = selectedNorm != null
         ? (AnatomyMuscleGroups.lookup(widget.muscleColors, selectedNorm) ?? accent)
         : accent;
+    final hoverNorm = _hoveredMuscle != null && _hoveredMuscle != selectedNorm
+        ? _hoveredMuscle
+        : null;
+    final activePillColor = hoverNorm != null
+        ? (AnatomyMuscleGroups.lookup(widget.muscleColors, hoverNorm) ?? accent)
+        : selectedColor;
+    final calloutPins = _buildCalloutPins(accent, selectedNorm);
 
     final canvasWidget = LayoutBuilder(
       builder: (context, constraints) {
@@ -597,7 +742,15 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
             accentColor: accent,
             secondaryColor: secondary,
             pulse: pulse,
+            morphology: widget.morphology,
+            breathPhase: _animSeconds * 2.1,
+            calloutPins: calloutPins,
+            calloutTextCache: _calloutTextCache,
+            topSafeInset: widget.compact ? 12.0 : 46.0,
+            bottomSafeInset: (widget.compact || !widget.showControls) ? 14.0 : 58.0,
+            maxCalloutPins: widget.compact ? 2 : 3,
             onHitPolygonsReady: (polys) => _lastHitPolygons = polys,
+            onCalloutHitRectsReady: (rects) => _lastCalloutHitRects = rects,
           ),
         );
 
@@ -605,17 +758,32 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
           return painter;
         }
 
-        return Listener(
-          onPointerSignal: _handlePointerSignal,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onScaleStart: widget.interactive ? _handleScaleStart : null,
-            onScaleUpdate: widget.interactive ? _handleScaleUpdate : null,
-            onScaleEnd: widget.interactive ? _handleScaleEnd : null,
-            onTapUp: widget.onMuscleTap != null
-                ? (d) => _handleTapUp(d, accent)
-                : null,
-            child: painter,
+        final cursor = _hoveredMuscle != null && widget.onMuscleTap != null
+            ? SystemMouseCursors.click
+            : (_isDragging
+                ? SystemMouseCursors.grabbing
+                : (widget.interactive ? SystemMouseCursors.grab : MouseCursor.defer));
+
+        return MouseRegion(
+          cursor: cursor,
+          onHover: _handleHover,
+          onExit: (_) {
+            if (_hoveredMuscle != null) {
+              setState(() => _hoveredMuscle = null);
+            }
+          },
+          child: Listener(
+            onPointerSignal: _handlePointerSignal,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onScaleStart: widget.interactive ? _handleScaleStart : null,
+              onScaleUpdate: widget.interactive ? _handleScaleUpdate : null,
+              onScaleEnd: widget.interactive ? _handleScaleEnd : null,
+              onTapUp: widget.onMuscleTap != null
+                  ? (d) => _handleTapUp(d, accent)
+                  : null,
+              child: painter,
+            ),
           ),
         );
       },
@@ -653,8 +821,9 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
               // 3D Anatomical Canvas
               canvasWidget,
 
-              // Top HUD Row: Selected muscle pill (left) + 3D interactive badge (right), overflow-safe
-              if (!widget.compact && (selectedNorm != null || widget.interactive))
+              // Top HUD Row: Selected/Hover muscle pill (left) + 3D interactive badge (right), overflow-safe
+              if (!widget.compact &&
+                  (selectedNorm != null || hoverNorm != null || widget.interactive))
                 Positioned(
                   top: 12,
                   left: 12,
@@ -662,7 +831,7 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                   child: IgnorePointer(
                     child: Row(
                       children: [
-                        if (selectedNorm != null)
+                        if (selectedNorm != null || hoverNorm != null)
                           Flexible(
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -670,7 +839,7 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                                 color: AppTheme.background.withValues(alpha: 0.78),
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
-                                  color: selectedColor.withValues(alpha: 0.55),
+                                  color: activePillColor.withValues(alpha: 0.55),
                                 ),
                               ),
                               child: Row(
@@ -680,11 +849,11 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                                     width: 7,
                                     height: 7,
                                     decoration: BoxDecoration(
-                                      color: selectedColor,
+                                      color: activePillColor,
                                       shape: BoxShape.circle,
                                       boxShadow: [
                                         BoxShadow(
-                                          color: selectedColor.withValues(alpha: 0.75),
+                                          color: activePillColor.withValues(alpha: 0.75),
                                           blurRadius: 6,
                                         ),
                                       ],
@@ -693,7 +862,9 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                                   const SizedBox(width: 6),
                                   Flexible(
                                     child: Text(
-                                      AnatomyMuscleGroups.label(selectedNorm),
+                                      AnatomyMuscleGroups.label(
+                                        hoverNorm ?? selectedNorm!,
+                                      ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -744,7 +915,7 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                   ),
                 ),
 
-              // Floating Glass Controls Pill Bar (bottom-center)
+              // Floating Frosted-Glass Controls Pill Bar (bottom-center)
               if (widget.showControls && !widget.compact)
                 Positioned(
                   left: 8,
@@ -753,60 +924,66 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
                   child: Center(
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppTheme.background.withValues(alpha: 0.80),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: AppTheme.border.withValues(alpha: 0.9),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: BackdropFilter(
+                          filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppTheme.background.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: AppTheme.border.withValues(alpha: 0.9),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _GlassPillButton(
+                                  label: 'Frente',
+                                  icon: Icons.accessibility_new_rounded,
+                                  active: _isFrontFacing && !_autoRotate,
+                                  activeColor: accent,
+                                  onTap: () => _animateToPreset(0.0),
+                                ),
+                                const SizedBox(width: 3),
+                                _GlassPillButton(
+                                  label: 'Espalda',
+                                  icon: Icons.flip_camera_android_rounded,
+                                  active: !_isFrontFacing && !_autoRotate,
+                                  activeColor: accent,
+                                  onTap: () => _animateToPreset(math.pi),
+                                ),
+                                const SizedBox(width: 3),
+                                _GlassPillButton(
+                                  label: '360°',
+                                  icon: Icons.autorenew_rounded,
+                                  active: _autoRotate,
+                                  activeColor: AppTheme.accent,
+                                  onTap: () {
+                                    AppTheme.tap();
+                                    setState(() {
+                                      _autoRotate = !_autoRotate;
+                                      _presetAnimating = false;
+                                    });
+                                    _syncTicker();
+                                  },
+                                ),
+                                const SizedBox(width: 3),
+                                _GlassPillButton(
+                                  label: 'Rayos X',
+                                  icon: Icons.grid_4x4_rounded,
+                                  active: _xrayMode,
+                                  activeColor: AppTheme.accent,
+                                  onTap: () {
+                                    AppTheme.tap();
+                                    setState(() => _xrayMode = !_xrayMode);
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _GlassPillButton(
-                              label: 'Frente',
-                              icon: Icons.accessibility_new_rounded,
-                              active: _isFrontFacing && !_autoRotate,
-                              activeColor: accent,
-                              onTap: () => _animateToPreset(0.0),
-                            ),
-                            const SizedBox(width: 3),
-                            _GlassPillButton(
-                              label: 'Espalda',
-                              icon: Icons.flip_camera_android_rounded,
-                              active: !_isFrontFacing && !_autoRotate,
-                              activeColor: accent,
-                              onTap: () => _animateToPreset(math.pi),
-                            ),
-                            const SizedBox(width: 3),
-                            _GlassPillButton(
-                              label: '360°',
-                              icon: Icons.autorenew_rounded,
-                              active: _autoRotate,
-                              activeColor: AppTheme.accent,
-                              onTap: () {
-                                AppTheme.tap();
-                                setState(() {
-                                  _autoRotate = !_autoRotate;
-                                  _presetAnimating = false;
-                                });
-                                _syncTicker();
-                              },
-                            ),
-                            const SizedBox(width: 3),
-                            _GlassPillButton(
-                              label: 'Rayos X',
-                              icon: Icons.grid_4x4_rounded,
-                              active: _xrayMode,
-                              activeColor: AppTheme.accent,
-                              onTap: () {
-                                AppTheme.tap();
-                                setState(() => _xrayMode = !_xrayMode);
-                              },
-                            ),
-                          ],
                         ),
                       ),
                     ),
@@ -828,7 +1005,15 @@ class _AnatomyCanvasPainter extends CustomPainter {
   final Color accentColor;
   final Color secondaryColor;
   final double pulse;
+  final AvatarMorphology morphology;
+  final double breathPhase;
+  final List<CalloutPin3D> calloutPins;
+  final Map<String, TextPainter> calloutTextCache;
+  final double topSafeInset;
+  final double bottomSafeInset;
+  final int maxCalloutPins;
   final ValueChanged<List<HitPolygon3D>> onHitPolygonsReady;
+  final ValueChanged<List<CalloutHitRect3D>> onCalloutHitRectsReady;
 
   _AnatomyCanvasPainter({
     required this.renderer,
@@ -838,8 +1023,35 @@ class _AnatomyCanvasPainter extends CustomPainter {
     required this.accentColor,
     required this.secondaryColor,
     required this.pulse,
+    required this.morphology,
+    required this.breathPhase,
+    required this.calloutPins,
+    required this.calloutTextCache,
+    required this.topSafeInset,
+    required this.bottomSafeInset,
+    required this.maxCalloutPins,
     required this.onHitPolygonsReady,
+    required this.onCalloutHitRectsReady,
   });
+
+  static bool _calloutPinsEqual(List<CalloutPin3D> a, List<CalloutPin3D> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final pa = a[i];
+      final pb = b[i];
+      if (pa.muscleGroup != pb.muscleGroup ||
+          pa.title != pb.title ||
+          pa.badge != pb.badge ||
+          pa.color != pb.color ||
+          pa.isSelected != pb.isSelected ||
+          pa.priority != pb.priority ||
+          pa.worldAnchor != pb.worldAnchor) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -869,15 +1081,44 @@ class _AnatomyCanvasPainter extends CustomPainter {
       accentRimColor: xrayMode ? AppTheme.accent : null,
     );
 
-    // 3. Rasterize faces + volumetric neon glow halos + retain screen polygons for hit testing.
+    // 3. Rasterize faces + interior holographic X-Ray skeleton + volumetric neon glow halos.
     final hits = renderer.paintFaces(
       canvas,
       size,
       sorted,
       xrayMode: xrayMode,
       wireColor: AppTheme.accent,
+      onPaintXrayInterior: xrayMode
+          ? () => Renderer3D.paintXraySkeleton(
+                canvas,
+                size,
+                camera,
+                skeleton: MuscleMeshBuilder.canonicalSkeleton(
+                  morphology: morphology,
+                  breathPhase: breathPhase,
+                ),
+                jointColor: AppTheme.accent,
+              )
+          : null,
     );
     onHitPolygonsReady(hits);
+
+    // 4. Optional interactive 3D floating callout pins with 45° leader lines.
+    if (calloutPins.isNotEmpty) {
+      final calloutRects = Renderer3D.paintCalloutPins(
+        canvas,
+        size,
+        camera,
+        pins: calloutPins,
+        textPainterCache: calloutTextCache,
+        topSafeInset: topSafeInset,
+        bottomSafeInset: bottomSafeInset,
+        maxPins: maxCalloutPins,
+      );
+      onCalloutHitRectsReady(calloutRects);
+    } else {
+      onCalloutHitRectsReady(const []);
+    }
   }
 
   @override
@@ -889,6 +1130,12 @@ class _AnatomyCanvasPainter extends CustomPainter {
       old.accentColor != accentColor ||
       old.secondaryColor != secondaryColor ||
       old.pulse != pulse ||
+      old.morphology != morphology ||
+      old.breathPhase != breathPhase ||
+      old.topSafeInset != topSafeInset ||
+      old.bottomSafeInset != bottomSafeInset ||
+      old.maxCalloutPins != maxCalloutPins ||
+      !_calloutPinsEqual(old.calloutPins, calloutPins) ||
       old.faces != faces;
 }
 

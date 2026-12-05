@@ -5,10 +5,12 @@ import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.gamification.dto.BadgeDTO;
 import com.carvigym.api.gamification.entity.Badge;
 import com.carvigym.api.gamification.entity.BadgeCategory;
+import com.carvigym.api.gamification.entity.Streak;
 import com.carvigym.api.gamification.entity.UserBadge;
 import com.carvigym.api.gamification.repository.BadgeRepository;
 import com.carvigym.api.gamification.repository.StreakRepository;
 import com.carvigym.api.gamification.repository.UserBadgeRepository;
+import com.carvigym.api.progress.service.ProgressService;
 import com.carvigym.api.ranking.entity.Rank;
 import com.carvigym.api.ranking.entity.UserMuscleRank;
 import com.carvigym.api.ranking.repository.UserMuscleRankRepository;
@@ -21,8 +23,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,6 +43,8 @@ import java.util.stream.Collectors;
 @Order(2)
 public class BadgeService implements CommandLineRunner {
 
+    public static final int BADGE_UNLOCK_XP = 100;
+
     private final BadgeRepository badgeRepository;
     private final UserBadgeRepository userBadgeRepository;
     private final WorkoutRepository workoutRepository;
@@ -47,6 +55,8 @@ public class BadgeService implements CommandLineRunner {
     private final FriendshipRepository friendshipRepository;
     private final BossDamageLogRepository bossDamageLogRepository;
     private final DailyWellnessLogRepository wellnessLogRepository;
+    private final ProgressService progressService;
+    private final PlatformTransactionManager transactionManager;
 
     @Override
     public void run(String... args) {
@@ -57,7 +67,7 @@ public class BadgeService implements CommandLineRunner {
     public List<BadgeDTO> getAllBadges(Long userId) {
         List<Badge> allBadges = badgeRepository.findAll();
         Map<Long, LocalDateTime> unlocked = userBadgeRepository.findByUserId(userId).stream()
-                .collect(Collectors.toMap(ub -> ub.getBadge().getId(), UserBadge::getUnlockedAt));
+                .collect(Collectors.toMap(ub -> ub.getBadge().getId(), UserBadge::getUnlockedAt, (a, b) -> a));
 
         return allBadges.stream()
                 .map(b -> BadgeDTO.builder()
@@ -89,14 +99,21 @@ public class BadgeService implements CommandLineRunner {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Evaluates and unlocks newly earned badges (used by WorkoutService where workout XP award
+     * already bundles badge XP into XpAwardDTO).
+     */
     @Transactional
     public List<BadgeDTO> checkAndAwardBadges(Long userId) {
         User user = userRepository.findById(userId).orElseThrow();
         List<BadgeDTO> newBadges = new ArrayList<>();
 
         long totalWorkouts = workoutRepository.countCompletedByUserId(userId);
-        int currentStreak = streakRepository.findByUserId(userId)
-                .map(s -> s.getCurrentStreak()).orElse(0);
+        int bestStreak = streakRepository.findByUserId(userId)
+                .map(s -> Math.max(
+                        s.getCurrentStreak() != null ? s.getCurrentStreak() : 0,
+                        s.getLongestStreak() != null ? s.getLongestStreak() : 0))
+                .orElse(0);
         List<UserMuscleRank> ranks = rankRepository.findByUserId(userId);
         Set<Long> unlockedIds = userBadgeRepository.findByUserId(userId).stream()
                 .map(ub -> ub.getBadge().getId())
@@ -130,15 +147,14 @@ public class BadgeService implements CommandLineRunner {
                 cachedHydrationDays = wellnessLogRepository.countHydrationGoalDays(userId);
             }
 
-            boolean earned = checkBadgeCondition(badge, totalWorkouts, currentStreak, ranks, cachedMaxWeight,
+            boolean earned = checkBadgeCondition(badge, totalWorkouts, bestStreak, ranks, cachedMaxWeight,
                     cachedFriends, cachedVerifiedSets, cachedBossHits, cachedWellbeingDays, cachedHydrationDays);
             if (earned) {
-                UserBadge ub = UserBadge.builder()
-                        .user(user)
-                        .badge(badge)
-                        .unlockedAt(LocalDateTime.now())
-                        .build();
-                userBadgeRepository.save(ub);
+                LocalDateTime unlockedAt = insertUserBadgeIdempotently(user, badge);
+                if (unlockedAt == null) {
+                    unlockedIds.add(badge.getId());
+                    continue;
+                }
                 unlockedIds.add(badge.getId());
 
                 newBadges.add(BadgeDTO.builder()
@@ -149,7 +165,7 @@ public class BadgeService implements CommandLineRunner {
                         .iconUrl(badge.getIconUrl())
                         .category(badge.getCategory().name())
                         .unlocked(true)
-                        .unlockedAt(ub.getUnlockedAt())
+                        .unlockedAt(unlockedAt)
                         .build());
             }
         }
@@ -157,7 +173,58 @@ public class BadgeService implements CommandLineRunner {
         return newBadges;
     }
 
-    private boolean checkBadgeCondition(Badge badge, long totalWorkouts, int currentStreak,
+    /**
+     * Unlocks newly earned badges triggered outside WorkoutService (Friends, Wellness, Boss)
+     * and awards idempotent +100 XP per badge via ProgressService.awardUniqueMilestoneXp.
+     */
+    @Transactional
+    public List<BadgeDTO> checkAndAwardBadgesWithXp(Long userId) {
+        List<BadgeDTO> unlocked = checkAndAwardBadges(userId);
+        for (BadgeDTO badge : unlocked) {
+            String key = "[Badge:" + badge.getCode() + "]";
+            progressService.awardUniqueMilestoneXp(
+                    userId,
+                    key,
+                    BADGE_UNLOCK_XP,
+                    key + " Insignia desbloqueada: " + badge.getName());
+        }
+        return unlocked;
+    }
+
+    private LocalDateTime insertUserBadgeIdempotently(User user, Badge badge) {
+        LocalDateTime now = LocalDateTime.now();
+        try {
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            return tx.execute(status -> {
+                if (userBadgeRepository.existsByUserIdAndBadgeId(user.getId(), badge.getId())) {
+                    return null;
+                }
+                UserBadge ub = UserBadge.builder()
+                        .user(userRepository.getReferenceById(user.getId()))
+                        .badge(badgeRepository.getReferenceById(badge.getId()))
+                        .unlockedAt(now)
+                        .build();
+                userBadgeRepository.saveAndFlush(ub);
+                return now;
+            });
+        } catch (DataIntegrityViolationException ex) {
+            // Either another concurrent tx inserted UNIQUE(user_id, badge_id) first,
+            // or user was created in the uncommitted outer transaction (invisible to REQUIRES_NEW).
+            if (userBadgeRepository.existsByUserIdAndBadgeId(user.getId(), badge.getId())) {
+                return null;
+            }
+            UserBadge ub = UserBadge.builder()
+                    .user(user)
+                    .badge(badge)
+                    .unlockedAt(now)
+                    .build();
+            userBadgeRepository.saveAndFlush(ub);
+            return now;
+        }
+    }
+
+    private boolean checkBadgeCondition(Badge badge, long totalWorkouts, int bestStreak,
                                         List<UserMuscleRank> ranks, Double maxWeight,
                                         Long friendsCount, Long verifiedSets, Long bossHits,
                                         Long wellbeingDays, Long hydrationDays) {
@@ -166,7 +233,7 @@ public class BadgeService implements CommandLineRunner {
 
         return switch (type) {
             case "total_workouts" -> totalWorkouts >= Long.parseLong(value);
-            case "streak_days" -> currentStreak >= Integer.parseInt(value);
+            case "streak_days" -> bestStreak >= Integer.parseInt(value);
             case "max_rank" -> {
                 Rank targetRank = Rank.valueOf(value);
                 yield ranks.stream().anyMatch(r -> r.getCurrentRank().ordinal() >= targetRank.ordinal());

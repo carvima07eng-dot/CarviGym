@@ -24,9 +24,11 @@ import com.carvigym.api.stats.service.RecoveryService;
 import com.carvigym.api.stats.service.StatsService;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
+import com.carvigym.api.wellness.dto.BodyMeasurementOverviewDTO;
 import com.carvigym.api.wellness.dto.DailyWellnessDTO;
 import com.carvigym.api.wellness.entity.DailyWellnessLog;
 import com.carvigym.api.wellness.repository.DailyWellnessLogRepository;
+import com.carvigym.api.wellness.service.BodyMeasurementService;
 import com.carvigym.api.wellness.service.WellnessService;
 import com.carvigym.api.workout.dto.WorkoutSummaryDTO;
 import com.carvigym.api.workout.entity.Workout;
@@ -64,6 +66,10 @@ public class CoachingCrmService {
     private final ChatService chatService;
     private final UserRepository userRepository;
     private final ProgramService programService;
+    private final BodyMeasurementService bodyMeasurementService;
+    private final OrganizationWaiverService waiverService;
+    private final PtPackService ptPackService;
+    private final OrganizationAuditService auditService;
 
     @Transactional(readOnly = true)
     public CoachingRosterDTO getRoster(User actor, Long orgId, Long coachUserIdFilter, String filter, String search) {
@@ -143,7 +149,7 @@ public class CoachingCrmService {
                 pinnedNotesMap.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
             }
             List<Long> wellnessConsentedIds = clients.stream()
-                    .filter(c -> Boolean.TRUE.equals(c.getShareWellnessAggregate()))
+                    .filter(CoachingCrmService::hasCoachWellnessConsent)
                     .map(c -> c.getUser().getId())
                     .toList();
             if (!wellnessConsentedIds.isEmpty()) {
@@ -160,10 +166,12 @@ public class CoachingCrmService {
         String normalizedSearch = search != null && !search.isBlank() ? search.trim().toLowerCase(Locale.ROOT) : null;
         String normalizedFilter = filter != null ? filter.trim().toUpperCase(Locale.ROOT) : "ALL";
 
+        boolean viewerIsAdmin = staff.getRole().canManageBillingAndSettings();
         List<CoachingRosterDTO.ClientRosterCardDTO> cards = new ArrayList<>();
         for (OrganizationMember c : clients) {
             Long uid = c.getUser().getId();
             Long assignedCoachId = c.getAssignedCoach() != null ? c.getAssignedCoach().getId() : null;
+            boolean canSeeClientReadiness = viewerIsAdmin || actor.getId().equals(assignedCoachId);
 
             if (coachUserIdFilter != null && !coachUserIdFilter.equals(assignedCoachId)) continue;
             if ("MY_CLIENTS".equals(normalizedFilter) && !actor.getId().equals(assignedCoachId)) continue;
@@ -206,7 +214,7 @@ public class CoachingCrmService {
                     .workoutsLast30d(w30)
                     .weeklyAdherencePct(adherencePct)
                     .currentStreak(streaks.get(uid).getCurrentStreak())
-                    .latestReadinessScore(todayReadinessMap.get(uid))
+                    .latestReadinessScore(canSeeClientReadiness ? todayReadinessMap.get(uid) : null)
                     .lastWorkoutAt(lastWorkoutMap.get(uid))
                     .lastCoachCheckinAt(c.getLastCoachCheckinAt())
                     .pinnedNotesCount(pinnedNotesMap.getOrDefault(uid, 0L))
@@ -229,7 +237,7 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
+        OrganizationMember client = requireActiveMemberClient(orgId, clientUserId);
         Long desiredCoachId = req != null ? req.getCoachUserId() : null;
 
         if (!staff.getRole().canManageBillingAndSettings()) {
@@ -269,6 +277,12 @@ public class CoachingCrmService {
         client.setLastCoachCheckinAt(LocalDateTime.now());
         memberRepository.save(client);
 
+        auditService.record(org, actor, "COACH_ASSIGNED", "MEMBER", clientUserId,
+                desiredCoachId != null
+                        ? "Asignado entrenador #" + desiredCoachId + " a " + OrganizationAccessGuard.displayName(client.getUser())
+                        : "Desasignado entrenador de " + OrganizationAccessGuard.displayName(client.getUser()),
+                Map.of("coachUserId", desiredCoachId != null ? desiredCoachId : 0L));
+
         return OrganizationMemberDTO.builder()
                 .userId(client.getUser().getId())
                 .username(client.getUser().getUsername())
@@ -286,7 +300,9 @@ public class CoachingCrmService {
                 .assignedCoachUserId(client.getAssignedCoach() != null ? client.getAssignedCoach().getId() : null)
                 .assignedCoachName(client.getAssignedCoach() != null ? OrganizationAccessGuard.displayName(client.getAssignedCoach()) : null)
                 .targetWorkoutsPerWeek(client.getTargetWorkoutsPerWeek())
-                .shareWellnessAggregate(Boolean.TRUE.equals(client.getShareWellnessAggregate()))
+                .shareWellnessWithCoach(hasCoachWellnessConsent(client))
+                .parqClearanceStatus(client.getParqClearanceStatus())
+                .ptCreditsRemaining(client.getPtCreditsRemaining())
                 .build();
     }
 
@@ -296,7 +312,7 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
+        OrganizationMember client = requireClientInOrg(staff, orgId, clientUserId, false);
         User clientUser = client.getUser();
         LocalDate today = LocalDate.now();
 
@@ -306,15 +322,27 @@ public class CoachingCrmService {
                 .toList();
 
         List<PersonalRecordDTO> prs = statsService.getPersonalRecords(clientUserId).stream().limit(10).toList();
-        boolean wellnessConsent = Boolean.TRUE.equals(client.getShareWellnessAggregate());
+        boolean wellnessConsent = hasCoachWellnessConsent(client);
         RecoveryDTO recovery = recoveryService.getRecovery(clientUserId, wellnessConsent);
 
+        // Strictly filter to wellbeingCheckInLogged == true rows when consented!
         List<DailyWellnessDTO> wellness7d = wellnessConsent
                 ? wellnessLogRepository
-                        .findByUserIdAndLogDateBetweenOrderByLogDateAsc(clientUserId, today.minusDays(6), today).stream()
+                        .findByUserIdInAndWellbeingCheckInLoggedTrueAndLogDateBetween(
+                                List.of(clientUserId), today.minusDays(6), today).stream()
+                        .sorted(Comparator.comparing(DailyWellnessLog::getLogDate))
                         .map(WellnessService::toDTO)
                         .toList()
                 : List.of();
+
+        BodyMeasurementOverviewDTO measurements = wellnessConsent
+                ? bodyMeasurementService.getOverviewByUserId(clientUserId) : null;
+        TrainingProgramDTO activeProgram = programService.getActiveProgram(clientUser).orElse(null);
+        Optional<MemberWaiverAcceptance> latestWaiver = waiverService.getLatestAcceptance(orgId, clientUserId);
+        List<PtSessionPackDTO> activePtPacks = org.effectiveSubscriptionTier().includes(OrganizationFeature.PT_SESSION_PACKS)
+                ? ptPackService.getActivePacksForClient(orgId, clientUserId, staff.getRole().canManageBillingAndSettings())
+                : List.of();
+        MemberCheckInAnalyticsDTO checkInAnalytics = ptPackService.buildCheckInAnalytics(orgId, clientUserId);
 
         List<ClientDossierDTO.AssignedRoutineAdherenceDTO> assignedRoutines =
                 buildAssignedRoutineAdherence(clientUserId, orgId, today);
@@ -330,6 +358,10 @@ public class CoachingCrmService {
                 .toList();
 
         StreakDTO streak = streakService.getStreak(clientUserId);
+
+        String waiverStatus = client.getParqClearanceStatus() != null
+                ? client.getParqClearanceStatus()
+                : (latestWaiver.map(MemberWaiverAcceptance::getClearanceStatus).orElse("PENDING"));
 
         return ClientDossierDTO.builder()
                 .organizationId(orgId)
@@ -352,6 +384,16 @@ public class CoachingCrmService {
                 .lastCoachCheckinAt(client.getLastCoachCheckinAt())
                 .currentStreak(streak.getCurrentStreak())
                 .wellnessConsentGranted(wellnessConsent)
+                .waiverStatus(waiverStatus)
+                .parqRiskFlagged(latestWaiver.map(a -> Boolean.TRUE.equals(a.getParqFlagged())).orElse(false))
+                .emergencyContactName(client.getEmergencyContactName())
+                .emergencyContactPhone(client.getEmergencyContactPhone())
+                .emergencyContactRelation(client.getEmergencyContactRelation())
+                .ptCreditsRemaining(client.getPtCreditsRemaining() != null ? client.getPtCreditsRemaining() : 0)
+                .activePtPacks(activePtPacks)
+                .activeProgram(activeProgram)
+                .bodyMeasurements(measurements)
+                .checkInAnalytics(checkInAnalytics)
                 .recentWorkouts(recentWorkouts)
                 .personalRecords(prs)
                 .recovery(recovery)
@@ -368,23 +410,47 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
-        if (req.getTargetWorkoutsPerWeek() != null) {
+        OrganizationMember client = requireClientInOrg(staff, orgId, clientUserId, false);
+        Set<String> clearSet = req.getClearFields() != null
+                ? req.getClearFields().stream()
+                        .filter(Objects::nonNull)
+                        .map(s -> s.trim().toLowerCase(Locale.ROOT))
+                        .collect(Collectors.toSet())
+                : Set.of();
+
+        if (clearSet.contains("targetworkoutsperweek")) {
+            client.setTargetWorkoutsPerWeek(null);
+        } else if (req.getTargetWorkoutsPerWeek() != null) {
             client.setTargetWorkoutsPerWeek(req.getTargetWorkoutsPerWeek());
             User u = client.getUser();
             u.setWeeklyGoal(Math.max(1, Math.min(7, req.getTargetWorkoutsPerWeek())));
             userRepository.save(u);
         }
-        if (req.getTargetWeightKg() != null) client.setTargetWeightKg(req.getTargetWeightKg());
-        if (req.getTargetCalories() != null) client.setTargetCalories(req.getTargetCalories());
-        if (req.getTargetProteinG() != null) client.setTargetProteinG(req.getTargetProteinG());
-        if (req.getBodyGoalSummary() != null) client.setBodyGoalSummary(OrganizationAccessGuard.trimOrNull(req.getBodyGoalSummary()));
-        if (req.getGoalTargetDate() != null) client.setGoalTargetDate(req.getGoalTargetDate());
-        client.setLastCoachCheckinAt(LocalDateTime.now());
-        memberRepository.save(client);
+        if (clearSet.contains("targetweightkg")) client.setTargetWeightKg(null);
+        else if (req.getTargetWeightKg() != null) client.setTargetWeightKg(req.getTargetWeightKg());
 
-        // Patch existing today's wellness log ONLY IF IT ALREADY EXISTS (never create an empty row!)
-        wellnessService.patchTodayLogWithCoachTargetsIfPresent(clientUserId, req.getTargetCalories(), req.getTargetProteinG());
+        if (clearSet.contains("targetcalories")) client.setTargetCalories(null);
+        else if (req.getTargetCalories() != null) client.setTargetCalories(req.getTargetCalories());
+
+        if (clearSet.contains("targetproteing")) client.setTargetProteinG(null);
+        else if (req.getTargetProteinG() != null) client.setTargetProteinG(req.getTargetProteinG());
+
+        if (clearSet.contains("bodygoalsummary")) client.setBodyGoalSummary(null);
+        else if (req.getBodyGoalSummary() != null) client.setBodyGoalSummary(OrganizationAccessGuard.trimOrNull(req.getBodyGoalSummary()));
+
+        if (clearSet.contains("goaltargetdate")) client.setGoalTargetDate(null);
+        else if (req.getGoalTargetDate() != null) client.setGoalTargetDate(req.getGoalTargetDate());
+
+        client.setLastCoachCheckinAt(LocalDateTime.now());
+        memberRepository.saveAndFlush(client);
+
+        // If coach cleared calorie/protein override, recalculate today's wellness log back to User custom/auto target!
+        if (clearSet.contains("targetcalories") || clearSet.contains("targetproteing")) {
+            wellnessService.recalculateTodayTargetsIfPresent(client.getUser());
+        } else {
+            // Patch existing today's wellness log ONLY IF IT ALREADY EXISTS (never create an empty row!)
+            wellnessService.patchTodayLogWithCoachTargetsIfPresent(clientUserId, req.getTargetCalories(), req.getTargetProteinG());
+        }
 
         return getClientDossier(actor, orgId, clientUserId);
     }
@@ -394,10 +460,22 @@ public class CoachingCrmService {
         OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
         accessGuard.requireFeature(staff.getOrganization(), OrganizationFeature.COACHING_CRM);
 
-        List<CoachingNote> notes = clientUserId != null
-                ? noteRepository.findByOrganizationIdAndClientIdOrderByPinnedDescCreatedAtDesc(orgId, clientUserId)
-                : noteRepository.findByOrganizationIdOrderByPinnedDescCreatedAtDesc(orgId);
-        return notes.stream().map(CoachingCrmService::toNoteDTO).toList();
+        if (clientUserId != null) {
+            requireClientInOrg(staff, orgId, clientUserId, false);
+            return noteRepository.findByOrganizationIdAndClientIdOrderByPinnedDescCreatedAtDesc(orgId, clientUserId)
+                    .stream().map(CoachingCrmService::toNoteDTO).toList();
+        }
+        List<CoachingNote> all = noteRepository.findByOrganizationIdOrderByPinnedDescCreatedAtDesc(orgId);
+        if (!staff.getRole().canManageBillingAndSettings()) {
+            Set<Long> myClientIds = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId).stream()
+                    .filter(m -> m.getAssignedCoach() != null && m.getAssignedCoach().getId().equals(actor.getId()))
+                    .map(m -> m.getUser().getId())
+                    .collect(Collectors.toSet());
+            all = all.stream()
+                    .filter(n -> myClientIds.contains(n.getClient().getId()) || n.getAuthor().getId().equals(actor.getId()))
+                    .toList();
+        }
+        return all.stream().map(CoachingCrmService::toNoteDTO).toList();
     }
 
     @Transactional
@@ -406,7 +484,7 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, req.getClientUserId());
+        OrganizationMember client = requireClientInOrg(staff, orgId, req.getClientUserId(), false);
         if (req.getRelatedWorkoutId() != null) {
             Workout w = workoutRepository.findById(req.getRelatedWorkoutId())
                     .orElseThrow(() -> new ResourceNotFoundException("Entrenamiento relacionado no encontrado"));
@@ -475,7 +553,7 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
+        OrganizationMember client = requireClientInOrg(staff, orgId, clientUserId, false);
         if (clientUserId.equals(actor.getId())) {
             throw new BadRequestException("No puedes enviarte un nudge a ti mismo.");
         }
@@ -515,7 +593,7 @@ public class CoachingCrmService {
         Organization org = staff.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.COACHING_CRM);
 
-        OrganizationMember client = requireClientInOrg(orgId, clientUserId);
+        OrganizationMember client = requireClientInOrg(staff, orgId, clientUserId, true);
         TrainingProgramDTO program = programService.generateProgramForUser(client.getUser(), req, org, actor);
 
         LocalDateTime now = LocalDateTime.now();
@@ -691,6 +769,12 @@ public class CoachingCrmService {
                 .filter(m -> m.getRole().canManageOperations() && m.getMembershipStatus() != MembershipStatus.LEFT)
                 .orElseThrow(() -> new ResourceNotFoundException("Entrenador no encontrado en este club."));
 
+        // Block ADMIN from editing OWNER or another ADMIN's coaching profile!
+        if (!coachUserId.equals(actor.getId()) && staff.getRole() == OrganizationRole.ADMIN
+                && (targetCoach.getRole() == OrganizationRole.OWNER || targetCoach.getRole() == OrganizationRole.ADMIN)) {
+            throw new ForbiddenException("Solo el propietario principal puede editar el perfil de dirección o administradores.");
+        }
+
         if (req.getCoachSpecialty() != null) {
             targetCoach.setCoachSpecialty(OrganizationAccessGuard.trimOrNull(req.getCoachSpecialty()));
         }
@@ -814,10 +898,48 @@ public class CoachingCrmService {
         }).toList();
     }
 
-    private OrganizationMember requireClientInOrg(Long orgId, Long clientUserId) {
-        return memberRepository.findByOrganizationIdAndUserId(orgId, clientUserId)
+    private static boolean hasCoachWellnessConsent(OrganizationMember member) {
+        return Boolean.TRUE.equals(member.getShareWellnessWithCoach())
+                || Boolean.TRUE.equals(member.getShareWellnessAggregate());
+    }
+
+    private OrganizationMember requireActiveMemberClient(Long orgId, Long clientUserId) {
+        OrganizationMember client = memberRepository.findByOrganizationIdAndUserId(orgId, clientUserId)
                 .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
                 .orElseThrow(() -> new ResourceNotFoundException("Cliente no encontrado en esta organización."));
+        if (client.getRole() != OrganizationRole.MEMBER) {
+            throw new ForbiddenException("Solo se puede gestionar como cliente a socios estándar del club.");
+        }
+        if (!client.getMembershipStatus().canCheckIn()) {
+            throw new ForbiddenException("La membresía del socio no está activa para seguimiento de coaching.");
+        }
+        return client;
+    }
+
+    private OrganizationMember requireClientInOrg(OrganizationMember staff, Long orgId,
+                                                  Long clientUserId, boolean allowSelfOwner) {
+        OrganizationMember client = memberRepository.findByOrganizationIdAndUserId(orgId, clientUserId)
+                .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
+                .orElseThrow(() -> new ResourceNotFoundException("Cliente no encontrado en esta organización."));
+
+        if (allowSelfOwner && staff.getRole() == OrganizationRole.OWNER
+                && staff.getUser().getId().equals(clientUserId)) {
+            return client;
+        }
+        if (client.getRole() != OrganizationRole.MEMBER) {
+            throw new ForbiddenException("No puedes acceder al dossier ni modificar objetivos de personal o dirección.");
+        }
+        if (!client.getMembershipStatus().canCheckIn()) {
+            throw new ForbiddenException("La membresía del socio no está activa para seguimiento de coaching.");
+        }
+        if (!staff.getRole().canManageBillingAndSettings()) {
+            boolean isAssignedToMe = client.getAssignedCoach() != null
+                    && client.getAssignedCoach().getId().equals(staff.getUser().getId());
+            if (!isAssignedToMe) {
+                throw new ForbiddenException("Solo dirección o el entrenador asignado pueden acceder a los datos de este cliente.");
+            }
+        }
+        return client;
     }
 
     private static WorkoutSummaryDTO toWorkoutSummary(Workout w) {

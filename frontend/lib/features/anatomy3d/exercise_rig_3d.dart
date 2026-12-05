@@ -13,6 +13,24 @@ enum ExercisePhase {
   const ExercisePhase(this.label);
 }
 
+/// 4-phase resistance training tempo (eccentric - bottom pause - concentric - top pause) in seconds.
+class ExerciseTempo {
+  final int eccentric;
+  final int bottomPause;
+  final int concentric;
+  final int topPause;
+
+  const ExerciseTempo(
+    this.eccentric,
+    this.bottomPause,
+    this.concentric,
+    this.topPause,
+  );
+
+  int get totalSeconds => eccentric + bottomPause + concentric + topPause;
+  String get formatted => '$eccentric·$bottomPause·$concentric·$topPause';
+}
+
 /// 3D gym apparatus rendered with the animated athlete.
 enum ExerciseEquipment {
   barbell,
@@ -21,9 +39,13 @@ enum ExerciseEquipment {
   pullUpRig,
   bench,
   bodyweight,
+  inclineBenchDumbbells,
+  benchDumbbells,
+  cableMachine,
+  dipStation,
 }
 
-/// 15 biomechanically articulated 3D exercise animations covering CarviGym's full catalog.
+/// 27 biomechanically articulated 3D exercise animations covering CarviGym's full catalog.
 enum ExerciseAnimationType {
   squat(
     displayName: 'Sentadilla',
@@ -114,6 +136,78 @@ enum ExerciseAnimationType {
     primaryMuscle: 'CALVES',
     secondaryMuscles: ['QUADS'],
     equipment: ExerciseEquipment.dumbbells,
+  ),
+  inclineBenchPress(
+    displayName: 'Press Inclinado',
+    primaryMuscle: 'CHEST',
+    secondaryMuscles: ['SHOULDERS', 'TRICEPS'],
+    equipment: ExerciseEquipment.inclineBenchDumbbells,
+  ),
+  romanianDeadlift(
+    displayName: 'Peso Muerto Rumano',
+    primaryMuscle: 'HAMSTRINGS',
+    secondaryMuscles: ['GLUTES', 'LOWER_BACK'],
+    equipment: ExerciseEquipment.barbell,
+  ),
+  hipThrust(
+    displayName: 'Hip Thrust',
+    primaryMuscle: 'GLUTES',
+    secondaryMuscles: ['HAMSTRINGS', 'QUADS', 'CORE'],
+    equipment: ExerciseEquipment.benchBarbell,
+  ),
+  bulgarianSplitSquat(
+    displayName: 'Sentadilla Búlgara',
+    primaryMuscle: 'QUADS',
+    secondaryMuscles: ['GLUTES', 'HAMSTRINGS', 'CORE'],
+    equipment: ExerciseEquipment.benchDumbbells,
+  ),
+  latPulldown(
+    displayName: 'Jalón al Pecho',
+    primaryMuscle: 'LATS',
+    secondaryMuscles: ['BICEPS', 'BACK', 'FOREARMS'],
+    equipment: ExerciseEquipment.cableMachine,
+  ),
+  seatedCableRow(
+    displayName: 'Remo Sentado',
+    primaryMuscle: 'BACK',
+    secondaryMuscles: ['LATS', 'BICEPS', 'FOREARMS'],
+    equipment: ExerciseEquipment.cableMachine,
+  ),
+  cableChestFly(
+    displayName: 'Cruces en Polea',
+    primaryMuscle: 'CHEST',
+    secondaryMuscles: ['SHOULDERS', 'CORE'],
+    equipment: ExerciseEquipment.cableMachine,
+  ),
+  cableTricepPushdown(
+    displayName: 'Extensiones en Polea',
+    primaryMuscle: 'TRICEPS',
+    secondaryMuscles: ['FOREARMS', 'CORE'],
+    equipment: ExerciseEquipment.cableMachine,
+  ),
+  facePull(
+    displayName: 'Face Pull',
+    primaryMuscle: 'SHOULDERS',
+    secondaryMuscles: ['TRAPS', 'BACK'],
+    equipment: ExerciseEquipment.cableMachine,
+  ),
+  parallelBarDips(
+    displayName: 'Fondos en Paralelas',
+    primaryMuscle: 'CHEST',
+    secondaryMuscles: ['TRICEPS', 'SHOULDERS'],
+    equipment: ExerciseEquipment.dipStation,
+  ),
+  hangingLegRaise(
+    displayName: 'Elevación de Piernas',
+    primaryMuscle: 'ABS',
+    secondaryMuscles: ['CORE', 'FOREARMS', 'QUADS'],
+    equipment: ExerciseEquipment.pullUpRig,
+  ),
+  shrugs(
+    displayName: 'Encogimientos',
+    primaryMuscle: 'TRAPS',
+    secondaryMuscles: ['FOREARMS', 'SHOULDERS'],
+    equipment: ExerciseEquipment.dumbbells,
   );
 
   final String displayName;
@@ -133,7 +227,10 @@ enum ExerciseAnimationType {
     final s = _normalizeText(exerciseName);
 
     // Specific multi-word or disambiguated patterns checked first.
-    if (_hasAny(s, ['zancada', 'lunge', 'bulgara', 'bulgarian', 'split squat', 'step up', 'step-up'])) {
+    if (_hasAny(s, ['bulgara', 'bulgarian', 'split squat'])) {
+      return ExerciseAnimationType.bulgarianSplitSquat;
+    }
+    if (_hasAny(s, ['zancada', 'lunge', 'step up', 'step-up'])) {
       return ExerciseAnimationType.lunge;
     }
     if (_hasAny(s, ['curl femoral', 'leg curl', 'hamstring curl', 'femoral tumbado', 'femoral sentado', 'flexion femoral'])) {
@@ -145,39 +242,78 @@ enum ExerciseAnimationType {
     if (_hasAny(s, ['gemelo', 'calf', 'calves', 'pantorrilla', 'soleo'])) {
       return ExerciseAnimationType.calfRaise;
     }
-    if (_hasAny(s, ['peso muerto', 'deadlift', 'rdl', 'rumano', 'romanian', 'buenos dias', 'good morning', 'hip thrust', 'puente de gluteo', 'glute bridge', 'patada de gluteo', 'glute kickback'])) {
+    if (_hasAny(s, ['hip thrust', 'puente de gluteo', 'glute bridge'])) {
+      return ExerciseAnimationType.hipThrust;
+    }
+    if (_hasAny(s, ['peso muerto rumano', 'romanian deadlift', 'rdl', 'rumano', 'romanian', 'buenos dias', 'good morning'])) {
+      return ExerciseAnimationType.romanianDeadlift;
+    }
+    if (_hasAny(s, ['peso muerto', 'deadlift', 'patada de gluteo', 'glute kickback'])) {
       return ExerciseAnimationType.deadlift;
     }
     if (_hasAny(s, ['sentadilla', 'squat', 'prensa de piernas', 'press de piernas', 'leg press', 'hack', 'abduccion', 'abductor'])) {
       return ExerciseAnimationType.squat;
     }
+    if (_hasAny(s, ['face pull', 'facepull'])) {
+      return ExerciseAnimationType.facePull;
+    }
+    if (_hasAny(s, ['encogimiento', 'shrug'])) {
+      return ExerciseAnimationType.shrugs;
+    }
     if (_hasAny(s, ['press militar', 'militar', 'overhead press', 'shoulder press', 'ohp', 'press hombro', 'press de hombro', 'press arnold', 'arnold'])) {
       return ExerciseAnimationType.overheadPress;
     }
-    // Check lateral / rear-delt raises BEFORE generic 'fly' / 'flyes' in benchPress.
+    // Check lateral / rear-delt raises BEFORE generic 'fly' / 'flyes' in cableChestFly/benchPress.
     if (_hasAny(s, ['elevaciones laterales', 'elevacion lateral', 'lateral raise', 'side raise', 'elevaciones frontales', 'front raise', 'pajaros', 'reverse fly', 'rear delt'])) {
       return ExerciseAnimationType.lateralRaise;
     }
-    if (_hasAny(s, ['press frances', 'skullcrusher', 'skull crusher', 'tricep', 'patada de tricep', 'extensiones en polea', 'pushdown', 'extension mancuerna sobre cabeza', 'fondos en banco', 'bench dip', 'press cerrado', 'close grip bench', 'close-grip bench', 'close grip press', 'close-grip press', 'kickback'])) {
+    if (_hasAny(s, ['extensiones en polea', 'extension en polea', 'tricep pushdown', 'triceps pushdown', 'cable pushdown', 'pushdown']) ||
+        (_hasAny(s, ['tricep']) && _hasAny(s, ['polea', 'cable', 'cuerda']))) {
+      return ExerciseAnimationType.cableTricepPushdown;
+    }
+    if (_hasAny(s, ['press frances', 'skullcrusher', 'skull crusher', 'tricep', 'patada de tricep', 'extension mancuerna sobre cabeza', 'fondos en banco', 'bench dip', 'press cerrado', 'close grip bench', 'close-grip bench', 'close grip press', 'close-grip press', 'kickback'])) {
       return ExerciseAnimationType.tricepExtension;
     }
     // Check bicep/wrist curls before generic 'flexion' so 'Flexión de Bíceps' never matches pushUp.
     if (_hasAny(s, ['curl', 'bicep', 'scott', 'preacher', 'martillo', 'hammer', 'concentrado', 'muneca', 'wrist'])) {
       return ExerciseAnimationType.bicepCurl;
     }
-    if (_hasAny(s, ['dominada', 'pull-up', 'pullup', 'pull up', 'chin-up', 'chinup', 'chin up', 'jalon', 'pulldown', 'lat pull'])) {
+    if (_hasAny(s, ['jalon', 'pulldown', 'lat pull', 'pullover', 'pull-over', 'pull over'])) {
+      return ExerciseAnimationType.latPulldown;
+    }
+    if (_hasAny(s, ['dominada', 'pull-up', 'pullup', 'pull up', 'chin-up', 'chinup', 'chin up'])) {
       return ExerciseAnimationType.pullUp;
     }
-    if (_hasAny(s, ['remo', 'row', 'face pull', 'encogimiento', 'shrug', 'farmer'])) {
+    if (_hasAny(s, ['remo sentado', 'remo en polea', 'remo en maquina', 'cable row', 'seated row', 'machine row', 'remo gironda', 'polea baja'])) {
+      return ExerciseAnimationType.seatedCableRow;
+    }
+    if (_hasAny(s, ['remo', 'row', 'farmer'])) {
       return ExerciseAnimationType.barbellRow;
     }
-    if (_hasAny(s, ['flexiones', 'flexion de pecho', 'flexion de brazo', 'push-up', 'pushup', 'push up', 'fondos', 'chest dip', 'dips', 'dip'])) {
+    if (_hasAny(s, ['hip dip', 'hip-dip'])) {
+      return ExerciseAnimationType.corePlankCrunch;
+    }
+    if (_hasAny(s, ['fondos en paralelas', 'fondos paralelas', 'parallel bar dip', 'chest dip', 'fondos', 'dips', 'dip'])) {
+      return ExerciseAnimationType.parallelBarDips;
+    }
+    if (_hasAny(s, ['flexiones', 'flexion de pecho', 'flexion de brazo', 'push-up', 'pushup', 'push up'])) {
       return ExerciseAnimationType.pushUp;
     }
-    if (_hasAny(s, ['press banca', 'bench press', 'press inclinado', 'incline press', 'press declinado', 'decline press', 'press en maquina', 'chest press', 'aperturas', 'flyes', 'fly', 'cruces en polea', 'cable crossover', 'pectoral', 'pullover'])) {
+    if (_hasAny(s, ['press inclinado', 'incline bench', 'incline press', 'incline dumbbell']) ||
+        (_hasAny(s, ['inclinado', 'incline']) &&
+            _hasAny(s, ['press', 'banca', 'bench', 'chest', 'pectoral', 'mancuerna']))) {
+      return ExerciseAnimationType.inclineBenchPress;
+    }
+    if (_hasAny(s, ['cruces en polea', 'cruce en polea', 'cruces de polea', 'cruce de polea', 'cable crossover', 'cable fly', 'pec deck', 'peck deck', 'aperturas', 'flyes', 'fly'])) {
+      return ExerciseAnimationType.cableChestFly;
+    }
+    if (_hasAny(s, ['press banca', 'bench press', 'press declinado', 'decline press', 'press en maquina', 'chest press', 'pectoral'])) {
       return ExerciseAnimationType.benchPress;
     }
-    if (_hasAny(s, ['crunch', 'plancha', 'plank', 'ab wheel', 'ab roller', 'elevacion de piernas', 'leg raise', 'woodchop', 'wood chop', 'abdominal', 'sit-up', 'situp', 'sit up', 'dead bug', 'hollow', 'core', 'russian twist'])) {
+    if (_hasAny(s, ['elevacion de piernas', 'elevaciones de piernas', 'elevacion de rodillas', 'elevaciones de rodillas', 'rodillas colgado', 'leg raise', 'hanging leg', 'hanging knee', 'toes to bar'])) {
+      return ExerciseAnimationType.hangingLegRaise;
+    }
+    if (_hasAny(s, ['crunch', 'plancha', 'plank', 'ab wheel', 'ab roller', 'woodchop', 'wood chop', 'abdominal', 'sit-up', 'situp', 'sit up', 'dead bug', 'hollow', 'pallof', 'bird dog', 'core', 'russian twist'])) {
       return ExerciseAnimationType.corePlankCrunch;
     }
 
@@ -187,9 +323,11 @@ enum ExerciseAnimationType {
       return switch (norm) {
         'CHEST' => ExerciseAnimationType.benchPress,
         'QUADS' => ExerciseAnimationType.squat,
-        'HAMSTRINGS' || 'GLUTES' || 'LOWER_BACK' => ExerciseAnimationType.deadlift,
+        'GLUTES' => ExerciseAnimationType.hipThrust,
+        'HAMSTRINGS' || 'LOWER_BACK' => ExerciseAnimationType.deadlift,
         'LATS' => ExerciseAnimationType.pullUp,
-        'BACK' || 'TRAPS' => ExerciseAnimationType.barbellRow,
+        'TRAPS' => ExerciseAnimationType.shrugs,
+        'BACK' => ExerciseAnimationType.barbellRow,
         'SHOULDERS' => ExerciseAnimationType.overheadPress,
         'BICEPS' || 'FOREARMS' => ExerciseAnimationType.bicepCurl,
         'TRICEPS' => ExerciseAnimationType.tricepExtension,
@@ -311,6 +449,30 @@ class SkeletonPose3D {
         rightAnkle: rightAnkle + offset,
         rightToe: rightToe + offset,
       );
+
+  /// Converts this articulated skeleton pose into an interior [XraySkeleton3D] descriptor.
+  XraySkeleton3D get toXraySkeleton => XraySkeleton3D(
+        pelvis: pelvis,
+        torsoMid: torsoMid,
+        chestCenter: chestCenter,
+        neck: neck,
+        head: head,
+        torsoFrontDir: torsoFrontDir,
+        leftShoulder: leftShoulder,
+        leftElbow: leftElbow,
+        leftHand: leftHand,
+        rightShoulder: rightShoulder,
+        rightElbow: rightElbow,
+        rightHand: rightHand,
+        leftHip: leftHip,
+        leftKnee: leftKnee,
+        leftAnkle: leftAnkle,
+        leftToe: leftToe,
+        rightHip: rightHip,
+        rightKnee: rightKnee,
+        rightAnkle: rightAnkle,
+        rightToe: rightToe,
+      );
 }
 
 /// Complete 3D geometry & biomechanical telemetry for one animated exercise frame.
@@ -322,6 +484,10 @@ class ExerciseFrame3D {
   final String primaryMuscle;
   final List<String> secondaryMuscles;
   final double repProgress;
+  final int activeTempoSlot;
+  final ExerciseTempo tempo;
+  final BiomechanicalGuide3D? guide;
+  final List<JointTorqueSpec3D> torqueJoints;
 
   const ExerciseFrame3D({
     required this.faces,
@@ -331,6 +497,10 @@ class ExerciseFrame3D {
     required this.primaryMuscle,
     required this.secondaryMuscles,
     this.repProgress = 0.0,
+    this.activeTempoSlot = 0,
+    this.tempo = const ExerciseTempo(3, 1, 1, 0),
+    this.guide,
+    this.torqueJoints = const [],
   });
 }
 
@@ -362,7 +532,42 @@ class ExerciseRig3D {
   static const Color _benchPadColor = Color(0xFF1B1D30);
   static const Color _steelFrameColor = Color(0xFF2C3147);
 
-  static final Map<ExerciseAnimationType, List<Vec3>> _trajectoryCache = {};
+  static final Map<(ExerciseAnimationType, AvatarMorphology), List<Vec3>> _trajectoryCache = {};
+
+  /// Canonical 4-phase resistance training tempo for each animated 3D movement.
+  static ExerciseTempo tempoFor(ExerciseAnimationType type) => switch (type) {
+        ExerciseAnimationType.romanianDeadlift ||
+        ExerciseAnimationType.deadlift =>
+          const ExerciseTempo(3, 1, 2, 0),
+        ExerciseAnimationType.inclineBenchPress ||
+        ExerciseAnimationType.bulgarianSplitSquat ||
+        ExerciseAnimationType.parallelBarDips ||
+        ExerciseAnimationType.squat ||
+        ExerciseAnimationType.benchPress ||
+        ExerciseAnimationType.pushUp ||
+        ExerciseAnimationType.lunge ||
+        ExerciseAnimationType.tricepExtension =>
+          const ExerciseTempo(3, 1, 1, 0),
+        ExerciseAnimationType.hangingLegRaise ||
+        ExerciseAnimationType.corePlankCrunch ||
+        ExerciseAnimationType.overheadPress =>
+          const ExerciseTempo(2, 1, 2, 0),
+        ExerciseAnimationType.shrugs => const ExerciseTempo(2, 2, 1, 0),
+        ExerciseAnimationType.hipThrust ||
+        ExerciseAnimationType.latPulldown ||
+        ExerciseAnimationType.seatedCableRow ||
+        ExerciseAnimationType.cableChestFly ||
+        ExerciseAnimationType.cableTricepPushdown ||
+        ExerciseAnimationType.facePull ||
+        ExerciseAnimationType.pullUp ||
+        ExerciseAnimationType.barbellRow ||
+        ExerciseAnimationType.bicepCurl ||
+        ExerciseAnimationType.lateralRaise ||
+        ExerciseAnimationType.legCurl ||
+        ExerciseAnimationType.legExtension ||
+        ExerciseAnimationType.calfRaise =>
+          const ExerciseTempo(2, 1, 1, 1),
+      };
 
   /// Generates a complete sculpted 3D mannequin + equipment props frame for [type] at cycle [t] (`0.0..1.0`).
   static ExerciseFrame3D buildFrame(
@@ -370,21 +575,24 @@ class ExerciseRig3D {
     double t, {
     Color primaryAccent = const Color(0xFF00D9FF),
     Color secondaryAccent = const Color(0xFF7C5CFF),
+    AvatarMorphology morphology = AvatarMorphology.athletic,
   }) {
     final cycle = t.isFinite ? (t % 1.0 + 1.0) % 1.0 : 0.0;
-    final wave = _computeBiomechanicalWave(cycle, startsConcentric(type));
+    final tempo = tempoFor(type);
+    final wave = _computeBiomechanicalWave(cycle, startsConcentric(type), tempo);
     final rep = wave.rep; // 0 = neutral/extended start, 1 = peak depth/flexion
     final contraction = wave.contraction;
     final phase = wave.phase;
 
-    final pose = _evaluatePose(type, rep);
+    final pose = _evaluatePose(type, rep, morphology: morphology);
     final faces = <MeshFace3D>[];
 
-    // 1. Sculpted 3D gym equipment props (barbell, dumbbells, bench, seated/prone machines, pull-up rig, mat).
+    // 1. Sculpted 3D gym equipment props (barbell, dumbbells, benches, cable towers, dip station, rig, mat).
     _addEquipmentProps(
       faces,
       type: type,
       pose: pose,
+      rep: rep,
       accentColor: primaryAccent,
       secondaryAccent: secondaryAccent,
     );
@@ -398,6 +606,7 @@ class ExerciseRig3D {
       contraction: contraction,
       primaryAccent: primaryAccent,
       secondaryAccent: secondaryAccent,
+      morphology: morphology,
     );
 
     return ExerciseFrame3D(
@@ -408,17 +617,24 @@ class ExerciseRig3D {
       primaryMuscle: type.primaryMuscle,
       secondaryMuscles: type.secondaryMuscles,
       repProgress: rep,
+      activeTempoSlot: wave.tempoSlot,
+      tempo: tempo,
+      guide: _buildBiomechanicalGuide(type, pose, rep),
+      torqueJoints: _buildTorqueJoints(type, pose, contraction),
     );
   }
 
-  /// Lazily cached 16-sample 3D motion trajectory arc along `rep ∈ [0.0..1.0]` for [type].
-  static List<Vec3> trajectoryPath(ExerciseAnimationType type) {
-    return _trajectoryCache.putIfAbsent(type, () {
+  /// Lazily cached 16-sample 3D motion trajectory arc along `rep ∈ [0.0..1.0]` for [type] & [morphology].
+  static List<Vec3> trajectoryPath(
+    ExerciseAnimationType type, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+  }) {
+    return _trajectoryCache.putIfAbsent((type, morphology), () {
       const sampleCount = 16;
       final pts = <Vec3>[];
       for (var i = 0; i < sampleCount; i++) {
         final rep = i / (sampleCount - 1);
-        final pose = _evaluatePose(type, rep);
+        final pose = _evaluatePose(type, rep, morphology: morphology);
         pts.add(_trajectorySamplePoint(type, pose));
       }
       return List<Vec3>.unmodifiable(pts);
@@ -429,22 +645,35 @@ class ExerciseRig3D {
     return switch (type) {
       ExerciseAnimationType.squat ||
       ExerciseAnimationType.benchPress ||
+      ExerciseAnimationType.inclineBenchPress ||
       ExerciseAnimationType.deadlift ||
+      ExerciseAnimationType.romanianDeadlift ||
       ExerciseAnimationType.overheadPress ||
-      ExerciseAnimationType.barbellRow =>
+      ExerciseAnimationType.barbellRow ||
+      ExerciseAnimationType.latPulldown ||
+      ExerciseAnimationType.seatedCableRow =>
         pose.leftHand.lerp(pose.rightHand, 0.5),
       ExerciseAnimationType.pullUp ||
       ExerciseAnimationType.pushUp ||
-      ExerciseAnimationType.corePlankCrunch =>
+      ExerciseAnimationType.corePlankCrunch ||
+      ExerciseAnimationType.parallelBarDips =>
         pose.chestCenter,
       ExerciseAnimationType.bicepCurl ||
       ExerciseAnimationType.tricepExtension ||
-      ExerciseAnimationType.lateralRaise =>
+      ExerciseAnimationType.lateralRaise ||
+      ExerciseAnimationType.cableChestFly ||
+      ExerciseAnimationType.cableTricepPushdown ||
+      ExerciseAnimationType.facePull ||
+      ExerciseAnimationType.shrugs =>
         pose.leftHand,
-      ExerciseAnimationType.lunge => pose.pelvis,
+      ExerciseAnimationType.lunge ||
+      ExerciseAnimationType.bulgarianSplitSquat ||
+      ExerciseAnimationType.hipThrust =>
+        pose.pelvis,
       ExerciseAnimationType.legCurl ||
       ExerciseAnimationType.legExtension ||
-      ExerciseAnimationType.calfRaise =>
+      ExerciseAnimationType.calfRaise ||
+      ExerciseAnimationType.hangingLegRaise =>
         pose.leftAnkle.lerp(pose.rightAnkle, 0.5),
     };
   }
@@ -452,11 +681,23 @@ class ExerciseRig3D {
   /// Dynamic grounded contact shadow anchor positions on `floorY` for [pose] and [type].
   static List<Vec3> shadowAnchors(SkeletonPose3D pose, ExerciseAnimationType type) {
     return switch (type) {
-      ExerciseAnimationType.benchPress => [
+      ExerciseAnimationType.benchPress ||
+      ExerciseAnimationType.inclineBenchPress =>
+        [
           pose.leftAnkle.lerp(pose.leftToe, 0.5),
           pose.rightAnkle.lerp(pose.rightToe, 0.5),
           const Vec3(0, floorY, -0.42),
           const Vec3(0, floorY, 0.42),
+        ],
+      ExerciseAnimationType.hipThrust => [
+          pose.leftAnkle.lerp(pose.leftToe, 0.5),
+          pose.rightAnkle.lerp(pose.rightToe, 0.5),
+          const Vec3(-0.36, floorY, -0.35),
+          const Vec3(0.36, floorY, -0.35),
+        ],
+      ExerciseAnimationType.bulgarianSplitSquat => [
+          pose.leftAnkle.lerp(pose.leftToe, 0.5),
+          const Vec3(0, floorY, -0.56),
         ],
       ExerciseAnimationType.legCurl ||
       ExerciseAnimationType.legExtension =>
@@ -475,10 +716,40 @@ class ExerciseRig3D {
           pose.leftAnkle.lerp(pose.leftToe, 0.5),
           pose.rightAnkle.lerp(pose.rightToe, 0.5),
         ],
-      ExerciseAnimationType.pullUp => [
+      ExerciseAnimationType.pullUp ||
+      ExerciseAnimationType.hangingLegRaise =>
+        [
           const Vec3(-0.64, floorY, 0.0),
           const Vec3(0.64, floorY, 0.0),
           pose.pelvis,
+        ],
+      ExerciseAnimationType.parallelBarDips => [
+          const Vec3(-0.33, floorY, -0.34),
+          const Vec3(0.33, floorY, -0.34),
+          pose.pelvis,
+        ],
+      ExerciseAnimationType.latPulldown => [
+          pose.leftAnkle.lerp(pose.leftToe, 0.5),
+          pose.rightAnkle.lerp(pose.rightToe, 0.5),
+          const Vec3(0, floorY, 0.02),
+          const Vec3(0, floorY, 0.44),
+        ],
+      ExerciseAnimationType.seatedCableRow => const [
+          Vec3(0, floorY, -0.28),
+          Vec3(0, floorY, 0.72),
+        ],
+      ExerciseAnimationType.cableChestFly => [
+          pose.leftAnkle.lerp(pose.leftToe, 0.5),
+          pose.rightAnkle.lerp(pose.rightToe, 0.5),
+          const Vec3(-0.88, floorY, -0.28),
+          const Vec3(0.88, floorY, -0.28),
+        ],
+      ExerciseAnimationType.cableTricepPushdown ||
+      ExerciseAnimationType.facePull =>
+        [
+          pose.leftAnkle.lerp(pose.leftToe, 0.5),
+          pose.rightAnkle.lerp(pose.rightToe, 0.5),
+          const Vec3(0, floorY, 0.70),
         ],
       _ => [
           pose.leftAnkle.lerp(pose.leftToe, 0.5),
@@ -497,14 +768,26 @@ class ExerciseRig3D {
         ExerciseAnimationType.legExtension ||
         ExerciseAnimationType.corePlankCrunch ||
         ExerciseAnimationType.calfRaise ||
-        ExerciseAnimationType.overheadPress =>
+        ExerciseAnimationType.overheadPress ||
+        ExerciseAnimationType.hipThrust ||
+        ExerciseAnimationType.latPulldown ||
+        ExerciseAnimationType.seatedCableRow ||
+        ExerciseAnimationType.cableChestFly ||
+        ExerciseAnimationType.cableTricepPushdown ||
+        ExerciseAnimationType.facePull ||
+        ExerciseAnimationType.hangingLegRaise ||
+        ExerciseAnimationType.shrugs =>
           true,
         ExerciseAnimationType.squat ||
         ExerciseAnimationType.benchPress ||
         ExerciseAnimationType.deadlift ||
         ExerciseAnimationType.tricepExtension ||
         ExerciseAnimationType.pushUp ||
-        ExerciseAnimationType.lunge =>
+        ExerciseAnimationType.lunge ||
+        ExerciseAnimationType.inclineBenchPress ||
+        ExerciseAnimationType.romanianDeadlift ||
+        ExerciseAnimationType.bulgarianSplitSquat ||
+        ExerciseAnimationType.parallelBarDips =>
           false,
       };
 
@@ -513,43 +796,258 @@ class ExerciseRig3D {
     return c * c * (3.0 - 2.0 * c);
   }
 
-  static ({double rep, double contraction, ExercisePhase phase}) _computeBiomechanicalWave(
+  static ({double rep, double contraction, ExercisePhase phase, int tempoSlot})
+      _computeBiomechanicalWave(
     double t,
     bool concentricFirst,
+    ExerciseTempo tempo,
   ) {
     if (concentricFirst) {
-      // 0.00..0.40: Concentric drive -> 0.40..0.54: Isometric Peak Squeeze -> 0.54..0.94: Eccentric lower -> 0.94..1.00: Reset Pause
+      // 0.00..0.40: Concentric drive (slot 2) -> 0.40..0.55: Peak Squeeze Pause (rep == 1.0 at t=0.45..0.55!)
+      // -> 0.55..0.94: Eccentric lower (slot 0) -> 0.94..1.00: Bottom Reset Pause
+      final peakPauseSlot = tempo.topPause > 0 ? 3 : 1;
+      final resetPauseSlot = tempo.topPause > 0 ? 1 : 3;
       if (t < 0.40) {
         final u = _smoothstep(t / 0.40);
-        return (rep: u, contraction: 0.25 + 0.75 * u, phase: ExercisePhase.concentric);
-      } else if (t < 0.54) {
-        return (rep: 1.0, contraction: 1.0, phase: ExercisePhase.pause);
+        return (
+          rep: u,
+          contraction: 0.25 + 0.75 * u,
+          phase: ExercisePhase.concentric,
+          tempoSlot: 2,
+        );
+      } else if (t < 0.55) {
+        return (
+          rep: 1.0,
+          contraction: 1.0,
+          phase: ExercisePhase.pause,
+          tempoSlot: peakPauseSlot,
+        );
       } else if (t < 0.94) {
-        final u = 1.0 - _smoothstep((t - 0.54) / 0.40);
-        return (rep: u, contraction: 0.18 + 0.62 * u, phase: ExercisePhase.eccentric);
+        final u = 1.0 - _smoothstep((t - 0.55) / 0.39);
+        return (
+          rep: u,
+          contraction: 0.18 + 0.62 * u,
+          phase: ExercisePhase.eccentric,
+          tempoSlot: 0,
+        );
       } else {
-        return (rep: 0.0, contraction: 0.18, phase: ExercisePhase.pause);
+        return (
+          rep: 0.0,
+          contraction: 0.18,
+          phase: ExercisePhase.pause,
+          tempoSlot: resetPauseSlot,
+        );
       }
     } else {
-      // 0.00..0.44: Controlled Eccentric descent -> 0.44..0.54: Bottom Pause -> 0.54..0.92: Concentric drive -> 0.92..1.00: Lockout Pause
+      // 0.00..0.44: Controlled Eccentric descent (slot 0) -> 0.44..0.55: Bottom Pause (slot 1; rep == 1.0 at t=0.45..0.55!)
+      // -> 0.55..0.92: Concentric drive (slot 2) -> 0.92..1.00: Lockout Pause (slot 3)
       if (t < 0.44) {
         final u = _smoothstep(t / 0.44);
-        return (rep: u, contraction: 0.22 + 0.58 * u, phase: ExercisePhase.eccentric);
-      } else if (t < 0.54) {
-        return (rep: 1.0, contraction: 0.94, phase: ExercisePhase.pause);
+        return (
+          rep: u,
+          contraction: 0.22 + 0.58 * u,
+          phase: ExercisePhase.eccentric,
+          tempoSlot: 0,
+        );
+      } else if (t < 0.55) {
+        return (
+          rep: 1.0,
+          contraction: 0.94,
+          phase: ExercisePhase.pause,
+          tempoSlot: 1,
+        );
       } else if (t < 0.92) {
-        final u = 1.0 - _smoothstep((t - 0.54) / 0.38);
+        final u = 1.0 - _smoothstep((t - 0.55) / 0.37);
         // Peak muscle tension during explosive concentric drive out of the hole.
-        final drive = math.sin(((t - 0.54) / 0.38) * math.pi);
+        final drive = math.sin(((t - 0.55) / 0.37) * math.pi);
         return (
           rep: u,
           contraction: (0.45 + 0.55 * math.max(u, drive)).clamp(0.0, 1.0),
           phase: ExercisePhase.concentric,
+          tempoSlot: 2,
         );
       } else {
-        return (rep: 0.0, contraction: 0.25, phase: ExercisePhase.pause);
+        return (
+          rep: 0.0,
+          contraction: 0.25,
+          phase: ExercisePhase.pause,
+          tempoSlot: 3,
+        );
       }
     }
+  }
+
+  /// Builds the live 3D biomechanical depth/touch/plumb/lockout/squeeze reference guide for [type].
+  static BiomechanicalGuide3D _buildBiomechanicalGuide(
+    ExerciseAnimationType type,
+    SkeletonPose3D pose,
+    double rep,
+  ) {
+    final atPeak = rep >= 0.86;
+    return switch (type) {
+      ExerciseAnimationType.squat ||
+      ExerciseAnimationType.bulgarianSplitSquat ||
+      ExerciseAnimationType.lunge =>
+        BiomechanicalGuide3D(
+          kind: BiomechanicalGuideKind.depthPlane,
+          center: Vec3(0, pose.leftKnee.y, pose.pelvis.z * 0.5),
+          axisA: Vec3.unitX,
+          axisB: Vec3.unitZ,
+          halfExtentA: 0.42,
+          halfExtentB: 0.34,
+          targetReached: pose.pelvis.y <= pose.leftKnee.y + 0.08 || atPeak,
+          label: 'Paralelo',
+        ),
+      ExerciseAnimationType.benchPress ||
+      ExerciseAnimationType.inclineBenchPress ||
+      ExerciseAnimationType.pushUp ||
+      ExerciseAnimationType.parallelBarDips ||
+      ExerciseAnimationType.latPulldown =>
+        BiomechanicalGuide3D(
+          kind: BiomechanicalGuideKind.touchStrip,
+          center: pose.chestCenter + pose.torsoFrontDir * 0.145,
+          axisA: Vec3.unitX,
+          axisB: (pose.neck - pose.pelvis).normalized(),
+          halfExtentA: 0.36,
+          halfExtentB: 0.09,
+          targetReached: atPeak,
+          label: 'Contacto',
+        ),
+      ExerciseAnimationType.deadlift ||
+      ExerciseAnimationType.romanianDeadlift ||
+      ExerciseAnimationType.overheadPress =>
+        BiomechanicalGuide3D(
+          kind: BiomechanicalGuideKind.verticalPlumb,
+          center: Vec3(
+            0,
+            type == ExerciseAnimationType.overheadPress ? 0.18 : -0.42,
+            (pose.leftHand.z + pose.rightHand.z) * 0.5,
+          ),
+          axisA: Vec3.unitX,
+          axisB: Vec3.unitY,
+          halfExtentA: 0.34,
+          halfExtentB: type == ExerciseAnimationType.overheadPress ? 0.72 : 0.52,
+          targetReached: atPeak,
+          label: 'Plomada',
+        ),
+      ExerciseAnimationType.hipThrust => BiomechanicalGuide3D(
+          kind: BiomechanicalGuideKind.lockoutPlane,
+          center: Vec3(0, benchTopY + 0.14, 0.10),
+          axisA: Vec3.unitX,
+          axisB: Vec3.unitZ,
+          halfExtentA: 0.36,
+          halfExtentB: 0.48,
+          targetReached: atPeak,
+          label: 'Bloqueo',
+        ),
+      _ => BiomechanicalGuide3D(
+          kind: BiomechanicalGuideKind.squeezeBeacon,
+          center: _trajectorySamplePoint(type, pose),
+          axisA: Vec3.unitX,
+          axisB: Vec3.unitY,
+          halfExtentA: 0.11,
+          halfExtentB: 0.11,
+          targetReached: atPeak,
+          label: 'Pico',
+        ),
+    };
+  }
+
+  /// Selects the 1–2 primary biomechanical working joints for X-Ray live angle & torque rings.
+  static List<JointTorqueSpec3D> _buildTorqueJoints(
+    ExerciseAnimationType type,
+    SkeletonPose3D pose,
+    double contraction,
+  ) {
+    return switch (type) {
+      ExerciseAnimationType.squat ||
+      ExerciseAnimationType.lunge ||
+      ExerciseAnimationType.bulgarianSplitSquat =>
+        [
+          JointTorqueSpec3D(
+            joint: pose.leftKnee,
+            parent: pose.leftHip,
+            child: pose.leftAnkle,
+            loadFactor: contraction,
+          ),
+          JointTorqueSpec3D(
+            joint: pose.leftHip,
+            parent: pose.chestCenter,
+            child: pose.leftKnee,
+            loadFactor: contraction * 0.90,
+          ),
+        ],
+      ExerciseAnimationType.deadlift ||
+      ExerciseAnimationType.romanianDeadlift ||
+      ExerciseAnimationType.hipThrust =>
+        [
+          JointTorqueSpec3D(
+            joint: pose.leftHip,
+            parent: pose.chestCenter,
+            child: pose.leftKnee,
+            loadFactor: contraction,
+          ),
+          JointTorqueSpec3D(
+            joint: pose.leftKnee,
+            parent: pose.leftHip,
+            child: pose.leftAnkle,
+            loadFactor: contraction * 0.65,
+          ),
+        ],
+      ExerciseAnimationType.legCurl ||
+      ExerciseAnimationType.legExtension =>
+        [
+          JointTorqueSpec3D(
+            joint: pose.leftKnee,
+            parent: pose.leftHip,
+            child: pose.leftAnkle,
+            loadFactor: contraction,
+          ),
+        ],
+      ExerciseAnimationType.calfRaise => [
+          JointTorqueSpec3D(
+            joint: pose.leftAnkle,
+            parent: pose.leftKnee,
+            child: pose.leftToe,
+            loadFactor: contraction,
+          ),
+        ],
+      ExerciseAnimationType.hangingLegRaise ||
+      ExerciseAnimationType.corePlankCrunch =>
+        [
+          JointTorqueSpec3D(
+            joint: pose.leftHip,
+            parent: pose.chestCenter,
+            child: pose.leftKnee,
+            loadFactor: contraction,
+          ),
+        ],
+      ExerciseAnimationType.lateralRaise ||
+      ExerciseAnimationType.cableChestFly ||
+      ExerciseAnimationType.shrugs =>
+        [
+          JointTorqueSpec3D(
+            joint: pose.leftShoulder,
+            parent: pose.pelvis,
+            child: pose.leftElbow,
+            loadFactor: contraction,
+          ),
+        ],
+      _ => [
+          JointTorqueSpec3D(
+            joint: pose.leftElbow,
+            parent: pose.leftShoulder,
+            child: pose.leftHand,
+            loadFactor: contraction,
+          ),
+          JointTorqueSpec3D(
+            joint: pose.leftShoulder,
+            parent: pose.pelvis,
+            child: pose.leftElbow,
+            loadFactor: contraction * 0.82,
+          ),
+        ],
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -606,9 +1104,13 @@ class ExerciseRig3D {
   }
 
   // ---------------------------------------------------------------------------
-  // 15 Zero-Stretch 2-Bone IK Pose Evaluators
+  // 27 Zero-Stretch 2-Bone IK Pose Evaluators
 
-  static SkeletonPose3D _evaluatePose(ExerciseAnimationType type, double rep) {
+  static SkeletonPose3D _evaluatePose(
+    ExerciseAnimationType type,
+    double rep, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+  }) {
     return switch (type) {
       ExerciseAnimationType.squat => _poseSquat(rep),
       ExerciseAnimationType.benchPress => _poseBenchPress(rep),
@@ -616,7 +1118,7 @@ class ExerciseRig3D {
       ExerciseAnimationType.overheadPress => _poseOverheadPress(rep),
       ExerciseAnimationType.pullUp => _posePullUp(rep),
       ExerciseAnimationType.barbellRow => _poseBarbellRow(rep),
-      ExerciseAnimationType.bicepCurl => _poseBicepCurl(rep),
+      ExerciseAnimationType.bicepCurl => _poseBicepCurl(rep, morphology: morphology),
       ExerciseAnimationType.tricepExtension => _poseTricepExtension(rep),
       ExerciseAnimationType.pushUp => _posePushUp(rep),
       ExerciseAnimationType.lunge => _poseLunge(rep),
@@ -625,6 +1127,19 @@ class ExerciseRig3D {
       ExerciseAnimationType.legExtension => _poseLegExtension(rep),
       ExerciseAnimationType.corePlankCrunch => _poseCorePlankCrunch(rep),
       ExerciseAnimationType.calfRaise => _poseCalfRaise(rep),
+      ExerciseAnimationType.inclineBenchPress => _poseInclineBenchPress(rep),
+      ExerciseAnimationType.romanianDeadlift => _poseRomanianDeadlift(rep),
+      ExerciseAnimationType.hipThrust => _poseHipThrust(rep),
+      ExerciseAnimationType.bulgarianSplitSquat =>
+        _poseBulgarianSplitSquat(rep, morphology: morphology),
+      ExerciseAnimationType.latPulldown => _poseLatPulldown(rep),
+      ExerciseAnimationType.seatedCableRow => _poseSeatedCableRow(rep),
+      ExerciseAnimationType.cableChestFly => _poseCableChestFly(rep),
+      ExerciseAnimationType.cableTricepPushdown => _poseCableTricepPushdown(rep),
+      ExerciseAnimationType.facePull => _poseFacePull(rep),
+      ExerciseAnimationType.parallelBarDips => _poseParallelBarDips(rep),
+      ExerciseAnimationType.hangingLegRaise => _poseHangingLegRaise(rep),
+      ExerciseAnimationType.shrugs => _poseShrugs(rep, morphology: morphology),
     };
   }
 
@@ -1058,14 +1573,19 @@ class ExerciseRig3D {
     );
   }
 
-  /// 7. Dumbbell Bicep Curl: anatomical carrying angle (`lElbow.x = 0.315`, `lHand.x = 0.365`),
-  /// exact bone lengths, inner hex bells clear thighs cleanly!
-  static SkeletonPose3D _poseBicepCurl(double rep) {
+  /// 7. Dumbbell Bicep Curl: anatomical carrying angle (`lElbow.x = 0.315`, `lHand.x = 0.365`;
+  /// widened on `hypertrophy` to `dx1 = 0.104` for clean thigh clearance), exact bone lengths.
+  static SkeletonPose3D _poseBicepCurl(
+    double rep, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+  }) {
     final lLeg = _legChain(const Vec3(_hipHalfX, 0, 0), thighAngle: 0.05, shinAngle: -0.03);
     final rLeg = _legChain(const Vec3(-_hipHalfX, 0, 0), thighAngle: 0.05, shinAngle: -0.03);
     final t = _torsoChain(Vec3.zero, 0.02);
 
-    const dx1 = 0.315 - _shoulderHalfX; // 0.090 carrying flare
+    final dx1 = morphology == AvatarMorphology.hypertrophy
+        ? 0.104
+        : (0.315 - _shoulderHalfX); // 0.090 athletic carrying flare
     final dz1 = 0.02 + 0.03 * rep;
     final dy1 = -math.sqrt(_upperArmLen * _upperArmLen - dx1 * dx1 - dz1 * dz1);
     final lElbow = t.leftShoulder + Vec3(dx1, dy1, dz1);
@@ -1578,8 +2098,852 @@ class ExerciseRig3D {
     );
   }
 
+  /// 16. Incline Dumbbell Bench Press: spine flush on 35° angled backrest, 2-bone IK arms & legs.
+  static SkeletonPose3D _poseInclineBenchPress(double rep) {
+    const rad = 35.0 * math.pi / 180.0;
+    final sin35 = math.sin(rad);
+    final cos35 = math.cos(rad);
+    final spineUp = Vec3(0, sin35, -cos35).normalized();
+    final torsoFront = Vec3(0, cos35, sin35).normalized();
+
+    const pelvis = Vec3(0, -0.36, 0.16);
+    final torsoMid = pelvis + spineUp * (_torsoLen * 0.48);
+    final chestCenter = pelvis + spineUp * (_torsoLen * 0.88);
+    final neck = pelvis + spineUp * (_torsoLen + 0.09);
+    final head = neck + spineUp * 0.19 + torsoFront * 0.02;
+
+    final lShoulder = chestCenter + const Vec3(_shoulderHalfX, 0, 0);
+    final rShoulder = chestCenter + const Vec3(-_shoulderHalfX, 0, 0);
+
+    final lHandTarget = const Vec3(0.21, 0.44, -0.16).lerp(const Vec3(0.42, 0.01, -0.10), rep);
+    final rHandTarget = Vec3(-lHandTarget.x, lHandTarget.y, lHandTarget.z);
+    final lArm = _solveTwoBoneIK(
+      lShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.75, -0.55, 0.35),
+    );
+    final rArm = _solveTwoBoneIK(
+      rShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.75, -0.55, 0.35),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0);
+    final lFoot = _plantFoot(0.24, 0.66, toeOutX: 0.03);
+    final rFoot = _plantFoot(-0.24, 0.66, toeOutX: -0.03);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.35, 0.85, 0.55),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.35, 0.85, 0.55),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: torsoMid,
+      chestCenter: chestCenter,
+      neck: neck,
+      head: head,
+      torsoFrontDir: torsoFront,
+      leftShoulder: lShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: rShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 17. Romanian Deadlift (RDL): soft vertical shins, deep hamstring hip hinge, bar tracks close to thighs.
+  static SkeletonPose3D _poseRomanianDeadlift(double rep) {
+    final shinLean = 0.04 + 0.08 * rep;
+    final thighTilt = 0.06 + 0.50 * rep;
+    final torsoLean = 0.05 + 1.38 * rep;
+
+    final lFoot = _plantFoot(0.14, 0.0);
+    final rFoot = _plantFoot(-0.14, 0.0);
+    final lKnee = lFoot.ankle + Vec3(0, math.cos(shinLean) * _shinLen, math.sin(shinLean) * _shinLen);
+    final rKnee = rFoot.ankle + Vec3(0, math.cos(shinLean) * _shinLen, math.sin(shinLean) * _shinLen);
+    final lHip = lKnee + Vec3(0, math.cos(thighTilt) * _thighLen, -math.sin(thighTilt) * _thighLen);
+    final rHip = rKnee + Vec3(0, math.cos(thighTilt) * _thighLen, -math.sin(thighTilt) * _thighLen);
+    final pelvis = lHip.lerp(rHip, 0.5);
+
+    final t = _torsoChain(pelvis, torsoLean);
+    final barY = t.leftShoulder.y - 0.555; // reaches exact -0.628 at rep = 1.0
+    final barZ = 0.14 + 0.04 * rep;
+    final lHandTarget = Vec3(0.26, barY, barZ);
+    final rHandTarget = Vec3(-0.26, barY, barZ);
+
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.25, 0.0, -1.0),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.25, 0.0, -1.0),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lKnee,
+      leftAnkle: lFoot.ankle,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rKnee,
+      rightAnkle: rFoot.ankle,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 18. Barbell Hip Thrust: scapula hinge flush on transverse bench (`-0.348`), vertical shin at lockout, bar across hip crease.
+  static SkeletonPose3D _poseHipThrust(double rep) {
+    const scapula = Vec3(0, benchTopY + 0.132, -0.34); // -0.348 dead-flush on benchTopY (-0.48)
+    final torsoAngle = -0.64 * (1.0 - rep);
+    final toPelvis = Vec3(0, math.sin(torsoAngle), math.cos(torsoAngle)).normalized();
+    final spineUp = -toPelvis;
+    final torsoFront = Vec3(0, math.cos(torsoAngle), -math.sin(torsoAngle)).normalized();
+
+    const chestCenter = scapula;
+    final pelvis = chestCenter + toPelvis * (_torsoLen * 0.88);
+    final torsoMid = pelvis.lerp(chestCenter, 0.48);
+    final neck = chestCenter + spineUp * 0.14 + torsoFront * 0.04;
+    final head = neck + spineUp * 0.16 + torsoFront * 0.10;
+
+    final lShoulder = chestCenter + const Vec3(_shoulderHalfX, 0, 0);
+    final rShoulder = chestCenter + const Vec3(-_shoulderHalfX, 0, 0);
+
+    final barCenter = pelvis + torsoFront * 0.125;
+    final lHandTarget = Vec3(0.32, barCenter.y, barCenter.z);
+    final rHandTarget = Vec3(-0.32, barCenter.y, barCenter.z);
+    final lArm = _solveTwoBoneIK(
+      lShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.65, -0.45, -0.25),
+    );
+    final rArm = _solveTwoBoneIK(
+      rShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.65, -0.45, -0.25),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0);
+    final lFoot = _plantFoot(0.16, 0.56, toeOutX: 0.02);
+    final rFoot = _plantFoot(-0.16, 0.56, toeOutX: -0.02);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.12, 0.90, 0.55),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.12, 0.90, 0.55),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: torsoMid,
+      chestCenter: chestCenter,
+      neck: neck,
+      head: head,
+      torsoFrontDir: torsoFront,
+      leftShoulder: lShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: rShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 19. Bulgarian Split Squat: rear foot anchored on rear elevation bench (`topY = -0.48`), neutral dumbbells.
+  static SkeletonPose3D _poseBulgarianSplitSquat(
+    double rep, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+  }) {
+    final pelvis = Vec3(0, -0.22 - 0.28 * rep, 0.06 - 0.04 * rep);
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.02);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, -0.02);
+
+    final lFoot = _plantFoot(0.135, 0.36);
+    const rToe = Vec3(-0.135, -0.444, -0.48); // sole flush on rear bench topY (-0.48)
+    const rAnkle = Vec3(-0.135, -0.392, -0.348);
+
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.05, 0.35, 1.0),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rAnkle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.04, -1.0, 0.25),
+    );
+
+    final t = _torsoChain(pelvis, 0.10 + 0.12 * rep);
+    final handX = morphology == AvatarMorphology.hypertrophy ? 0.335 : 0.315;
+    final lHandTarget = Vec3(handX, t.leftShoulder.y - 0.558, t.leftShoulder.z + 0.02);
+    final rHandTarget = Vec3(-handX, t.rightShoulder.y - 0.558, t.rightShoulder.z + 0.02);
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.45, -0.20, -0.85),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.45, -0.20, -0.85),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rToe,
+    );
+  }
+
+  /// 20. Wide-Grip Lat Pulldown: low seat (`y = -0.58`), thighs locked under pad (`y = -0.40, z = 0.36`), overhead cable bar.
+  static SkeletonPose3D _poseLatPulldown(double rep) {
+    const pelvis = Vec3(0, -0.475, 0.02);
+    final t = _torsoChain(pelvis, -0.05 - 0.17 * rep);
+
+    final lHandTarget = const Vec3(0.40, 0.54, 0.12).lerp(const Vec3(0.42, 0.02, 0.16), rep);
+    final rHandTarget = Vec3(-lHandTarget.x, lHandTarget.y, lHandTarget.z);
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.80, -0.50, -0.25),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.80, -0.50, -0.25),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.02);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0.02);
+    final lFoot = _plantFoot(0.13, 0.46);
+    final rFoot = _plantFoot(-0.13, 0.46);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.05, 0.85, 0.85),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.05, 0.85, 0.85),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 21. Seated Cable Row: seated on bench (`benchTopY`), feet braced on angled footplates, V-grip pull to abdomen.
+  static SkeletonPose3D _poseSeatedCableRow(double rep) {
+    const pelvis = Vec3(0, -0.40, -0.28);
+    final t = _torsoChain(pelvis, 0.14 - 0.22 * rep);
+
+    final lHandTarget = const Vec3(0.085, -0.10, 0.28).lerp(const Vec3(0.085, -0.12, -0.08), rep);
+    final rHandTarget = Vec3(-lHandTarget.x, lHandTarget.y, lHandTarget.z);
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.35, -0.25, -1.0),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.35, -0.25, -1.0),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.02);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0.02);
+    const lAnkle = Vec3(0.13, -0.48, 0.50);
+    const rAnkle = Vec3(-0.13, -0.48, 0.50);
+    const lToe = Vec3(0.13, -0.35, 0.56);
+    const rToe = Vec3(-0.13, -0.35, 0.56);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lAnkle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.04, 1.0, 0.10),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rAnkle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.04, 1.0, 0.10),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lToe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rToe,
+    );
+  }
+
+  /// 22. Cable Chest Fly: athletic split stance, constant-radius horizontal pec hug (`rArc = 0.49`) sweeping `-0.26 -> +1.91 rad`.
+  static SkeletonPose3D _poseCableChestFly(double rep) {
+    const pelvis = Vec3(0, -0.14, 0.0);
+    final t = _torsoChain(pelvis, 0.22);
+
+    const rArc = 0.49;
+    final arcAngle = -0.26 + 2.17 * rep; // sweeps -0.26 -> +1.91 rad
+    final lHandTarget = t.leftShoulder +
+        Vec3(math.cos(arcAngle) * rArc, -0.04, math.sin(arcAngle) * rArc);
+    final rHandTarget = Vec3(-lHandTarget.x, lHandTarget.y, lHandTarget.z);
+
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.85, -0.20, -0.50),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.85, -0.20, -0.50),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.02);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, -0.02);
+    final lFoot = _plantFoot(0.135, 0.22);
+    final rFoot = _plantFoot(-0.135, -0.22);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.05, 0.20, 1.0),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.05, 0.20, 1.0),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 23. Cable Tricep Pushdown: pinned elbows beside ribs, exact-length forearm sweep (`+0.30 -> -1.48 rad`) with Y-rope flare.
+  static SkeletonPose3D _poseCableTricepPushdown(double rep) {
+    const pelvis = Vec3(0, -0.10, -0.04);
+    final t = _torsoChain(pelvis, 0.12);
+
+    final upperDirL = const Vec3(0.045, -0.296, 0.080).normalized();
+    final upperDirR = const Vec3(-0.045, -0.296, 0.080).normalized();
+    final lElbow = t.leftShoulder + upperDirL * _upperArmLen;
+    final rElbow = t.rightShoulder + upperDirR * _upperArmLen;
+
+    // Hands start close at Y-rope knot and flare outward beside hips on anatomical 176° lockout
+    // (foreAngle +0.30 -> -1.24 rad avoids backward elbow hyperextension past upperDir's -1.307 rad!).
+    final dxFlare = -0.12 + 0.16 * rep;
+    final rForeYZ = math.sqrt(_forearmLen * _forearmLen - dxFlare * dxFlare);
+    final foreAngle = 0.30 - 1.54 * rep; // +0.30 -> -1.24 rad
+    final lHand = lElbow + Vec3(dxFlare, math.sin(foreAngle) * rForeYZ, math.cos(foreAngle) * rForeYZ);
+    final rHand = rElbow + Vec3(-dxFlare, math.sin(foreAngle) * rForeYZ, math.cos(foreAngle) * rForeYZ);
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.0);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0.0);
+    final lFoot = _plantFoot(0.135, -0.02);
+    final rFoot = _plantFoot(-0.135, -0.02);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.04, 0.25, 1.0),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.04, 0.25, 1.0),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lElbow,
+      leftHand: lHand,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rElbow,
+      rightHand: rHand,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 24. Cable Face Pull: slight athletic counterbalance lean (`-0.10`), high-elbow external rotation to temple height.
+  static SkeletonPose3D _poseFacePull(double rep) {
+    const pelvis = Vec3(0, -0.12, -0.04);
+    final t = _torsoChain(pelvis, -0.10);
+
+    final lHandTarget = const Vec3(0.09, 0.56, 0.38).lerp(const Vec3(0.34, 0.68, -0.04), rep);
+    final rHandTarget = Vec3(-lHandTarget.x, lHandTarget.y, lHandTarget.z);
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.85, 0.60, -0.50),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.85, 0.60, -0.50),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0.02);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, -0.02);
+    final lFoot = _plantFoot(0.14, 0.06);
+    final rFoot = _plantFoot(-0.14, -0.08);
+    final lLeg = _solveTwoBoneIK(
+      lHip,
+      lFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(0.04, 0.20, 1.0),
+    );
+    final rLeg = _solveTwoBoneIK(
+      rHip,
+      rFoot.ankle,
+      _thighLen,
+      _shinLen,
+      const Vec3(-0.04, 0.20, 1.0),
+    );
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.mid,
+      leftAnkle: lLeg.end,
+      leftToe: lFoot.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.mid,
+      rightAnkle: rLeg.end,
+      rightToe: rFoot.toe,
+    );
+  }
+
+  /// 25. Parallel Bar Dips: hands locked at `(±0.33, 0.12, 0.04)`, athletic chest lean, tucked knees above floor.
+  static SkeletonPose3D _poseParallelBarDips(double rep) {
+    const lHandTarget = Vec3(0.33, 0.12, 0.04);
+    const rHandTarget = Vec3(-0.33, 0.12, 0.04);
+
+    final pelvis = const Vec3(0, 0.14, -0.10).lerp(const Vec3(0, -0.22, -0.16), rep);
+    final t = _torsoChain(pelvis, 0.22 + 0.18 * rep);
+
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.45, 0.35, -1.0),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.45, 0.35, -1.0),
+    );
+
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0);
+    final lLeg = _legChain(lHip, thighAngle: -0.05, shinAngle: -1.20);
+    final rLeg = _legChain(rHip, thighAngle: -0.05, shinAngle: -1.20);
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.knee,
+      leftAnkle: lLeg.ankle,
+      leftToe: lLeg.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.knee,
+      rightAnkle: rLeg.ankle,
+      rightToe: rLeg.toe,
+    );
+  }
+
+  /// 26. Hanging Leg Raise: dead-hang on pull-up rig (`barY = 1.04`), straight legs sweeping to full L-raise.
+  static SkeletonPose3D _poseHangingLegRaise(double rep) {
+    const lHandTarget = Vec3(0.33, 1.04, 0.0);
+    const rHandTarget = Vec3(-0.33, 1.04, 0.0);
+
+    final pelvis = Vec3(0, 0.00, -0.02 * rep);
+    final t = _torsoChain(pelvis, -0.12 * rep);
+
+    final lArm = _solveTwoBoneIK(
+      t.leftShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.55, 0.0, 0.40),
+    );
+    final rArm = _solveTwoBoneIK(
+      t.rightShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.55, 0.0, 0.40),
+    );
+
+    final thighAngle = 0.06 + 1.66 * rep;
+    final shinAngle = -0.10 + 1.62 * rep;
+    final lHip = pelvis + const Vec3(_hipHalfX, 0, 0);
+    final rHip = pelvis + const Vec3(-_hipHalfX, 0, 0);
+    final lLeg = _legChain(lHip, thighAngle: thighAngle, shinAngle: shinAngle);
+    final rLeg = _legChain(rHip, thighAngle: thighAngle, shinAngle: shinAngle);
+
+    return SkeletonPose3D(
+      pelvis: pelvis,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: t.leftShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: t.rightShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: lHip,
+      leftKnee: lLeg.knee,
+      leftAnkle: lLeg.ankle,
+      leftToe: lLeg.toe,
+      rightHip: rHip,
+      rightKnee: rLeg.knee,
+      rightAnkle: rLeg.ankle,
+      rightToe: rLeg.toe,
+    );
+  }
+
+  /// 27. Dumbbell Shrugs: standing upright, scapular elevation (`+0.105 * rep`) lifting neutral hex dumbbells.
+  static SkeletonPose3D _poseShrugs(
+    double rep, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+  }) {
+    final lLeg = _legChain(const Vec3(_hipHalfX, 0, 0), thighAngle: 0.05, shinAngle: -0.03);
+    final rLeg = _legChain(const Vec3(-_hipHalfX, 0, 0), thighAngle: 0.05, shinAngle: -0.03);
+    final t = _torsoChain(Vec3.zero, 0.02);
+
+    final lift = Vec3(0, 0.105 * rep, -0.015 * rep);
+    final lShoulder = t.leftShoulder + lift;
+    final rShoulder = t.rightShoulder + lift;
+
+    final handX = morphology == AvatarMorphology.hypertrophy ? 0.335 : 0.315;
+    final lHandTarget = Vec3(handX, lShoulder.y - 0.558, lShoulder.z + 0.02);
+    final rHandTarget = Vec3(-handX, rShoulder.y - 0.558, rShoulder.z + 0.02);
+    final lArm = _solveTwoBoneIK(
+      lShoulder,
+      lHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(0.45, -0.20, -0.85),
+    );
+    final rArm = _solveTwoBoneIK(
+      rShoulder,
+      rHandTarget,
+      _upperArmLen,
+      _forearmLen,
+      const Vec3(-0.45, -0.20, -0.85),
+    );
+
+    return _groundPose(SkeletonPose3D(
+      pelvis: Vec3.zero,
+      torsoMid: t.torsoMid,
+      chestCenter: t.chestCenter,
+      neck: t.neck,
+      head: t.head,
+      torsoFrontDir: t.torsoFront,
+      leftShoulder: lShoulder,
+      leftElbow: lArm.mid,
+      leftHand: lArm.end,
+      rightShoulder: rShoulder,
+      rightElbow: rArm.mid,
+      rightHand: rArm.end,
+      leftHip: const Vec3(_hipHalfX, 0, 0),
+      leftKnee: lLeg.knee,
+      leftAnkle: lLeg.ankle,
+      leftToe: lLeg.toe,
+      rightHip: const Vec3(-_hipHalfX, 0, 0),
+      rightKnee: rLeg.knee,
+      rightAnkle: rLeg.ankle,
+      rightToe: rLeg.toe,
+    ));
+  }
+
   // ---------------------------------------------------------------------------
   // Sculpted 3D Mannequin Rendering Over Zero-Stretch 2-Bone IK Skeleton
+
+  static ({
+    double torsoX,
+    double torsoZ,
+    double waistX,
+    double delt,
+    double arm,
+    double glute,
+    double leg,
+  }) _rigMorphScales(AvatarMorphology morphology) => switch (morphology) {
+        AvatarMorphology.athletic => (
+            torsoX: 1.0,
+            torsoZ: 1.0,
+            waistX: 1.0,
+            delt: 1.0,
+            arm: 1.0,
+            glute: 1.0,
+            leg: 1.0,
+          ),
+        AvatarMorphology.hypertrophy => (
+            torsoX: 1.11,
+            torsoZ: 1.06,
+            waistX: 1.05,
+            delt: 1.16,
+            arm: 1.18,
+            glute: 1.06,
+            leg: 1.15,
+          ),
+        AvatarMorphology.fitness => (
+            torsoX: 0.90,
+            torsoZ: 0.92,
+            waistX: 0.84,
+            delt: 0.88,
+            arm: 0.86,
+            glute: 1.08,
+            leg: 0.96,
+          ),
+      };
+
+  /// Singularity-free anatomical upper-arm front hint: prefers the true elbow-flexion plane
+  /// (`forearm ⊥ humerus`) whenever the elbow is bent, smoothly falling back to `torsoFront`
+  /// (with `spineUp` gimbal guard when `|axis · torsoFront| > 0.85`) for straight-arm lifts.
+  static Vec3 _upperArmFrontHint(
+    Vec3 shoulder,
+    Vec3 elbow,
+    Vec3 hand,
+    Vec3 torsoFront,
+    Vec3 spineUp,
+  ) {
+    final axis = (elbow - shoulder).normalized();
+    final fore = (hand - elbow).normalized();
+    final perpFore = fore - axis * fore.dot(axis);
+    final foreSin = perpFore.length;
+    if (foreSin > 0.08) {
+      final foreDir = perpFore / foreSin;
+      final w = _smoothstep((foreSin - 0.08) / 0.14);
+      if (w >= 0.999) return foreDir;
+      final perpFront = torsoFront - axis * torsoFront.dot(axis);
+      final baseDir = perpFront.lengthSquared > 1e-4 ? perpFront.normalized() : spineUp;
+      final mixed = baseDir * (1.0 - w) + foreDir * w;
+      if (mixed.lengthSquared > 1e-4) return mixed.normalized();
+      return foreDir;
+    }
+    final align = axis.dot(torsoFront).abs();
+    if (align > 0.85) {
+      final blend = _smoothstep((align - 0.85) / 0.15);
+      final mixed = torsoFront * (1.0 - blend) + spineUp * blend;
+      if (mixed.lengthSquared > 1e-4) return mixed.normalized();
+    }
+    return torsoFront;
+  }
 
   static void _addMannequinGeometry(
     List<MeshFace3D> out, {
@@ -1589,9 +2953,12 @@ class ExerciseRig3D {
     required double contraction,
     required Color primaryAccent,
     required Color secondaryAccent,
+    AvatarMorphology morphology = AvatarMorphology.athletic,
   }) {
     final normPrimary = AnatomyMuscleGroups.normalize(primaryMuscle);
     final normSecondary = {for (final m in secondaryMuscles) AnatomyMuscleGroups.normalize(m)};
+    final ms = _rigMorphScales(morphology);
+    final spineUp = (pose.chestCenter - pose.pelvis).normalized();
 
     ({Color base, Color emissive, double intensity, bool halo}) styleFor(String mg) {
       if (mg == normPrimary) {
@@ -1625,6 +2992,9 @@ class ExerciseRig3D {
       out,
       pose: pose,
       styleFor: styleFor,
+      torsoXScale: ms.torsoX,
+      torsoZScale: ms.torsoZ,
+      waistXScale: ms.waistX,
     );
 
     const chassisStyle = (
@@ -1655,7 +3025,7 @@ class ExerciseRig3D {
     _addSphereCluster(
       out,
       pose.leftShoulder,
-      radius: 0.088,
+      radius: 0.088 * ms.delt,
       style: shStyle,
       muscleGroup: 'SHOULDERS',
       detailed: true,
@@ -1663,24 +3033,38 @@ class ExerciseRig3D {
     _addSphereCluster(
       out,
       pose.rightShoulder,
-      radius: 0.088,
+      radius: 0.088 * ms.delt,
       style: shStyle,
       muscleGroup: 'SHOULDERS',
       detailed: true,
     );
 
-    // 4. Sculpted Upper Arms (Front = `BICEPS`, Back = `TRICEPS`; continuous frontHint prevents lateralRaise snap!).
+    // 4. Sculpted Upper Arms (Front = `BICEPS`, Back = `TRICEPS`; Gram-Schmidt gimbal guard for forward cable reaches!).
     final biStyle = styleFor('BICEPS');
     final triStyle = styleFor('TRICEPS');
+    final lArmFrontHint = _upperArmFrontHint(
+      pose.leftShoulder,
+      pose.leftElbow,
+      pose.leftHand,
+      pose.torsoFrontDir,
+      spineUp,
+    );
+    final rArmFrontHint = _upperArmFrontHint(
+      pose.rightShoulder,
+      pose.rightElbow,
+      pose.rightHand,
+      pose.torsoFrontDir,
+      spineUp,
+    );
     _addMuscularSegment(
       out,
       pose.leftShoulder,
       pose.leftElbow,
-      rStart: 0.060,
-      rMid: 0.070,
-      rEnd: 0.048,
+      rStart: 0.060 * ms.arm,
+      rMid: 0.070 * ms.arm,
+      rEnd: 0.048 * ms.arm,
       segments: 6,
-      frontHint: pose.torsoFrontDir,
+      frontHint: lArmFrontHint,
       frontStyle: biStyle,
       backStyle: triStyle,
       frontMuscle: 'BICEPS',
@@ -1690,11 +3074,11 @@ class ExerciseRig3D {
       out,
       pose.rightShoulder,
       pose.rightElbow,
-      rStart: 0.060,
-      rMid: 0.070,
-      rEnd: 0.048,
+      rStart: 0.060 * ms.arm,
+      rMid: 0.070 * ms.arm,
+      rEnd: 0.048 * ms.arm,
       segments: 6,
-      frontHint: pose.torsoFrontDir,
+      frontHint: rArmFrontHint,
       frontStyle: biStyle,
       backStyle: triStyle,
       frontMuscle: 'BICEPS',
@@ -1702,8 +3086,8 @@ class ExerciseRig3D {
     );
 
     // Sculpted elbow joint caps.
-    _addJointCap(out, pose.leftElbow, 0.050);
-    _addJointCap(out, pose.rightElbow, 0.050);
+    _addJointCap(out, pose.leftElbow, 0.050 * ms.arm);
+    _addJointCap(out, pose.rightElbow, 0.050 * ms.arm);
 
     // 5. Sculpted Forearms (`FOREARMS`) + Athletic Fists.
     final foreStyle = styleFor('FOREARMS');
@@ -1711,9 +3095,9 @@ class ExerciseRig3D {
       out,
       pose.leftElbow,
       pose.leftHand,
-      rStart: 0.052,
-      rMid: 0.054,
-      rEnd: 0.036,
+      rStart: 0.052 * ms.arm,
+      rMid: 0.054 * ms.arm,
+      rEnd: 0.036 * ms.arm,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       frontStyle: foreStyle,
@@ -1725,9 +3109,9 @@ class ExerciseRig3D {
       out,
       pose.rightElbow,
       pose.rightHand,
-      rStart: 0.052,
-      rMid: 0.054,
-      rEnd: 0.036,
+      rStart: 0.052 * ms.arm,
+      rMid: 0.054 * ms.arm,
+      rEnd: 0.036 * ms.arm,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       frontStyle: foreStyle,
@@ -1745,7 +3129,7 @@ class ExerciseRig3D {
     _addSphereCluster(
       out,
       gluteCenterL,
-      radius: 0.095,
+      radius: 0.095 * ms.glute,
       style: gluteStyle,
       muscleGroup: 'GLUTES',
       detailed: true,
@@ -1753,7 +3137,7 @@ class ExerciseRig3D {
     _addSphereCluster(
       out,
       gluteCenterR,
-      radius: 0.095,
+      radius: 0.095 * ms.glute,
       style: gluteStyle,
       muscleGroup: 'GLUTES',
       detailed: true,
@@ -1766,9 +3150,9 @@ class ExerciseRig3D {
       out,
       pose.leftHip,
       pose.leftKnee,
-      rStart: 0.092,
-      rMid: 0.096,
-      rEnd: 0.064,
+      rStart: 0.092 * ms.leg,
+      rMid: 0.096 * ms.leg,
+      rEnd: 0.064 * ms.leg,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       sideHint: Vec3.unitX,
@@ -1781,9 +3165,9 @@ class ExerciseRig3D {
       out,
       pose.rightHip,
       pose.rightKnee,
-      rStart: 0.092,
-      rMid: 0.096,
-      rEnd: 0.064,
+      rStart: 0.092 * ms.leg,
+      rMid: 0.096 * ms.leg,
+      rEnd: 0.064 * ms.leg,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       sideHint: Vec3.unitX,
@@ -1794,8 +3178,8 @@ class ExerciseRig3D {
     );
 
     // Knee joint caps.
-    _addJointCap(out, pose.leftKnee, 0.062);
-    _addJointCap(out, pose.rightKnee, 0.062);
+    _addJointCap(out, pose.leftKnee, 0.062 * ms.leg);
+    _addJointCap(out, pose.rightKnee, 0.062 * ms.leg);
 
     // 8. Sculpted Shins & Gastrocnemius Calves (`CALVES`).
     final calfStyle = styleFor('CALVES');
@@ -1803,9 +3187,9 @@ class ExerciseRig3D {
       out,
       pose.leftKnee,
       pose.leftAnkle,
-      rStart: 0.058,
-      rMid: 0.070,
-      rEnd: 0.040,
+      rStart: 0.058 * ms.leg,
+      rMid: 0.070 * ms.leg,
+      rEnd: 0.040 * ms.leg,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       sideHint: Vec3.unitX,
@@ -1818,9 +3202,9 @@ class ExerciseRig3D {
       out,
       pose.rightKnee,
       pose.rightAnkle,
-      rStart: 0.058,
-      rMid: 0.070,
-      rEnd: 0.040,
+      rStart: 0.058 * ms.leg,
+      rMid: 0.070 * ms.leg,
+      rEnd: 0.040 * ms.leg,
       segments: 6,
       frontHint: pose.torsoFrontDir,
       sideHint: Vec3.unitX,
@@ -1845,6 +3229,9 @@ class ExerciseRig3D {
     List<MeshFace3D> out, {
     required SkeletonPose3D pose,
     required ({Color base, Color emissive, double intensity, bool halo}) Function(String) styleFor,
+    double torsoXScale = 1.0,
+    double torsoZScale = 1.0,
+    double waistXScale = 1.0,
   }) {
     final spineAxis = (pose.chestCenter - pose.pelvis).normalized();
     if (spineAxis.lengthSquared < 0.5) return;
@@ -1860,8 +3247,18 @@ class ExerciseRig3D {
       pose.chestCenter,
       pose.chestCenter + spineAxis * 0.08,
     ];
-    const rxList = [0.155, 0.148, 0.215, 0.145];
-    const rzList = [0.105, 0.108, 0.132, 0.095];
+    final rxList = [
+      0.155 * (waistXScale * 0.4 + torsoXScale * 0.6),
+      0.148 * waistXScale,
+      0.215 * torsoXScale,
+      0.145 * torsoXScale,
+    ];
+    final rzList = [
+      0.105 * torsoZScale,
+      0.108 * torsoZScale,
+      0.132 * torsoZScale,
+      0.095 * torsoZScale,
+    ];
     const segs = 10;
 
     final rings = <List<Vec3>>[];
@@ -2362,6 +3759,7 @@ class ExerciseRig3D {
     List<MeshFace3D> out, {
     required ExerciseAnimationType type,
     required SkeletonPose3D pose,
+    required double rep,
     required Color accentColor,
     required Color secondaryAccent,
   }) {
@@ -2369,7 +3767,11 @@ class ExerciseRig3D {
       case ExerciseEquipment.barbell:
         _addBarbell(out, pose.leftHand, pose.rightHand, accentColor, secondaryAccent);
       case ExerciseEquipment.benchBarbell:
-        _addGymBench(out, accentColor: secondaryAccent, withRackStanchions: true);
+        if (type == ExerciseAnimationType.hipThrust) {
+          _addTransverseHipThrustBench(out, accentColor: secondaryAccent);
+        } else {
+          _addGymBench(out, accentColor: secondaryAccent, withRackStanchions: true);
+        }
         _addBarbell(out, pose.leftHand, pose.rightHand, accentColor, secondaryAccent);
       case ExerciseEquipment.dumbbells:
         if (type == ExerciseAnimationType.calfRaise) {
@@ -2413,13 +3815,35 @@ class ExerciseRig3D {
         }
       case ExerciseEquipment.bodyweight:
         _addExerciseMat(out, accentColor: accentColor);
+      case ExerciseEquipment.inclineBenchDumbbells:
+        _addInclineBench(out, accentColor: secondaryAccent);
+        final incAxis = _dumbbellAxis(type);
+        _addHexDumbbell(out, pose.leftHand, incAxis, accentColor);
+        _addHexDumbbell(out, pose.rightHand, incAxis, accentColor);
+      case ExerciseEquipment.benchDumbbells:
+        _addCompactElevationBench(out, accentColor: secondaryAccent);
+        final bAxis = _dumbbellAxis(type);
+        _addHexDumbbell(out, pose.leftHand, bAxis, accentColor);
+        _addHexDumbbell(out, pose.rightHand, bAxis, accentColor);
+      case ExerciseEquipment.cableMachine:
+        _addCableMachine(
+          out,
+          type: type,
+          pose: pose,
+          rep: rep,
+          accentColor: accentColor,
+          secondaryAccent: secondaryAccent,
+        );
+      case ExerciseEquipment.dipStation:
+        _addDipStation(out, accentColor: accentColor);
     }
   }
 
   /// Singularity-free anatomical dumbbell grip axis per movement plane.
   static Vec3 _dumbbellAxis(ExerciseAnimationType type) => switch (type) {
         ExerciseAnimationType.bicepCurl ||
-        ExerciseAnimationType.tricepExtension =>
+        ExerciseAnimationType.tricepExtension ||
+        ExerciseAnimationType.inclineBenchPress =>
           Vec3.unitX,
         _ => Vec3.unitZ,
       };
@@ -3160,23 +4584,35 @@ class ExerciseRig3D {
     }
   }
 
-  /// Sleek 12-face obsidian exercise mat with neon end trim for bodyweight floor movements.
+  /// 6-segment Z-subdivided obsidian exercise mat rendered strictly on `renderLayer: -1`
+  /// so floor polygons NEVER occlude the athlete at 3/4, Perfil, or Frente cameras!
   static void _addExerciseMat(List<MeshFace3D> out, {required Color accentColor}) {
-    // Main obsidian mat body (5 visible faces; bottom culled).
-    _addBox(
-      out,
-      center: const Vec3(0, floorY + 0.006, -0.02),
-      halfExtents: const Vec3(0.42, 0.006, 0.84),
-      color: const Color(0xFF171A2B),
-      metallic: 0.14,
-      roughness: 0.68,
-      capBottom: false,
-    );
-    // Twin subtle neon end-trim bars (3 visible faces each -> +6 faces = 11 faces total).
-    for (final zEnd in const [-0.85, 0.81]) {
+    const matSegs = 6;
+    const zStart = -0.86;
+    const zEnd = 0.82;
+    const segLen = (zEnd - zStart) / matSegs;
+
+    // 6-segment Z-subdivided mat body (internal Z divider walls & bottom culled; renderLayer = -1).
+    for (var i = 0; i < matSegs; i++) {
+      final cz = zStart + (i + 0.5) * segLen;
       _addBox(
         out,
-        center: Vec3(0, floorY + 0.007, zEnd),
+        center: Vec3(0, floorY + 0.006, cz),
+        halfExtents: Vec3(0.42, 0.006, segLen * 0.5),
+        color: const Color(0xFF171A2B),
+        metallic: 0.14,
+        roughness: 0.68,
+        capFront: i == matSegs - 1,
+        capBack: i == 0,
+        capBottom: false,
+        renderLayer: -1,
+      );
+    }
+    // Twin subtle neon end-trim bars on renderLayer: -1.
+    for (final zTrim in const [-0.85, 0.81]) {
+      _addBox(
+        out,
+        center: Vec3(0, floorY + 0.007, zTrim),
         halfExtents: const Vec3(0.42, 0.006, 0.014),
         color: accentColor,
         emissiveColor: accentColor,
@@ -3186,8 +4622,776 @@ class ExerciseRig3D {
         capBottom: false,
         capLeft: false,
         capRight: false,
+        renderLayer: -1,
       );
     }
+  }
+
+  /// 35° Incline Gym Bench: 4-seg subdivided backrest pad (internal dividers culled),
+  /// angled seat pan (`topY = -0.49`), neon trim, and steel uprights/stabilizers.
+  static void _addInclineBench(List<MeshFace3D> out, {required Color accentColor}) {
+    const rad = 35.0 * math.pi / 180.0;
+    final spineUp = Vec3(0, math.sin(rad), -math.cos(rad)).normalized();
+    const backStart = Vec3(0, -0.482, 0.042);
+    final backEnd = backStart + spineUp * 0.82;
+
+    // 4-seg Z-subdivided 35° angled backrest pad (internal divider walls culled!).
+    const backSegs = 4;
+    for (var i = 0; i < backSegs; i++) {
+      final segA = backStart.lerp(backEnd, i / backSegs);
+      final segB = backStart.lerp(backEnd, (i + 1) / backSegs);
+      _addOrientedPad(
+        out,
+        a: segA,
+        b: segB,
+        halfWidth: 0.165,
+        halfThick: 0.032,
+        color: _benchPadColor,
+        metallic: 0.18,
+        roughness: 0.44,
+        capA: i == 0,
+        capB: i == backSegs - 1,
+      );
+    }
+
+    // Seat pan (`topY ≈ -0.49`) + neon accent sub-rail.
+    _addBox(
+      out,
+      center: const Vec3(0, -0.520, 0.18),
+      halfExtents: const Vec3(0.168, 0.030, 0.145),
+      color: _benchPadColor,
+      metallic: 0.18,
+      roughness: 0.44,
+    );
+    _addBox(
+      out,
+      center: const Vec3(0, -0.556, 0.18),
+      halfExtents: const Vec3(0.150, 0.007, 0.135),
+      color: accentColor,
+      emissiveColor: accentColor,
+      emissiveIntensity: 0.44,
+      metallic: 0.55,
+      roughness: 0.22,
+      capTop: false,
+    );
+
+    // Steel support uprights, angled backrest ladder strut, spine rail & floor stabilizers.
+    const frontLegH = (-0.56 - floorY) * 0.5;
+    _addBox(
+      out,
+      center: const Vec3(0, floorY + frontLegH, 0.24),
+      halfExtents: const Vec3(0.032, frontLegH, 0.032),
+      color: _steelFrameColor,
+      metallic: 0.68,
+      roughness: 0.24,
+      capTop: false,
+      capBottom: false,
+    );
+    _addCylinder(
+      out,
+      const Vec3(0, floorY + 0.04, -0.44),
+      backStart.lerp(backEnd, 0.62) - const Vec3(0, 0.04, 0.02),
+      radius: 0.024,
+      segments: 4,
+      color: _steelFrameColor,
+      metallic: 0.70,
+      roughness: 0.24,
+    );
+    _addBox(
+      out,
+      center: const Vec3(0, floorY + 0.14, -0.10),
+      halfExtents: const Vec3(0.024, 0.024, 0.34),
+      color: _steelFrameColor,
+      metallic: 0.68,
+      roughness: 0.26,
+    );
+    for (final zPos in const [-0.44, 0.24]) {
+      _addBox(
+        out,
+        center: Vec3(0, floorY + 0.020, zPos),
+        halfExtents: const Vec3(0.22, 0.020, 0.036),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.24,
+        capBottom: false,
+      );
+    }
+  }
+
+  /// Compact Rear Elevation Bench (`z ∈ [-0.74, -0.38], topY = -0.48`) for Bulgarian Split Squat.
+  static void _addCompactElevationBench(List<MeshFace3D> out, {required Color accentColor}) {
+    const topY = benchTopY;
+    const zStart = -0.74;
+    const zEnd = -0.38;
+    const segs = 2;
+    const segLen = (zEnd - zStart) / segs;
+
+    for (var i = 0; i < segs; i++) {
+      final cz = zStart + (i + 0.5) * segLen;
+      _addBox(
+        out,
+        center: Vec3(0, topY - 0.034, cz),
+        halfExtents: Vec3(0.185, 0.034, segLen * 0.5),
+        color: _benchPadColor,
+        metallic: 0.18,
+        roughness: 0.44,
+        capFront: i == segs - 1,
+        capBack: i == 0,
+      );
+      _addBox(
+        out,
+        center: Vec3(0, topY - 0.074, cz),
+        halfExtents: Vec3(0.165, 0.007, segLen * 0.48),
+        color: accentColor,
+        emissiveColor: accentColor,
+        emissiveIntensity: 0.44,
+        metallic: 0.55,
+        roughness: 0.22,
+        capFront: i == segs - 1,
+        capBack: i == 0,
+        capTop: false,
+      );
+    }
+
+    const legTop = topY - 0.080;
+    const legH = (legTop - floorY) * 0.5;
+    for (final zPos in const [-0.66, -0.46]) {
+      _addBox(
+        out,
+        center: Vec3(0, floorY + legH, zPos),
+        halfExtents: const Vec3(0.032, legH, 0.032),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.24,
+        capTop: false,
+        capBottom: false,
+      );
+      _addBox(
+        out,
+        center: Vec3(0, floorY + 0.020, zPos),
+        halfExtents: const Vec3(0.20, 0.020, 0.032),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.24,
+        capBottom: false,
+      );
+    }
+  }
+
+  /// Transverse 4-seg X-subdivided Bench (`x ∈ [-0.52, 0.52], z ∈ [-0.50, -0.20], topY = -0.48`,
+  /// NO rack stanchions) dedicated to Barbell Hip Thrust.
+  static void _addTransverseHipThrustBench(List<MeshFace3D> out, {required Color accentColor}) {
+    const topY = benchTopY;
+    const padSegs = 4;
+    const xStart = -0.52;
+    const xEnd = 0.52;
+    const segW = (xEnd - xStart) / padSegs;
+
+    for (var i = 0; i < padSegs; i++) {
+      final cx = xStart + (i + 0.5) * segW;
+      _addBox(
+        out,
+        center: Vec3(cx, topY - 0.036, -0.35),
+        halfExtents: Vec3(segW * 0.5, 0.036, 0.15),
+        color: _benchPadColor,
+        metallic: 0.18,
+        roughness: 0.44,
+        capLeft: i == 0,
+        capRight: i == padSegs - 1,
+      );
+      _addBox(
+        out,
+        center: Vec3(cx, topY - 0.078, -0.35),
+        halfExtents: Vec3(segW * 0.48, 0.007, 0.135),
+        color: accentColor,
+        emissiveColor: accentColor,
+        emissiveIntensity: 0.44,
+        metallic: 0.55,
+        roughness: 0.22,
+        capLeft: i == 0,
+        capRight: i == padSegs - 1,
+        capTop: false,
+      );
+    }
+
+    const legTop = topY - 0.084;
+    const legH = (legTop - floorY) * 0.5;
+    for (final xPos in const [-0.36, 0.36]) {
+      _addBox(
+        out,
+        center: Vec3(xPos, floorY + legH, -0.35),
+        halfExtents: const Vec3(0.034, legH, 0.034),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.24,
+        capTop: false,
+        capBottom: false,
+      );
+      _addBox(
+        out,
+        center: Vec3(xPos, floorY + 0.020, -0.35),
+        halfExtents: const Vec3(0.036, 0.020, 0.22),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.24,
+        capBottom: false,
+      );
+    }
+    _addBox(
+      out,
+      center: const Vec3(0, floorY + 0.14, -0.35),
+      halfExtents: const Vec3(0.36, 0.024, 0.024),
+      color: _steelFrameColor,
+      metallic: 0.68,
+      roughness: 0.24,
+    );
+  }
+
+  /// Modular 3D Cable Machine System: steel stanchion(s), live rising weight stack (`+0.34 * rep`),
+  /// pulley wheel disc(s), and dynamic taut 4-segment steel cable (`r = 0.008`) to live handles.
+  static void _addCableMachine(
+    List<MeshFace3D> out, {
+    required ExerciseAnimationType type,
+    required SkeletonPose3D pose,
+    required double rep,
+    required Color accentColor,
+    required Color secondaryAccent,
+  }) {
+    void addTower({
+      required double tx,
+      required double tz,
+      required double topY,
+      required double stackZDir,
+    }) {
+      // 4-segment subdivided rear steel stanchion column (culled internal horizontal dividers
+      // prevent Painter's Z-overlap with the rising weight stack!).
+      const colSegs = 4;
+      final totalColH = topY - floorY;
+      final segHalfH = (totalColH / colSegs) * 0.5;
+      for (var i = 0; i < colSegs; i++) {
+        final cy = floorY + (i + 0.5) * (2.0 * segHalfH);
+        _addBox(
+          out,
+          center: Vec3(tx, cy, tz + stackZDir * 0.08),
+          halfExtents: Vec3(0.038, segHalfH, 0.038),
+          color: _steelFrameColor,
+          metallic: 0.70,
+          roughness: 0.24,
+          capTop: i == colSegs - 1,
+          capBottom: false,
+        );
+      }
+      // Grounded base sled + top beam header cap.
+      _addBox(
+        out,
+        center: Vec3(tx, floorY + 0.020, tz),
+        halfExtents: const Vec3(0.18, 0.020, 0.18),
+        color: _steelFrameColor,
+        metallic: 0.68,
+        roughness: 0.26,
+        capBottom: false,
+      );
+      _addBox(
+        out,
+        center: Vec3(tx, topY + 0.015, tz),
+        halfExtents: const Vec3(0.15, 0.015, 0.12),
+        color: accentColor,
+        emissiveColor: accentColor,
+        emissiveIntensity: 0.52,
+        metallic: 0.60,
+        roughness: 0.20,
+      );
+      // Twin slender chrome weight-stack guide rods.
+      for (final xOff in const [-0.085, 0.085]) {
+        _addCylinder(
+          out,
+          Vec3(tx + xOff, floorY + 0.04, tz),
+          Vec3(tx + xOff, topY, tz),
+          radius: 0.010,
+          segments: 4,
+          color: _chromeColor,
+          metallic: 0.90,
+          roughness: 0.14,
+        );
+      }
+      // Stationary lower weight stack base block.
+      _addBox(
+        out,
+        center: Vec3(tx, floorY + 0.12, tz),
+        halfExtents: const Vec3(0.115, 0.08, 0.068),
+        color: _bumperColor,
+        metallic: 0.34,
+        roughness: 0.38,
+        capBottom: false,
+      );
+      // Live rising selected weight stack (+0.34 * rep!) with glowing selector plate stripe.
+      final stackCenterY = floorY + 0.32 + 0.34 * rep;
+      _addBox(
+        out,
+        center: Vec3(tx, stackCenterY, tz),
+        halfExtents: const Vec3(0.118, 0.105, 0.072),
+        color: const Color(0xFF23283F),
+        metallic: 0.42,
+        roughness: 0.32,
+      );
+      _addBox(
+        out,
+        center: Vec3(tx, stackCenterY + 0.095, tz),
+        halfExtents: const Vec3(0.122, 0.012, 0.076),
+        color: secondaryAccent,
+        emissiveColor: secondaryAccent,
+        emissiveIntensity: 0.62,
+        metallic: 0.55,
+        roughness: 0.20,
+      );
+    }
+
+    void addPulleyBracket(Vec3 pulleyCenter, Vec3 towerAnchor) {
+      _addCylinder(
+        out,
+        towerAnchor,
+        pulleyCenter,
+        radius: 0.018,
+        segments: 4,
+        color: _steelFrameColor,
+        metallic: 0.72,
+        roughness: 0.24,
+      );
+    }
+
+    void addPulleyWheel(Vec3 center, Vec3 axis) {
+      final dir = axis.normalized();
+      _addCylinder(
+        out,
+        center - dir * 0.014,
+        center + dir * 0.014,
+        radius: 0.048,
+        segments: 8,
+        color: _bumperColor,
+        metallic: 0.52,
+        roughness: 0.28,
+        capEnds: true,
+      );
+      _addCylinder(
+        out,
+        center - dir * 0.019,
+        center + dir * 0.019,
+        radius: 0.020,
+        segments: 6,
+        color: accentColor,
+        emissiveColor: accentColor,
+        emissiveIntensity: 0.60,
+        capEnds: true,
+      );
+    }
+
+    void addLiveCable(Vec3 from, Vec3 to) {
+      const cableSegs = 4;
+      for (var i = 0; i < cableSegs; i++) {
+        _addCylinder(
+          out,
+          from.lerp(to, i / cableSegs),
+          from.lerp(to, (i + 1) / cableSegs),
+          radius: 0.008,
+          segments: 4,
+          color: _chromeColor,
+          metallic: 0.88,
+          roughness: 0.16,
+        );
+      }
+    }
+
+    final midHand = pose.leftHand.lerp(pose.rightHand, 0.5);
+
+    switch (type) {
+      case ExerciseAnimationType.latPulldown:
+        addTower(tx: 0.0, tz: 0.50, topY: 1.06, stackZDir: 1.0);
+        // Overhead boom arm projecting back to pulley over athlete's hands.
+        _addBox(
+          out,
+          center: const Vec3(0, 1.05, 0.32),
+          halfExtents: const Vec3(0.032, 0.028, 0.20),
+          color: _steelFrameColor,
+          metallic: 0.70,
+          roughness: 0.24,
+        );
+        const pulleyPos = Vec3(0, 1.01, 0.14);
+        addPulleyWheel(pulleyPos, Vec3.unitX);
+        addLiveCable(pulleyPos, midHand);
+
+        // Low seat (`y = -0.58`) + steel pedestal.
+        _addBox(
+          out,
+          center: const Vec3(0, -0.614, 0.02),
+          halfExtents: const Vec3(0.175, 0.034, 0.16),
+          color: _benchPadColor,
+          metallic: 0.18,
+          roughness: 0.44,
+        );
+        const seatLegH = (-0.648 - floorY) * 0.5;
+        _addBox(
+          out,
+          center: const Vec3(0, floorY + seatLegH, 0.02),
+          halfExtents: const Vec3(0.034, seatLegH, 0.034),
+          color: _steelFrameColor,
+          metallic: 0.68,
+          roughness: 0.24,
+          capTop: false,
+          capBottom: false,
+        );
+        // Thigh lock-down roller at `y = -0.40, z = 0.36`.
+        _addBox(
+          out,
+          center: const Vec3(0, -0.70, 0.36),
+          halfExtents: const Vec3(0.026, 0.30, 0.026),
+          color: _steelFrameColor,
+          metallic: 0.68,
+          roughness: 0.24,
+          capBottom: false,
+        );
+        _addCylinder(
+          out,
+          const Vec3(-0.22, -0.40, 0.36),
+          const Vec3(0.22, -0.40, 0.36),
+          radius: 0.044,
+          segments: 6,
+          color: _rubberColor,
+          metallic: 0.16,
+          roughness: 0.72,
+          capEnds: true,
+        );
+        // Wide chrome lat pulldown bar spanning hands + angled wing tips.
+        final lTip = pose.leftHand + const Vec3(0.14, -0.05, 0.0);
+        final rTip = pose.rightHand + const Vec3(-0.14, -0.05, 0.0);
+        _addCylinder(
+          out,
+          pose.rightHand,
+          pose.leftHand,
+          radius: 0.017,
+          segments: 6,
+          color: _chromeColor,
+          metallic: 0.90,
+          roughness: 0.12,
+        );
+        _addCylinder(
+          out,
+          pose.leftHand,
+          lTip,
+          radius: 0.019,
+          segments: 6,
+          color: _rubberColor,
+          metallic: 0.18,
+          roughness: 0.76,
+          capEnds: true,
+        );
+        _addCylinder(
+          out,
+          pose.rightHand,
+          rTip,
+          radius: 0.019,
+          segments: 6,
+          color: _rubberColor,
+          metallic: 0.18,
+          roughness: 0.76,
+          capEnds: true,
+        );
+
+      case ExerciseAnimationType.seatedCableRow:
+        addTower(tx: 0.0, tz: 0.74, topY: 0.90, stackZDir: 1.0);
+        const pulleyPos = Vec3(0, -0.12, 0.64);
+        addPulleyBracket(pulleyPos, const Vec3(0, -0.12, 0.80));
+        addPulleyWheel(pulleyPos, Vec3.unitX);
+
+        // Long seated cable row bench pad (`topY = benchTopY`) + lower rail to tower.
+        for (var i = 0; i < 3; i++) {
+          final cz = -0.50 + (i + 0.5) * 0.20;
+          _addBox(
+            out,
+            center: Vec3(0, benchTopY - 0.036, cz),
+            halfExtents: const Vec3(0.17, 0.036, 0.10),
+            color: _benchPadColor,
+            metallic: 0.18,
+            roughness: 0.44,
+            capFront: i == 2,
+            capBack: i == 0,
+          );
+        }
+        const rowLegH = (benchTopY - 0.072 - floorY) * 0.5;
+        _addBox(
+          out,
+          center: const Vec3(0, floorY + rowLegH, -0.32),
+          halfExtents: const Vec3(0.034, rowLegH, 0.034),
+          color: _steelFrameColor,
+          metallic: 0.68,
+          roughness: 0.24,
+          capTop: false,
+          capBottom: false,
+        );
+        _addBox(
+          out,
+          center: const Vec3(0, floorY + 0.024, 0.20),
+          halfExtents: const Vec3(0.032, 0.024, 0.54),
+          color: _steelFrameColor,
+          metallic: 0.68,
+          roughness: 0.24,
+          capBottom: false,
+        );
+        // Angled steel footplates at `(±0.14, -0.44, 0.56)`.
+        for (final xSign in const [-1.0, 1.0]) {
+          _addOrientedPad(
+            out,
+            a: Vec3(xSign * 0.14, -0.54, 0.53),
+            b: Vec3(xSign * 0.14, -0.32, 0.62),
+            halfWidth: 0.075,
+            halfThick: 0.014,
+            color: _steelFrameColor,
+            metallic: 0.72,
+            roughness: 0.26,
+          );
+        }
+        // Chrome V-grip handle + live taut cable to low pulley.
+        final vApex = midHand + const Vec3(0, 0, 0.075);
+        addLiveCable(pulleyPos, vApex);
+        _addCylinder(
+          out,
+          vApex,
+          pose.leftHand,
+          radius: 0.016,
+          segments: 6,
+          color: _chromeColor,
+          metallic: 0.90,
+          roughness: 0.14,
+          capEnds: true,
+        );
+        _addCylinder(
+          out,
+          vApex,
+          pose.rightHand,
+          radius: 0.016,
+          segments: 6,
+          color: _chromeColor,
+          metallic: 0.90,
+          roughness: 0.14,
+          capEnds: true,
+        );
+        _addCylinder(
+          out,
+          pose.leftHand,
+          pose.rightHand,
+          radius: 0.014,
+          segments: 6,
+          color: _knurlColor,
+          metallic: 0.55,
+          roughness: 0.42,
+        );
+
+      case ExerciseAnimationType.cableChestFly:
+        // Twin cable crossover gantry towers at `x = ±0.88, z = -0.28`, pulleys at `y = 0.48`.
+        addTower(tx: -0.88, tz: -0.28, topY: 1.00, stackZDir: -1.0);
+        addTower(tx: 0.88, tz: -0.28, topY: 1.00, stackZDir: -1.0);
+        // Overhead steel crossbeam bridging the twin towers.
+        _addBox(
+          out,
+          center: const Vec3(0, 1.00, -0.28),
+          halfExtents: const Vec3(0.88, 0.028, 0.032),
+          color: _steelFrameColor,
+          metallic: 0.70,
+          roughness: 0.24,
+        );
+        const lPulley = Vec3(0.84, 0.48, -0.24);
+        const rPulley = Vec3(-0.84, 0.48, -0.24);
+        addPulleyBracket(lPulley, const Vec3(0.88, 0.48, -0.34));
+        addPulleyBracket(rPulley, const Vec3(-0.88, 0.48, -0.34));
+        addPulleyWheel(lPulley, Vec3.unitZ);
+        addPulleyWheel(rPulley, Vec3.unitZ);
+        addLiveCable(lPulley, pose.leftHand);
+        addLiveCable(rPulley, pose.rightHand);
+        // Dual chrome D-handles in athlete's hands.
+        for (final h in [pose.leftHand, pose.rightHand]) {
+          _addCylinder(
+            out,
+            h - const Vec3(0, 0.065, 0),
+            h + const Vec3(0, 0.065, 0),
+            radius: 0.017,
+            segments: 6,
+            color: _rubberColor,
+            metallic: 0.18,
+            roughness: 0.78,
+            capEnds: true,
+          );
+        }
+
+      case ExerciseAnimationType.cableTricepPushdown:
+        addTower(tx: 0.0, tz: 0.68, topY: 0.98, stackZDir: 1.0);
+        const pulleyPos = Vec3(0, 0.92, 0.58);
+        addPulleyBracket(pulleyPos, const Vec3(0, 0.92, 0.74));
+        addPulleyWheel(pulleyPos, Vec3.unitX);
+        // Constant-length braided Y-rope (0% rope stretch!) aligned collinearly along pull vector.
+        final pushHalfSpan = (pose.leftHand - pose.rightHand).length * 0.5;
+        const pushRopeLen = 0.33;
+        final pushToPulley = pulleyPos - midHand;
+        final pushPullDir = pushToPulley.length > 1e-4 ? pushToPulley.normalized() : Vec3.unitY;
+        final pushRopeStem = math.min(
+          math.sqrt(math.max(0.0036, pushRopeLen * pushRopeLen - pushHalfSpan * pushHalfSpan)),
+          math.max(0.06, pushToPulley.length - 0.06),
+        );
+        final knot = midHand + pushPullDir * pushRopeStem;
+        addLiveCable(pulleyPos, knot);
+        // Braided dark Y-rope arms + neon stopper knobs.
+        for (final h in [pose.leftHand, pose.rightHand]) {
+          _addCylinder(
+            out,
+            knot,
+            h,
+            radius: 0.016,
+            segments: 6,
+            color: _rubberColor,
+            metallic: 0.14,
+            roughness: 0.80,
+          );
+          _addSphereCluster(
+            out,
+            h + (h - knot).normalized() * 0.025,
+            radius: 0.028,
+            style: (
+              base: accentColor,
+              emissive: accentColor,
+              intensity: 0.58,
+              halo: false,
+            ),
+          );
+        }
+
+      case ExerciseAnimationType.facePull:
+        addTower(tx: 0.0, tz: 0.76, topY: 0.98, stackZDir: 1.0);
+        const pulleyPos = Vec3(0, 0.74, 0.68);
+        addPulleyBracket(pulleyPos, const Vec3(0, 0.74, 0.82));
+        addPulleyWheel(pulleyPos, Vec3.unitX);
+        // Collinear taut Y-rope knot along eye-level pull vector toward pulley wheel.
+        final fpToPulley = pulleyPos - midHand;
+        final fpPullDir = fpToPulley.length > 1e-4 ? fpToPulley.normalized() : Vec3.unitZ;
+        final fpStem = math.min(0.18, math.max(0.06, fpToPulley.length * 0.52));
+        final knot = midHand + fpPullDir * fpStem;
+        addLiveCable(pulleyPos, knot);
+        for (final h in [pose.leftHand, pose.rightHand]) {
+          _addCylinder(
+            out,
+            knot,
+            h,
+            radius: 0.016,
+            segments: 6,
+            color: _rubberColor,
+            metallic: 0.14,
+            roughness: 0.80,
+          );
+          _addSphereCluster(
+            out,
+            h + (h - knot).normalized() * 0.025,
+            radius: 0.028,
+            style: (
+              base: accentColor,
+              emissive: accentColor,
+              intensity: 0.58,
+              halo: false,
+            ),
+          );
+        }
+
+      default:
+        break;
+    }
+  }
+
+  /// Parallel Bar Dip Station: twin bars at `x = ±0.33, y = 0.12`, steel uprights, floor sleds & rubber grips.
+  static void _addDipStation(List<MeshFace3D> out, {required Color accentColor}) {
+    const barY = 0.12;
+    const barHalfX = 0.33;
+    const upH = (barY + 0.02 - floorY) * 0.5;
+
+    for (final xSign in const [-1.0, 1.0]) {
+      final bx = xSign * barHalfX;
+      // Rear vertical steel upright stanchion.
+      _addBox(
+        out,
+        center: Vec3(bx, floorY + upH, -0.34),
+        halfExtents: const Vec3(0.030, upH, 0.030),
+        color: _steelFrameColor,
+        metallic: 0.70,
+        roughness: 0.24,
+        capBottom: false,
+      );
+      // Grounded steel floor sled.
+      _addBox(
+        out,
+        center: Vec3(bx, floorY + 0.020, -0.06),
+        halfExtents: const Vec3(0.048, 0.020, 0.38),
+        color: _steelFrameColor,
+        metallic: 0.70,
+        roughness: 0.24,
+        capBottom: false,
+      );
+      // Diagonal forward brace strut.
+      _addCylinder(
+        out,
+        Vec3(bx, floorY + 0.04, 0.16),
+        Vec3(bx, barY - 0.02, -0.26),
+        radius: 0.018,
+        segments: 4,
+        color: _steelFrameColor,
+        metallic: 0.70,
+        roughness: 0.26,
+      );
+      // Subdivided parallel chrome dip handle bar (`z ∈ [-0.36, 0.32]`).
+      const barSegs = 3;
+      final bA = Vec3(bx, barY, -0.36);
+      final bB = Vec3(bx, barY, 0.32);
+      for (var i = 0; i < barSegs; i++) {
+        _addCylinder(
+          out,
+          bA.lerp(bB, i / barSegs),
+          bA.lerp(bB, (i + 1) / barSegs),
+          radius: 0.021,
+          segments: 6,
+          color: _chromeColor,
+          metallic: 0.90,
+          roughness: 0.14,
+        );
+      }
+      // Dark rubber grip sleeve around hand lock position (`z = 0.04`).
+      _addCylinder(
+        out,
+        Vec3(bx, barY, -0.08),
+        Vec3(bx, barY, 0.16),
+        radius: 0.026,
+        segments: 6,
+        color: _rubberColor,
+        metallic: 0.14,
+        roughness: 0.80,
+        capEnds: true,
+      );
+      // Neon accent front end-cap.
+      _addCylinder(
+        out,
+        Vec3(bx, barY, 0.315),
+        Vec3(bx, barY, 0.340),
+        radius: 0.025,
+        segments: 6,
+        color: accentColor,
+        emissiveColor: accentColor,
+        emissiveIntensity: 0.64,
+        capEnds: true,
+      );
+    }
+
+    // Rear lower cross-tie stabilizer bar connecting left & right uprights.
+    _addBox(
+      out,
+      center: const Vec3(0, floorY + 0.28, -0.34),
+      halfExtents: const Vec3(barHalfX, 0.024, 0.024),
+      color: _steelFrameColor,
+      metallic: 0.70,
+      roughness: 0.24,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -3328,6 +5532,8 @@ class ExerciseRig3D {
     required Color color,
     double metallic = 0.20,
     double roughness = 0.44,
+    bool capA = true,
+    bool capB = true,
   }) {
     final delta = b - a;
     final len = delta.length;
@@ -3350,8 +5556,8 @@ class ExerciseRig3D {
       (verts: [a1, a0, b0, b1], outDir: -normal),
       (verts: [a2, a1, b1, b2], outDir: right),
       (verts: [a0, a3, b3, b0], outDir: -right),
-      (verts: [b0, b1, b2, b3], outDir: axis),
-      (verts: [a3, a2, a1, a0], outDir: -axis),
+      if (capB) (verts: [b0, b1, b2, b3], outDir: axis),
+      if (capA) (verts: [a3, a2, a1, a0], outDir: -axis),
     ];
 
     for (final q in quads) {
@@ -3380,6 +5586,7 @@ class ExerciseRig3D {
     bool capRight = true,
     bool capTop = true,
     bool capBottom = true,
+    int renderLayer = 0,
   }) {
     final hx = halfExtents.x;
     final hy = halfExtents.y;
@@ -3416,6 +5623,7 @@ class ExerciseRig3D {
         roughness: roughness,
         ao: ao,
         castHalo: emissiveIntensity > 0.5,
+        renderLayer: renderLayer,
       ));
     }
   }

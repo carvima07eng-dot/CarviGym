@@ -565,11 +565,11 @@ void main() {
     });
 
     test('FormProfile.detect routes Leg Curl, Leg Extension, and Leg Press BEFORE curl/press', () {
-      expect(FormProfile.detect('Leg Curl'), FormProfile.squat);
-      expect(FormProfile.detect('Curl femoral tumbado'), FormProfile.squat);
-      expect(FormProfile.detect('Seated Leg Curl'), FormProfile.squat);
-      expect(FormProfile.detect('Leg Extension'), FormProfile.squat);
-      expect(FormProfile.detect('Extensión de cuádriceps'), FormProfile.squat);
+      expect(FormProfile.detect('Leg Curl'), FormProfile.legCurl);
+      expect(FormProfile.detect('Curl femoral tumbado'), FormProfile.legCurl);
+      expect(FormProfile.detect('Seated Leg Curl'), FormProfile.legCurl);
+      expect(FormProfile.detect('Leg Extension'), FormProfile.legExtension);
+      expect(FormProfile.detect('Extensión de cuádriceps'), FormProfile.legExtension);
       expect(FormProfile.detect('Leg Press'), FormProfile.squat);
       expect(FormProfile.detect('Prensa inclinada'), FormProfile.squat);
 
@@ -1016,7 +1016,7 @@ void main() {
       expect(rep2Spoken.length, greaterThan(10));
     });
 
-    test('stays silent during > 12s rest period and auto-resets to Rep 1 on next set', () {
+    test('stays silent during > 25s rest period and auto-resets to Rep 1 on next set', () {
       final analyzer = FormAnalyzer(profile: FormProfile.squat);
       double t = 0.0;
       while (analyzer.buildResult().reps < 2 && t < 10.0) {
@@ -1029,10 +1029,10 @@ void main() {
       }
       expect(analyzer.buildResult().reps, 2);
 
-      // Stand upright in ready for 15 seconds (200ms cadence -> no >3s gap)
+      // Stand upright in ready for 26 seconds (200ms cadence -> no >3s gap)
       int restTs = (t * 1000).round();
       final restSpoken = <String>[];
-      for (int i = 1; i <= 75; i++) {
+      for (int i = 1; i <= 130; i++) {
         restTs += 200;
         final snap = analyzer.processFrame(_pixelSpaceSquatFrame(
           imgW: 480,
@@ -1307,8 +1307,40 @@ void main() {
       expect(find.text('Hablar'), findsOneWidget);
       expect(find.text('Manos libres'), findsOneWidget);
       expect(find.textContaining('Aplicar'), findsOneWidget);
+      expect(find.text('Demo · No verificable'), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
-      // Verify verified neon-green button uses dark AppTheme.background foreground
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+
+      // Verify live-camera (non-simulated) verified neon-green Aplicar button uses dark AppTheme.background foreground
+      final liveCtrl = StreamController<PoseFrame>();
+      addTearDown(liveCtrl.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [coachRepositoryProvider.overrideWithValue(_FailingCoachRepo())],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: FormScannerScreen(
+              args: const FormScannerArgs(
+                exerciseName: 'Sentadilla con barra',
+                startInSimulator: false,
+              ),
+              debugLivePoseStream: liveCtrl.stream,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      for (double t = 0.0; t <= 3.0; t += 0.05) {
+        liveCtrl.add(SyntheticPoseGenerator.generate(
+          profile: FormProfile.squat,
+          elapsedSeconds: t,
+          simulateFlaw: false,
+        ));
+      }
+      await tester.pump();
+
       final applyBtn = tester.widget<ElevatedButton>(find.byType(ElevatedButton));
       final fg = applyBtn.style?.foregroundColor?.resolve({});
       expect(fg, AppTheme.background);
@@ -1408,7 +1440,69 @@ void main() {
 
       expect(poppedResult, isNotNull);
       expect(poppedResult!.reps, greaterThanOrEqualTo(1));
-      expect(poppedResult!.verified, isTrue);
+      // Anti-cheat P0-SEC-1: simulated runs MUST mark isSimulated == true & verified == false
+      expect(poppedResult!.isSimulated, isTrue);
+      expect(poppedResult!.verified, isFalse);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+
+      // 3. Real live-camera frames MUST pop isSimulated == false & verified == true!
+      FormScanResult? livePoppedResult;
+      final liveStream = StreamController<PoseFrame>();
+      addTearDown(liveStream.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [coachRepositoryProvider.overrideWithValue(_FailingCoachRepo())],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      livePoppedResult = await Navigator.of(ctx).push<FormScanResult>(
+                        MaterialPageRoute(
+                          builder: (_) => FormScannerScreen(
+                            args: const FormScannerArgs(
+                              exerciseName: 'Sentadilla con barra',
+                              startInSimulator: false,
+                            ),
+                            debugLivePoseStream: liveStream.stream,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Abrir live'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Abrir live'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      for (double t = 0.0; t <= 3.0; t += 0.05) {
+        liveStream.add(SyntheticPoseGenerator.generate(
+          profile: FormProfile.squat,
+          elapsedSeconds: t,
+          simulateFlaw: false,
+        ));
+      }
+      await tester.pump();
+
+      await tester.tap(find.textContaining('Aplicar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(livePoppedResult, isNotNull);
+      expect(livePoppedResult!.reps, greaterThanOrEqualTo(1));
+      expect(livePoppedResult!.isSimulated, isFalse);
+      expect(livePoppedResult!.verified, isTrue);
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(const SizedBox());
@@ -1765,9 +1859,9 @@ void main() {
 
     test('covers mixed-accent FormProfile.detect, horizontal row 2D VBT, vertical-dip feedback & non-double-nag', () {
       // Mixed-accent & spaced variants
-      expect(FormProfile.detect('Extensión de cuadriceps'), FormProfile.squat);
-      expect(FormProfile.detect('Extension de cuádriceps'), FormProfile.squat);
-      expect(FormProfile.detect('Curl de femoral'), FormProfile.squat);
+      expect(FormProfile.detect('Extensión de cuadriceps'), FormProfile.legExtension);
+      expect(FormProfile.detect('Extension de cuádriceps'), FormProfile.legExtension);
+      expect(FormProfile.detect('Curl de femoral'), FormProfile.legCurl);
       expect(FormProfile.detect('Pull up lastrado'), FormProfile.pull);
       expect(FormProfile.detect('Chin up supino'), FormProfile.pull);
       expect(FormProfile.detect('Push up explosivo'), FormProfile.pushupDip);

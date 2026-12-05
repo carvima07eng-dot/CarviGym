@@ -43,4 +43,9 @@ public class OrganizationMemberDTO {
     private Integer coachingCapacity;
     private Integer targetWorkoutsPerWeek;
     private Boolean shareWellnessAggregate;
+    private Boolean shareWellnessWithCoach;
+    private Boolean currentlyInside;
+    private LocalDateTime checkedInSince;
+    private String parqClearanceStatus;
+    private Integer ptCreditsRemaining;
 }

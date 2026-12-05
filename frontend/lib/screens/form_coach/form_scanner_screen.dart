@@ -48,7 +48,22 @@ class _SpotterTurn {
 class FormScannerScreen extends ConsumerStatefulWidget {
   final FormScannerArgs args;
 
-  const FormScannerScreen({super.key, this.args = const FormScannerArgs()});
+  /// Optional test-only live pose stream simulating real non-synthetic camera
+  /// frames without enabling simulator/demo mode.
+  @visibleForTesting
+  final Stream<PoseFrame>? debugLivePoseStream;
+
+  /// Optional test-only wall-clock override (ms since epoch) for deterministic
+  /// pause / background-resume timing tests.
+  @visibleForTesting
+  final int Function()? debugNowMs;
+
+  const FormScannerScreen({
+    super.key,
+    this.args = const FormScannerArgs(),
+    @visibleForTesting this.debugLivePoseStream,
+    @visibleForTesting this.debugNowMs,
+  });
 
   @override
   ConsumerState<FormScannerScreen> createState() => _FormScannerScreenState();
@@ -75,6 +90,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   late FormAnalyzer _analyzer;
   final VoiceCoach _voice = VoiceCoach();
   final SpotterVoiceListener _listener = SpotterVoiceListener();
+  StreamSubscription<PoseFrame>? _debugLiveSub;
 
   // Frame-rate ValueNotifiers isolate skeleton & telemetry repaints (0 Scaffold setState/frame!)
   final ValueNotifier<PoseFrame?> _frameNotifier = ValueNotifier(null);
@@ -90,10 +106,12 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
 
   bool _useFrontCamera = true;
   bool _simulatorMode = false;
+  bool _usedSimulatorForCurrentSet = false;
   bool _cameraAvailable = false;
   int _cameraRetryNonce = 0;
   bool _simulateFlaw = false;
   bool _paused = false;
+  int? _pauseClockStartMs;
   bool _showGuide3d = false;
   Offset? _guide3dOffset;
   bool _isAppActive = true;
@@ -133,7 +151,15 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       muscleGroup: widget.args.muscleGroup,
     );
     _analyzer = FormAnalyzer(profile: _profile, exerciseName: _exerciseName);
-    _simulatorMode = widget.args.startInSimulator;
+    final hasDebugLive = widget.debugLivePoseStream != null;
+    _simulatorMode = hasDebugLive ? false : widget.args.startInSimulator;
+    _usedSimulatorForCurrentSet = _simulatorMode;
+    if (hasDebugLive) {
+      _cameraAvailable = true;
+      _debugLiveSub = widget.debugLivePoseStream!.listen((frame) {
+        _onPoseFrame(frame, fromSimulator: false);
+      });
+    }
     unawaited(_setKeepScreenOn(true));
     if (_simulatorMode) {
       _startSimulator();
@@ -150,14 +176,65 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     } catch (_) {}
   }
 
+  int _nowMs() =>
+      widget.debugNowMs?.call() ?? DateTime.now().millisecondsSinceEpoch;
+
+  bool get _isEffectivelyPaused => _paused || !_isAppActive;
+
+  /// Maintains a single unified pause-clock across manual pause & backgrounding
+  /// so overlapping pause + background transitions NEVER double-shift timestamps,
+  /// and skips wall-clock shifting in simulator mode (whose `_simElapsed` freezes).
+  void _syncEffectivePauseClock({required bool wasEffectivelyPaused}) {
+    final nowEffectivelyPaused = _isEffectivelyPaused;
+    if (wasEffectivelyPaused == nowEffectivelyPaused) return;
+    if (nowEffectivelyPaused) {
+      if (!_simulatorMode) {
+        _pauseClockStartMs = _nowMs();
+      }
+    } else {
+      final startMs = _pauseClockStartMs;
+      _pauseClockStartMs = null;
+      if (!_simulatorMode && startMs != null) {
+        final pauseMs = _nowMs() - startMs;
+        if (pauseMs > 0) {
+          _analyzer.adjustForPause(pauseMs);
+        }
+      }
+    }
+  }
+
+  void _setPaused(bool nextPaused) {
+    if (_paused == nextPaused) return;
+    final wasEffectivelyPaused = _isEffectivelyPaused;
+    if (mounted) {
+      setState(() => _paused = nextPaused);
+    } else {
+      _paused = nextPaused;
+    }
+    _syncEffectivePauseClock(wasEffectivelyPaused: wasEffectivelyPaused);
+  }
+
+  void _flipCameraLens() {
+    _analyzer.onPoseLost();
+    _frameNotifier.value = null;
+    if (mounted) {
+      setState(() => _useFrontCamera = !_useFrontCamera);
+    } else {
+      _useFrontCamera = !_useFrontCamera;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_disposed) return;
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
+    // NEVER tear down mic/camera on `inactive` (runtime permission dialogs &
+    // control overlays transition to `inactive`, not `paused`).
+    if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
+      final wasEffectivelyPaused = _isEffectivelyPaused;
       _isAppActive = false;
+      _syncEffectivePauseClock(wasEffectivelyPaused: wasEffectivelyPaused);
       _stopSimulator();
       _handsFreeFollowUpTimer?.cancel();
       _chatRequestId++;
@@ -176,7 +253,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
         });
       }
     } else if (state == AppLifecycleState.resumed) {
+      final wasEffectivelyPaused = _isEffectivelyPaused;
       _isAppActive = true;
+      _syncEffectivePauseClock(wasEffectivelyPaused: wasEffectivelyPaused);
       _voice.resumeAfterListening();
       unawaited(_setKeepScreenOn(true));
       if (_simulatorMode && !_paused) {
@@ -198,7 +277,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
         elapsedSeconds: _simElapsed,
         simulateFlaw: _simulateFlaw,
       );
-      _onPoseFrame(frame);
+      _onPoseFrame(frame, fromSimulator: true);
     });
   }
 
@@ -209,16 +288,22 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
 
   void _onStatusChanged(bool cameraAvailable, String? note) {
     if (!mounted) return;
+    if (widget.debugLivePoseStream != null) {
+      // Keep live non-simulated stream active during live-camera widget tests
+      return;
+    }
     final switchingToSim = !cameraAvailable && !_simulatorMode;
     setState(() {
       _cameraAvailable = cameraAvailable;
       _statusNote = note;
       if (!cameraAvailable) {
         _simulatorMode = true;
+        _usedSimulatorForCurrentSet = true;
       }
     });
     if (switchingToSim) {
       _resetAnalyzerOnly();
+      _usedSimulatorForCurrentSet = true;
     }
     if (!cameraAvailable || _simulatorMode) {
       _startSimulator();
@@ -239,10 +324,14 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     _diagNotifier.value = diag;
   }
 
-  void _onPoseFrame(PoseFrame frame) {
+  void _onPoseFrame(PoseFrame frame, {bool fromSimulator = false}) {
     if (!mounted || _paused) return;
+    if (fromSimulator && !_usedSimulatorForCurrentSet) {
+      setState(() => _usedSimulatorForCurrentSet = true);
+    }
+    final activeAnalyzer = _analyzer;
     final prevReps = _snapshotNotifier.value?.reps ?? 0;
-    final snap = _analyzer.processFrame(frame);
+    final snap = activeAnalyzer.processFrame(frame);
 
     // Zero full-Scaffold setState(): notify only RepaintBoundary & telemetry listeners
     if (_poseLostNotifier.value) {
@@ -267,7 +356,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
           _awaitingFinalDispatch ||
           _voice.muted ||
           _voice.isPausedForMic) {
-        _analyzer.markSpokenRejected(event);
+        activeAnalyzer.markSpokenRejected(event);
       } else {
         final isRepCountLane = event.cueKey.startsWith('rep_complete_') ||
             event.cueKey.startsWith('rep_count_') ||
@@ -277,6 +366,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
             : (event.urgent ? VoicePriority.safety : VoicePriority.correction);
         unawaited(
           _dispatchAutoCue(
+            activeAnalyzer,
             event,
             priority: priority,
             isRepCompletion: snap.reps > prevReps,
@@ -287,6 +377,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   }
 
   Future<void> _dispatchAutoCue(
+    FormAnalyzer analyzer,
     FormCue event, {
     required VoicePriority priority,
     required bool isRepCompletion,
@@ -297,10 +388,11 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       cueKey: event.cueKey,
       priority: priority,
     );
+    if (_disposed || !identical(analyzer, _analyzer)) return;
     if (!accepted) {
-      _analyzer.markSpokenRejected(event);
+      analyzer.markSpokenRejected(event);
     } else {
-      _analyzer.confirmSpoken(event);
+      analyzer.confirmSpoken(event);
     }
   }
 
@@ -319,7 +411,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     if (_handsFreeMode) {
       setState(() => _handsFreeMode = false);
       if (_listening) {
-        await _listener.stop();
+        // Cancel immediately so no late final transcript fires after disabling hands-free
+        await _listener.cancel();
         _voice.resumeAfterListening();
         if (mounted) {
           setState(() {
@@ -513,7 +606,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
 
     switch (intent.type) {
       case SpotterCommandType.pause:
-        setState(() => _paused = true);
+        _setPaused(true);
         await _respondLocally(
           text,
           'Escáner en pausa. Dime "sigue" cuando quieras continuar.',
@@ -521,7 +614,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
         return;
 
       case SpotterCommandType.resume:
-        setState(() => _paused = false);
+        _setPaused(false);
         await _respondLocally(
           text,
           'Reanudado. Cuando quieras arranca la siguiente repetición.',
@@ -560,7 +653,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
 
       case SpotterCommandType.switchCamera:
         if (_cameraAvailable && !_simulatorMode) {
-          setState(() => _useFrontCamera = !_useFrontCamera);
+          _flipCameraLens();
           await _respondLocally(
             text,
             _useFrontCamera
@@ -657,7 +750,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
         exerciseCues: widget.args.exerciseCues,
         restRemainingSeconds: ref.read(restTimerProvider).remaining,
       );
-      setState(() => _paused = true);
+      _setPaused(true);
       await _finishConversationalTurn(
         userText: text,
         reply: safety.reply,
@@ -740,7 +833,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       _activeChatCancelToken = null;
     }
     if (suggestedAction == 'PAUSE') {
-      _paused = true;
+      _setPaused(true);
     }
     await _finishConversationalTurn(
       userText: text,
@@ -917,6 +1010,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     _snapshotNotifier.value = null;
     _poseLostNotifier.value = false;
     _simElapsed = 0.0;
+    _pauseClockStartMs = null;
+    _usedSimulatorForCurrentSet = _simulatorMode;
   }
 
   static String _defaultMuscleForProfile(FormProfile profile) => switch (profile) {
@@ -926,6 +1021,11 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
         FormProfile.curl => 'BICEPS',
         FormProfile.pushupDip => 'CHEST',
         FormProfile.pull => 'BACK',
+        FormProfile.legExtension => 'QUADRICEPS',
+        FormProfile.legCurl => 'HAMSTRINGS',
+        FormProfile.hipThrust => 'GLUTES',
+        FormProfile.lateralRaise => 'SHOULDERS',
+        FormProfile.plankCore => 'ABS',
       };
 
   String get _resolvedMuscleGroup {
@@ -943,11 +1043,13 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
       _exerciseName = next.label;
       _muscleGroup = _defaultMuscleForProfile(next);
       _analyzer = FormAnalyzer(profile: next, exerciseName: _exerciseName);
+      _usedSimulatorForCurrentSet = _simulatorMode;
     });
     _frameNotifier.value = null;
     _snapshotNotifier.value = null;
     _poseLostNotifier.value = false;
     _simElapsed = 0.0;
+    _pauseClockStartMs = null;
   }
 
   void _resetSession() {
@@ -959,8 +1061,11 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   void _toggleSimulatorMode() {
     AppTheme.tap();
     final nextSim = !_simulatorMode;
+    setState(() {
+      _simulatorMode = nextSim;
+      _usedSimulatorForCurrentSet = nextSim;
+    });
     _resetAnalyzerOnly();
-    setState(() => _simulatorMode = nextSim);
     if (nextSim) {
       _startSimulator();
     } else {
@@ -971,15 +1076,17 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   void _retryCamera() {
     AppTheme.tap();
     _stopSimulator();
-    _resetAnalyzerOnly();
     setState(() {
       _simulatorMode = false;
+      _usedSimulatorForCurrentSet = false;
       _cameraRetryNonce++;
     });
+    _resetAnalyzerOnly();
   }
 
   void _finishAndReturn() {
-    final result = _analyzer.buildResult();
+    final isSimulated = _usedSimulatorForCurrentSet || _simulatorMode;
+    final result = _analyzer.buildResult(isSimulated: isSimulated);
     AppTheme.celebrate();
     final routeExpectsResult =
         widget.args.returnResultOnFinish ||
@@ -994,194 +1101,30 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   void _showPostSetSummarySheet(FormScanResult result) {
     final issues = _snapshotNotifier.value?.recentIssues ?? const <String>[];
     final wasPaused = _paused;
-    setState(() => _paused = true);
+    _setPaused(true);
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) {
-        final brand = BrandTheme.of(ctx);
-        return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: (result.verified
-                              ? AppTheme.success
-                              : brand.primary)
-                          .withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(
-                      result.verified
-                          ? Icons.verified_rounded
-                          : Icons.analytics_rounded,
-                      color:
-                          result.verified ? AppTheme.success : brand.secondary,
-                      size: 24,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          result.verified
-                              ? 'Serie verificada ✓'
-                              : 'Resumen de la serie',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          '$_exerciseName · ${result.profile.shortLabel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: _MetricTile(
-                      label: 'REPS',
-                      value: '${result.reps}',
-                      subtitle: 'Completadas',
-                      accent: brand.secondary,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _MetricTile(
-                      label: 'TÉCNICA',
-                      value: '${result.formScore}%',
-                      subtitle: result.verified ? 'Verificada' : 'Mejorable',
-                      accent: result.formScore >= 85
-                          ? AppTheme.success
-                          : AppTheme.warning,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _MetricTile(
-                      label: 'VBT / RIR',
-                      value: result.avgVelocity > 0
-                          ? result.avgVelocity.toStringAsFixed(2)
-                          : '--',
-                      subtitle: result.estimatedRir != null
-                          ? 'm/s · RIR ~${result.estimatedRir}'
-                          : 'm/s',
-                      accent: brand.primary,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppTheme.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppTheme.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'DIAGNÓSTICO BIOMECÁNICO',
-                      style: AppTheme.label,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      result.feedback,
-                      style: const TextStyle(fontSize: 13.5, height: 1.35),
-                    ),
-                    if (issues.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      ...issues.map(
-                        (item) => Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(
-                                Icons.tips_and_updates_rounded,
-                                size: 15,
-                                color: AppTheme.warning,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  item,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppTheme.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        _resetSession();
-                        if (mounted) setState(() => _paused = false);
-                      },
-                      icon: const Icon(Icons.replay_rounded, size: 18),
-                      label: const Text('Nueva serie'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        if (Navigator.of(context).canPop()) {
-                          Navigator.of(context).pop();
-                        }
-                      },
-                      child: const Text('Cerrar'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-      },
+      builder: (ctx) => _PostSetReportSheet(
+        exerciseName: _exerciseName,
+        result: result,
+        issues: issues,
+        onNewSet: () {
+          Navigator.of(ctx).pop();
+          _resetSession();
+          _setPaused(false);
+        },
+        onClose: () {
+          Navigator.of(ctx).pop();
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        },
+      ),
     ).whenComplete(() {
       if (mounted && !wasPaused && _paused) {
-        setState(() => _paused = false);
+        _setPaused(false);
       }
     });
   }
@@ -1259,6 +1202,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     _disposed = true;
     _isAppActive = false;
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_debugLiveSub?.cancel());
     _stopSimulator();
     _hintTimer?.cancel();
     _handsFreeFollowUpTimer?.cancel();
@@ -1653,9 +1597,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                           _HudIconButton(
                             icon: Icons.cameraswitch_rounded,
                             tooltip: 'Cambiar cámara',
-                            onTap: () => setState(
-                              () => _useFrontCamera = !_useFrontCamera,
-                            ),
+                            onTap: _flipCameraLens,
                           ),
                         ],
                       ],
@@ -1716,6 +1658,40 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                             ),
                           ),
                         ),
+                        if (_simulatorMode || _usedSimulatorForCurrentSet)
+                          Container(
+                            key: const Key('spotter_demo_unverifiable_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.warning.withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: AppTheme.warning.withValues(alpha: 0.72),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.shield_outlined,
+                                  size: 12,
+                                  color: AppTheme.warning,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Demo · No verificable',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.warning,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         Consumer(
                           builder: (context, ref, _) {
                             final restState = ref.watch(restTimerProvider);
@@ -1984,14 +1960,42 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                         turn: _latestTurn,
                         onReplay: _latestTurn == null
                             ? null
-                            : () => unawaited(
+                            : () {
+                                _handsFreeFollowUpTimer?.cancel();
+                                unawaited(
                                   _voice.speakReply(
                                     _latestTurn!.coachReply,
                                     waitForCompletion: false,
                                   ),
-                                ),
+                                );
+                              },
                         onDismiss: () => setState(() => _latestTurn = null),
                       ),
+
+                    // Compact glassmorphic Live Tempo Pill & Bilateral L/R Symmetry Bar
+                    ValueListenableBuilder<FormAnalysisSnapshot?>(
+                      valueListenable: _snapshotNotifier,
+                      builder: (context, snap, _) {
+                        if (snap == null) return const SizedBox.shrink();
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              _LiveTempoPill(snapshot: snap),
+                              if (snap.liveSymmetryPct != null)
+                                _BilateralSymmetryBar(
+                                  symmetryPct: snap.liveSymmetryPct!,
+                                  bias: snap.symmetryBias,
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
 
                     Container(
                       margin: const EdgeInsets.fromLTRB(12, 6, 12, 12),
@@ -2011,48 +2015,56 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                           // 3-column live metrics strip
                           ValueListenableBuilder<FormAnalysisSnapshot?>(
                             valueListenable: _snapshotNotifier,
-                            builder: (context, snap, _) => Row(
-                              children: [
-                                Expanded(
-                                  child: _MetricTile(
-                                    label: 'REPS',
-                                    value: '${snap?.reps ?? 0}',
-                                    accent: AppTheme.accent,
-                                    subtitle:
-                                        '${(snap?.primaryAngle ?? 170).round()}°',
+                            builder: (context, snap, _) {
+                              final isSim =
+                                  _usedSimulatorForCurrentSet || _simulatorMode;
+                              final liveVerified =
+                                  (snap?.verified ?? false) && !isSim;
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: _MetricTile(
+                                      label: 'REPS',
+                                      value: '${snap?.reps ?? 0}',
+                                      accent: AppTheme.accent,
+                                      subtitle:
+                                          '${(snap?.primaryAngle ?? 170).round()}°',
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: _MetricTile(
-                                    label: 'TÉCNICA',
-                                    value: '${snap?.formScore ?? 92}%',
-                                    accent: (snap?.formScore ?? 92) >= 85
-                                        ? AppTheme.success
-                                        : (snap?.formScore ?? 92) >= 70
-                                            ? AppTheme.warning
-                                            : AppTheme.error,
-                                    subtitle: (snap?.verified ?? false)
-                                        ? '✓ VERIFICADA'
-                                        : 'Mín. 85%',
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _MetricTile(
+                                      label: 'TÉCNICA',
+                                      value: '${snap?.formScore ?? 92}%',
+                                      accent: (snap?.formScore ?? 92) >= 85
+                                          ? AppTheme.success
+                                          : (snap?.formScore ?? 92) >= 70
+                                              ? AppTheme.warning
+                                              : AppTheme.error,
+                                      subtitle: liveVerified
+                                          ? '✓ VERIFICADA'
+                                          : isSim
+                                              ? 'Demo · No verif.'
+                                              : 'Mín. 85%',
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: _MetricTile(
-                                    label: 'VBT / RIR',
-                                    value: snap != null && snap.avgVelocity > 0
-                                        ? snap.currentVelocity
-                                            .toStringAsFixed(2)
-                                        : '--',
-                                    accent: brand.primary,
-                                    subtitle: snap?.estimatedRir != null
-                                        ? 'm/s · RIR ~${snap!.estimatedRir}'
-                                        : 'm/s · En espera',
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _MetricTile(
+                                      label: 'VBT / RIR',
+                                      value: snap != null && snap.avgVelocity > 0
+                                          ? snap.currentVelocity
+                                              .toStringAsFixed(2)
+                                          : '--',
+                                      accent: brand.primary,
+                                      subtitle: snap?.estimatedRir != null
+                                          ? 'm/s · RIR ~${snap!.estimatedRir}'
+                                          : 'm/s · En espera',
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 10),
 
@@ -2217,7 +2229,10 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                             valueListenable: _snapshotNotifier,
                             builder: (context, snap, _) {
                               final reps = snap?.reps ?? 0;
-                              final verified = snap?.verified ?? false;
+                              final isSim =
+                                  _usedSimulatorForCurrentSet || _simulatorMode;
+                              final verified =
+                                  (snap?.verified ?? false) && !isSim;
                               return Row(
                                 children: [
                                   IconButton.filledTonal(
@@ -2235,8 +2250,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                   ),
                                   const SizedBox(width: 6),
                                   IconButton.filledTonal(
-                                    onPressed: () =>
-                                        setState(() => _paused = !_paused),
+                                    onPressed: () => _setPaused(!_paused),
                                     tooltip: _paused ? 'Reanudar' : 'Pausar',
                                     style: IconButton.styleFrom(
                                       minimumSize: const Size(42, 42),
@@ -2274,7 +2288,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                             ? 'Aplicar'
                                             : verified
                                                 ? 'Aplicar · $reps ✓'
-                                                : 'Aplicar · $reps reps',
+                                                : isSim
+                                                    ? 'Aplicar · $reps (Demo)'
+                                                    : 'Aplicar · $reps reps',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -2761,13 +2777,836 @@ class _MetricTile extends StatelessWidget {
   }
 }
 
-/// High-performance RepaintBoundary-isolated skeleton & bar-path painter.
+/// Compact glassmorphic Live Tempo Pill (`3.1s ↓  0.3s ⏸  1.0s ↑`) highlighting
+/// the currently active biomechanical rep phase.
+class _LiveTempoPill extends StatelessWidget {
+  final FormAnalysisSnapshot snapshot;
+
+  const _LiveTempoPill({required this.snapshot});
+
+  String _fmt(double? sec) {
+    if (sec == null || sec <= 0.01) return '--';
+    return '${sec.toStringAsFixed(1)}s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final phase = snapshot.phase;
+    final eccActive = phase == RepPhase.eccentric;
+    final pauseActive = phase == RepPhase.bottom;
+    final concActive = phase == RepPhase.concentric;
+
+    final eccVal = eccActive
+        ? snapshot.currentPhaseElapsedSec
+        : snapshot.lastEccentricSec;
+    final pauseVal = pauseActive
+        ? snapshot.currentPhaseElapsedSec
+        : snapshot.lastPauseSec;
+    final concVal = concActive
+        ? snapshot.currentPhaseElapsedSec
+        : snapshot.lastConcentricSec;
+
+    Widget segment(String value, String arrow, bool active, Color activeColor) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+        decoration: BoxDecoration(
+          color: active ? activeColor.withValues(alpha: 0.24) : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          '$value $arrow',
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+            color: active ? activeColor : Colors.white.withValues(alpha: 0.78),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const Key('spotter_live_tempo_pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.64),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            segment(_fmt(eccVal), '↓', eccActive, AppTheme.accent),
+            const SizedBox(width: 2),
+            segment(_fmt(pauseVal), '⏸', pauseActive, AppTheme.warning),
+            const SizedBox(width: 2),
+            segment(_fmt(concVal), '↑', concActive, AppTheme.success),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Centered Bilateral L/R Symmetry HUD Bar (`L ━━●━━ R · 97%`) rendered when
+/// both sides of the athlete are tracked with high confidence.
+class _BilateralSymmetryBar extends StatelessWidget {
+  final double symmetryPct;
+  final double bias;
+
+  const _BilateralSymmetryBar({
+    required this.symmetryPct,
+    required this.bias,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = symmetryPct.round().clamp(0, 100);
+    final accent = pct >= 90
+        ? AppTheme.success
+        : pct >= 78
+            ? AppTheme.warning
+            : AppTheme.error;
+    final clampedBias = bias.clamp(-1.0, 1.0);
+
+    return Container(
+      key: const Key('spotter_symmetry_hud_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.64),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'L',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: Colors.white70,
+              ),
+            ),
+            const SizedBox(width: 5),
+            SizedBox(
+              width: 52,
+              height: 12,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Container(
+                    width: 1.5,
+                    height: 8,
+                    color: Colors.white.withValues(alpha: 0.45),
+                  ),
+                  Align(
+                    alignment: Alignment(clampedBias, 0),
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 1.2),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 5),
+            const Text(
+              'R',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: Colors.white70,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              '· $pct%',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                color: accent,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive Post-Set Pro Form Report Card featuring grade badge (`S/A/B/C`),
+/// custom Form Score ring, tempo/symmetry/VBT metrics, anti-cheat demo banner,
+/// and tap-to-inspect rep-by-rep bar breakdown.
+class _PostSetReportSheet extends StatefulWidget {
+  final String exerciseName;
+  final FormScanResult result;
+  final List<String> issues;
+  final VoidCallback onNewSet;
+  final VoidCallback onClose;
+
+  const _PostSetReportSheet({
+    required this.exerciseName,
+    required this.result,
+    required this.issues,
+    required this.onNewSet,
+    required this.onClose,
+  });
+
+  @override
+  State<_PostSetReportSheet> createState() => _PostSetReportSheetState();
+}
+
+class _PostSetReportSheetState extends State<_PostSetReportSheet> {
+  int _selectedRepIndex = 0;
+
+  String get _grade {
+    final score = widget.result.formScore;
+    if (score >= 94) return 'S';
+    if (score >= 86) return 'A';
+    if (score >= 75) return 'B';
+    return 'C';
+  }
+
+  Color get _gradeColor {
+    switch (_grade) {
+      case 'S':
+        return AppTheme.accent;
+      case 'A':
+        return AppTheme.success;
+      case 'B':
+        return AppTheme.warning;
+      default:
+        return AppTheme.error;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    final res = widget.result;
+    final reps = res.repHistory;
+    final safeIdx =
+        reps.isEmpty ? 0 : _selectedRepIndex.clamp(0, reps.length - 1);
+    final selectedRep = reps.isNotEmpty ? reps[safeIdx] : null;
+
+    double? avgEcc;
+    double? avgConc;
+    double? avgSym;
+    if (reps.isNotEmpty) {
+      final eccs = reps.where((r) => r.eccentricSec > 0.05).map((r) => r.eccentricSec).toList();
+      final concs = reps.where((r) => r.concentricSec > 0.05).map((r) => r.concentricSec).toList();
+      final syms = reps.where((r) => r.symmetryPct != null).map((r) => r.symmetryPct!).toList();
+      if (eccs.isNotEmpty) {
+        avgEcc = eccs.reduce((a, b) => a + b) / eccs.length;
+      }
+      if (concs.isNotEmpty) {
+        avgConc = concs.reduce((a, b) => a + b) / concs.length;
+      }
+      if (syms.isNotEmpty) {
+        avgSym = syms.reduce((a, b) => a + b) / syms.length;
+      }
+    }
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header: Form Score Ring + Grade Badge + Exercise Title
+              Row(
+                children: [
+                  SizedBox(
+                    width: 58,
+                    height: 58,
+                    child: CustomPaint(
+                      painter: _ScoreRingPainter(
+                        progress: (res.formScore / 100.0).clamp(0.0, 1.0),
+                        color: _gradeColor,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '${res.formScore}',
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: _gradeColor,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          res.verified
+                              ? 'Serie verificada ✓'
+                              : res.isSimulated
+                                  ? 'Resumen Demo IA'
+                                  : 'Resumen de la serie',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${widget.exerciseName} · ${res.profile.shortLabel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    key: const Key('report_grade_badge'),
+                    width: 44,
+                    height: 44,
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: _gradeColor.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _gradeColor.withValues(alpha: 0.78),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _grade,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          color: _gradeColor,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+
+              if (res.isSimulated) ...[
+                const SizedBox(height: 12),
+                Container(
+                  key: const Key('report_demo_warning'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: AppTheme.warning.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppTheme.warning.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.shield_outlined,
+                        size: 16,
+                        color: AppTheme.warning,
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Demo · No verificable — Graba con cámara real para verificar tu serie y desbloquear XP bonus.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: AppTheme.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _MetricTile(
+                      label: 'REPS',
+                      value: '${res.reps}',
+                      subtitle: 'Completadas',
+                      accent: brand.secondary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _MetricTile(
+                      label: 'TÉCNICA',
+                      value: '${res.formScore}%',
+                      subtitle: res.verified
+                          ? 'Verificada'
+                          : res.isSimulated
+                              ? 'Demo'
+                              : 'Mejorable',
+                      accent: res.formScore >= 85
+                          ? AppTheme.success
+                          : AppTheme.warning,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _MetricTile(
+                      label: 'VBT / RIR',
+                      value: res.avgVelocity > 0
+                          ? res.avgVelocity.toStringAsFixed(2)
+                          : '--',
+                      subtitle: res.estimatedRir != null
+                          ? 'm/s · RIR ~${res.estimatedRir}'
+                          : 'm/s',
+                      accent: brand.primary,
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 8),
+              // Secondary Pro Telemetry Strip: Avg Tempo · Avg L/R Symmetry · Speed Loss
+              Row(
+                children: [
+                  Expanded(
+                    child: _CompactReportStat(
+                      label: 'TEMPO MEDIO',
+                      value: (avgEcc != null || avgConc != null)
+                          ? '${avgEcc?.toStringAsFixed(1) ?? '--'}↓ · ${avgConc?.toStringAsFixed(1) ?? '--'}↑'
+                          : '--',
+                      accent: AppTheme.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactReportStat(
+                      label: 'SIMETRÍA L/R',
+                      value: avgSym != null ? '${avgSym.round()}%' : 'Perfil',
+                      accent: (avgSym ?? 95) >= 90
+                          ? AppTheme.success
+                          : AppTheme.warning,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _CompactReportStat(
+                      label: 'PÉRDIDA VBT',
+                      value: '-${res.velocityLossPct.round()}%',
+                      accent: res.velocityLossPct >= 25
+                          ? AppTheme.warning
+                          : AppTheme.success,
+                    ),
+                  ),
+                ],
+              ),
+
+              if (reps.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Container(
+                  key: const Key('report_rep_breakdown'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'DESGLOSE POR REPETICIÓN',
+                        style: AppTheme.label,
+                      ),
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            for (int i = 0; i < reps.length; i++) ...[
+                              _RepBarChip(
+                                key: Key('report_rep_chip_${reps[i].repNumber}'),
+                                rep: reps[i],
+                                selected: i == safeIdx,
+                                onTap: () =>
+                                    setState(() => _selectedRepIndex = i),
+                              ),
+                              if (i < reps.length - 1) const SizedBox(width: 8),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (selectedRep != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('report_selected_rep_detail'),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppTheme.accent.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    'Rep ${selectedRep.repNumber} · ${selectedRep.score}%',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Ángulo ${selectedRep.minAngle.round()}°',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppTheme.accent,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${selectedRep.eccentricSec.toStringAsFixed(1)}s↓ ${selectedRep.pauseSec.toStringAsFixed(1)}s⏸ ${selectedRep.concentricSec.toStringAsFixed(1)}s↑',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                  if (selectedRep.velocityMs > 0)
+                                    Text(
+                                      '${selectedRep.velocityMs.toStringAsFixed(2)} m/s',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppTheme.success,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  if (selectedRep.symmetryPct != null)
+                                    Text(
+                                      'L/R ${selectedRep.symmetryPct!.round()}%',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppTheme.textSecondary,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                selectedRep.flags.isEmpty
+                                    ? '✓ Repetición limpia y controlada'
+                                    : selectedRep.flags.join(' · '),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: selectedRep.flags.isEmpty
+                                      ? AppTheme.success
+                                      : AppTheme.warning,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppTheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'DIAGNÓSTICO BIOMECÁNICO',
+                      style: AppTheme.label,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      res.feedback,
+                      style: const TextStyle(fontSize: 13.5, height: 1.35),
+                    ),
+                    if (widget.issues.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ...widget.issues.map(
+                        (item) => Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(
+                                Icons.tips_and_updates_rounded,
+                                size: 15,
+                                color: AppTheme.warning,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  item,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onNewSet,
+                      icon: const Icon(Icons.replay_rounded, size: 18),
+                      label: const Text(
+                        'Nueva serie',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: widget.onClose,
+                      icon: const Icon(Icons.check_rounded, size: 18),
+                      label: const Text(
+                        'Guardar y cerrar',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactReportStat extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color accent;
+
+  const _CompactReportStat({
+    required this.label,
+    required this.value,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.6,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: accent,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RepBarChip extends StatelessWidget {
+  final RepReport rep;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _RepBarChip({
+    super.key,
+    required this.rep,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = rep.score >= 88
+        ? AppTheme.success
+        : rep.score >= 75
+            ? AppTheme.warning
+            : AppTheme.error;
+    final barHeight = (16.0 + (rep.score / 100.0) * 32.0).clamp(16.0, 48.0);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.2) : AppTheme.card,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? color : AppTheme.border,
+            width: selected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: 48,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Container(
+                  width: 14,
+                  height: barHeight,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                'R${rep.repNumber}',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  color: selected ? Colors.white : AppTheme.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ScoreRingPainter extends CustomPainter {
+  final double progress;
+  final Color color;
+
+  const _ScoreRingPainter({required this.progress, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.5, size.height * 0.5);
+    final radius = math.min(size.width, size.height) * 0.5 - 4.0;
+    final track = Paint()
+      ..color = Colors.white.withValues(alpha: 0.12)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5.0;
+    final arc = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 5.5;
+    canvas.drawCircle(center, radius, track);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi * 0.5,
+      2.0 * math.pi * progress,
+      false,
+      arc,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScoreRingPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
+}
+
+/// High-performance Pro Biomechanical HUD Skeleton & Bar-Path Painter (v4.0).
 ///
-/// Optimizations:
-/// - Driven directly by `ValueListenable`s via `super(repaint: ...)` (zero widget rebuilds).
-/// - Uses exact `PoseProjection.projectToViewport` (`Preview ↔ ImageAnalysis` center-crop + `BoxFit.cover`).
-/// - Replaces expensive `MaskFilter.blur` with a low-alpha wide under-stroke.
-/// - Reuses hoisted `Paint` instances and caches the angle pill `TextPainter`.
+/// Features:
+/// - Renders smoothed `snapshot.smoothedJoints` in 100% lockstep with bar-path.
+/// - Segment bones color-coded by biomechanical severity (emerald / amber / crimson).
+/// - Translucent protractor joint stress arc (`canvas.drawArc`) at the primary
+///   working joint with a dashed target-depth tick.
+/// - Velocity-colored neon bar-path ribbon (`PathSample` cyan/emerald -> amber -> crimson)
+///   + subtle dashed vertical plumb reference line at `x0` + Rep 1 ghost overlay.
+/// - Zero `MaskFilter.blur` and hoisted reusable `Paint` objects.
 class _SkeletonOverlayPainter extends CustomPainter {
   final ValueListenable<PoseFrame?> frameListenable;
   final ValueListenable<FormAnalysisSnapshot?> snapshotListenable;
@@ -2777,16 +3616,35 @@ class _SkeletonOverlayPainter extends CustomPainter {
 
   // Hoisted reusable Paint objects (zero per-frame allocations)
   final Paint _underStrokePaint = Paint()
-    ..color = AppTheme.accent.withValues(alpha: 0.22)
-    ..strokeWidth = 9.0
+    ..strokeWidth = 8.5
     ..strokeCap = StrokeCap.round;
 
   final Paint _bonePaint = Paint()
-    ..color = AppTheme.accent.withValues(alpha: 0.92)
-    ..strokeWidth = 3.2
+    ..strokeWidth = 3.4
     ..strokeCap = StrokeCap.round;
 
+  final Paint _barGlowPaint = Paint()..strokeCap = StrokeCap.round;
   final Paint _barPathPaint = Paint()..strokeCap = StrokeCap.round;
+
+  final Paint _ghostPathPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.22)
+    ..strokeWidth = 2.0
+    ..strokeCap = StrokeCap.round;
+
+  final Paint _plumbPaint = Paint()
+    ..color = AppTheme.accent.withValues(alpha: 0.28)
+    ..strokeWidth = 1.2
+    ..strokeCap = StrokeCap.round;
+
+  final Paint _arcFillPaint = Paint()..style = PaintingStyle.fill;
+  final Paint _arcStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.0
+    ..strokeCap = StrokeCap.round;
+  final Paint _targetTickPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.72)
+    ..strokeWidth = 1.5
+    ..strokeCap = StrokeCap.round;
 
   final Paint _headFillPaint = Paint()
     ..color = AppTheme.accent.withValues(alpha: 0.16)
@@ -2802,15 +3660,15 @@ class _SkeletonOverlayPainter extends CustomPainter {
   final Paint _jointCenterPaint = Paint()..color = Colors.white;
 
   final Paint _pillBgPaint = Paint()
-    ..color = Colors.black.withValues(alpha: 0.74);
+    ..color = Colors.black.withValues(alpha: 0.76);
 
   final Paint _pillBorderPaint = Paint()
-    ..color = AppTheme.accent.withValues(alpha: 0.72)
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.2;
 
   int? _cachedAngleDeg;
   TextPainter? _cachedTextPainter;
+  double? _lastStableSweepSign;
 
   _SkeletonOverlayPainter({
     required this.frameListenable,
@@ -2835,6 +3693,60 @@ class _SkeletonOverlayPainter extends CustomPainter {
     (JointId.rightKnee, JointId.rightAnkle),
   ];
 
+  static Color _colorForSeverity(CueSeverity sev) => switch (sev) {
+        CueSeverity.good => AppTheme.success,
+        CueSeverity.warn => AppTheme.warning,
+        CueSeverity.error => AppTheme.error,
+      };
+
+  static CueSeverity _worstSeverity(CueSeverity a, CueSeverity b) {
+    if (a == CueSeverity.error || b == CueSeverity.error) {
+      return CueSeverity.error;
+    }
+    if (a == CueSeverity.warn || b == CueSeverity.warn) {
+      return CueSeverity.warn;
+    }
+    return CueSeverity.good;
+  }
+
+  static Color _velocityRibbonColor(double speedNorm) {
+    final s = speedNorm.clamp(0.0, 1.0);
+    if (s >= 0.65) {
+      return Color.lerp(AppTheme.success, AppTheme.accent, (s - 0.65) / 0.35)!;
+    }
+    if (s >= 0.35) {
+      return Color.lerp(AppTheme.warning, AppTheme.success, (s - 0.35) / 0.30)!;
+    }
+    return Color.lerp(AppTheme.error, AppTheme.warning, s / 0.35)!;
+  }
+
+  static (JointId, JointId, JointId) _primaryTriplet(
+    FormProfile profile,
+    bool useLeft,
+  ) {
+    final sh = useLeft ? JointId.leftShoulder : JointId.rightShoulder;
+    final el = useLeft ? JointId.leftElbow : JointId.rightElbow;
+    final wr = useLeft ? JointId.leftWrist : JointId.rightWrist;
+    final hi = useLeft ? JointId.leftHip : JointId.rightHip;
+    final kn = useLeft ? JointId.leftKnee : JointId.rightKnee;
+    final an = useLeft ? JointId.leftAnkle : JointId.rightAnkle;
+
+    return switch (profile) {
+      FormProfile.squat ||
+      FormProfile.legExtension ||
+      FormProfile.legCurl =>
+        (hi, kn, an),
+      FormProfile.deadlift || FormProfile.hipThrust => (sh, hi, kn),
+      FormProfile.plankCore => (sh, hi, an),
+      FormProfile.lateralRaise => (hi, sh, el),
+      FormProfile.press ||
+      FormProfile.curl ||
+      FormProfile.pushupDip ||
+      FormProfile.pull =>
+        (sh, el, wr),
+    };
+  }
+
   Offset _project(PoseFrame frame, double nx, double ny, Size viewSize) {
     return PoseProjection.projectToViewport(
       nx: nx,
@@ -2846,6 +3758,32 @@ class _SkeletonOverlayPainter extends CustomPainter {
       previewWidth: frame.previewWidth,
       previewHeight: frame.previewHeight,
     );
+  }
+
+  void _drawDashedLine(
+    Canvas canvas,
+    Offset start,
+    Offset end,
+    Paint paint, {
+    double dashLen = 6.0,
+    double gapLen = 5.0,
+  }) {
+    final dx = end.dx - start.dx;
+    final dy = end.dy - start.dy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1e-3) return;
+    final ux = dx / dist;
+    final uy = dy / dist;
+    double cursor = 0.0;
+    while (cursor < dist) {
+      final segEnd = math.min(cursor + dashLen, dist);
+      canvas.drawLine(
+        Offset(start.dx + ux * cursor, start.dy + uy * cursor),
+        Offset(start.dx + ux * segEnd, start.dy + uy * segEnd),
+        paint,
+      );
+      cursor += dashLen + gapLen;
+    }
   }
 
   TextPainter _anglePainterFor(int degrees) {
@@ -2874,36 +3812,159 @@ class _SkeletonOverlayPainter extends CustomPainter {
     if (frame == null) return;
     final snapshot = snapshotListenable.value;
 
+    // Lockstep joints: render smoothed joints when available so skeleton & bar-path never detach
+    final joints = (snapshot != null && snapshot.smoothedJoints.isNotEmpty)
+        ? snapshot.smoothedJoints
+        : frame.joints;
+
     Offset toPx(PosePoint p) => _project(frame, p.x, p.y, size);
 
-    // 1. Draw glowing bar-path / tracking trail (reusing hoisted Paint)
-    final pathPoints = snapshot?.barPath ?? const <Offset>[];
-    if (pathPoints.length >= 2) {
-      for (int i = 1; i < pathPoints.length; i++) {
-        final t = i / pathPoints.length;
-        final p0 = _project(frame, pathPoints[i - 1].dx, pathPoints[i - 1].dy, size);
-        final p1 = _project(frame, pathPoints[i].dx, pathPoints[i].dy, size);
-        _barPathPaint
-          ..color = Color.lerp(brandPrimary, AppTheme.accent, t)!
-              .withValues(alpha: t * 0.85)
-          ..strokeWidth = 2.0 + t * 3.0;
-        canvas.drawLine(p0, p1, _barPathPaint);
+    // 1A. Subtle dashed vertical plumb reference line at rep start x0
+    final plumbX = snapshot?.repStartAnchorNormX;
+    if (plumbX != null) {
+      final topPt = _project(frame, plumbX, 0.16, size);
+      final botPt = _project(frame, plumbX, 0.84, size);
+      _drawDashedLine(canvas, topPt, botPt, _plumbPaint, dashLen: 5, gapLen: 6);
+    }
+
+    // 1B. Faint Rep 1 ghost bar-path overlay for visual consistency comparison
+    final ghost = snapshot?.rep1GhostPath ?? const <PathSample>[];
+    if ((snapshot?.reps ?? 0) >= 1 && ghost.length >= 2) {
+      for (int i = 1; i < ghost.length; i++) {
+        final p0 = _project(frame, ghost[i - 1].normPos.dx, ghost[i - 1].normPos.dy, size);
+        final p1 = _project(frame, ghost[i].normPos.dx, ghost[i].normPos.dy, size);
+        canvas.drawLine(p0, p1, _ghostPathPaint);
       }
     }
 
-    // 2. Draw skeleton bones with GPU-friendly low-alpha under-stroke (no MaskFilter.blur)
+    // 1C. Velocity-colored neon bar-path ribbon (cyan/emerald -> amber -> crimson)
+    final samples = snapshot?.pathSamples ?? const <PathSample>[];
+    if (samples.length >= 2) {
+      for (int i = 1; i < samples.length; i++) {
+        final t = i / samples.length;
+        final s = samples[i];
+        final p0 = _project(frame, samples[i - 1].normPos.dx, samples[i - 1].normPos.dy, size);
+        final p1 = _project(frame, s.normPos.dx, s.normPos.dy, size);
+        final ribbonColor = _velocityRibbonColor(s.speedNorm);
+        _barGlowPaint
+          ..color = ribbonColor.withValues(alpha: t * 0.28)
+          ..strokeWidth = 5.5 + t * 3.0;
+        _barPathPaint
+          ..color = ribbonColor.withValues(alpha: 0.30 + t * 0.68)
+          ..strokeWidth = 2.0 + t * 2.6;
+        canvas.drawLine(p0, p1, _barGlowPaint);
+        canvas.drawLine(p0, p1, _barPathPaint);
+      }
+      final tip = samples.last;
+      final tipPx = _project(frame, tip.normPos.dx, tip.normPos.dy, size);
+      final tipColor = _velocityRibbonColor(tip.speedNorm);
+      _jointHaloPaint.color = tipColor.withValues(alpha: 0.38);
+      _jointCorePaint.color = tipColor;
+      canvas.drawCircle(tipPx, 7.5, _jointHaloPaint);
+      canvas.drawCircle(tipPx, 3.8, _jointCorePaint);
+    } else {
+      final pathPoints = snapshot?.barPath ?? const <Offset>[];
+      if (pathPoints.length >= 2) {
+        for (int i = 1; i < pathPoints.length; i++) {
+          final t = i / pathPoints.length;
+          final p0 = _project(frame, pathPoints[i - 1].dx, pathPoints[i - 1].dy, size);
+          final p1 = _project(frame, pathPoints[i].dx, pathPoints[i].dy, size);
+          _barPathPaint
+            ..color = Color.lerp(brandPrimary, AppTheme.accent, t)!
+                .withValues(alpha: t * 0.85)
+            ..strokeWidth = 2.0 + t * 3.0;
+          canvas.drawLine(p0, p1, _barPathPaint);
+        }
+      }
+    }
+
+    // 2. Protractor joint stress arc + dashed target-depth tick at primary working joint
+    final states = snapshot?.jointStates ?? const <JointId, CueSeverity>{};
+    if (snapshot != null) {
+      final useLeft = snapshot.activeSideIsLeft;
+      final triplet = _primaryTriplet(profile, useLeft);
+      final ptA = joints[triplet.$1];
+      final ptV = joints[triplet.$2];
+      final ptC = joints[triplet.$3] ??
+          (profile == FormProfile.plankCore
+              ? joints[useLeft ? JointId.leftKnee : JointId.rightKnee]
+              : null);
+      if (ptA != null && ptV != null && ptC != null) {
+        final pA = toPx(ptA);
+        final pV = toPx(ptV);
+        final pC = toPx(ptC);
+        final angleA = math.atan2(pA.dy - pV.dy, pA.dx - pV.dx);
+        final angleC = math.atan2(pC.dy - pV.dy, pC.dx - pV.dx);
+        double sweep = angleC - angleA;
+        while (sweep > math.pi) {
+          sweep -= 2.0 * math.pi;
+        }
+        while (sweep < -math.pi) {
+          sweep += 2.0 * math.pi;
+        }
+        // Stabilize flexion side near straight-limb lockout (~170°-180°) so 1px
+        // jitter across collinearity never flips the protractor arc 180° backwards!
+        const stableLimitRad = 170.0 * math.pi / 180.0;
+        if (sweep.abs() < stableLimitRad && sweep.abs() > 0.08) {
+          _lastStableSweepSign = sweep >= 0 ? 1.0 : -1.0;
+        } else if (_lastStableSweepSign != null &&
+            ((sweep >= 0 ? 1.0 : -1.0) != _lastStableSweepSign)) {
+          sweep = _lastStableSweepSign! * sweep.abs();
+        }
+        final jointColor = _colorForSeverity(states[triplet.$2] ?? CueSeverity.good);
+        const arcRadius = 28.0;
+        final arcRect = Rect.fromCircle(center: pV, radius: arcRadius);
+        _arcFillPaint.color = jointColor.withValues(alpha: 0.22);
+        _arcStrokePaint.color = jointColor.withValues(alpha: 0.88);
+        canvas.drawArc(arcRect, angleA, sweep, true, _arcFillPaint);
+        canvas.drawArc(arcRect, angleA, sweep, false, _arcStrokePaint);
+
+        // Dashed target-depth tick at profile's target angle
+        final targetRad =
+            FormAnalyzer.targetDepthAngleFor(profile) * math.pi / 180.0;
+        final sign = _lastStableSweepSign ?? (sweep >= 0 ? 1.0 : -1.0);
+        final targetAngle = angleA + sign * targetRad;
+        final tickStart = Offset(
+          pV.dx + (arcRadius - 8.0) * math.cos(targetAngle),
+          pV.dy + (arcRadius - 8.0) * math.sin(targetAngle),
+        );
+        final tickEnd = Offset(
+          pV.dx + (arcRadius + 10.0) * math.cos(targetAngle),
+          pV.dy + (arcRadius + 10.0) * math.sin(targetAngle),
+        );
+        _drawDashedLine(
+          canvas,
+          tickStart,
+          tickEnd,
+          _targetTickPaint,
+          dashLen: 3.5,
+          gapLen: 3.0,
+        );
+      }
+    }
+
+    // 3. Draw severity-color-coded skeleton bones (emerald / amber / crimson)
     for (final (aId, bId) in _bones) {
-      final a = frame[aId];
-      final b = frame[bId];
+      final a = joints[aId];
+      final b = joints[bId];
       if (a == null || b == null) continue;
       final pa = toPx(a);
       final pb = toPx(b);
+      final segSev = _worstSeverity(
+        states[aId] ?? CueSeverity.good,
+        states[bId] ?? CueSeverity.good,
+      );
+      final segColor = segSev == CueSeverity.good
+          ? Color.lerp(AppTheme.success, AppTheme.accent, 0.35)!
+          : _colorForSeverity(segSev);
+      _underStrokePaint.color = segColor.withValues(alpha: 0.22);
+      _bonePaint.color = segColor.withValues(alpha: 0.92);
       canvas.drawLine(pa, pb, _underStrokePaint);
       canvas.drawLine(pa, pb, _bonePaint);
     }
 
     // Head ring
-    final nose = frame[JointId.nose];
+    final nose = joints[JointId.nose];
     if (nose != null) {
       final center = toPx(nose);
       final radius = math.min(size.width, size.height) * 0.04;
@@ -2911,17 +3972,12 @@ class _SkeletonOverlayPainter extends CustomPainter {
       canvas.drawCircle(center, radius, _headStrokePaint);
     }
 
-    // 3. Draw color-coded joints
-    final states = snapshot?.jointStates ?? const <JointId, CueSeverity>{};
-    frame.joints.forEach((id, pt) {
+    // 4. Draw color-coded joints
+    joints.forEach((id, pt) {
       if (id == JointId.nose) return;
       final pos = toPx(pt);
       final sev = states[id] ?? CueSeverity.good;
-      final color = switch (sev) {
-        CueSeverity.good => AppTheme.success,
-        CueSeverity.warn => AppTheme.warning,
-        CueSeverity.error => AppTheme.error,
-      };
+      final color = _colorForSeverity(sev);
       _jointHaloPaint.color = color.withValues(alpha: 0.28);
       _jointCorePaint.color = color;
       canvas.drawCircle(pos, 8.5, _jointHaloPaint);
@@ -2929,20 +3985,12 @@ class _SkeletonOverlayPainter extends CustomPainter {
       canvas.drawCircle(pos, 2.2, _jointCenterPaint);
     });
 
-    // 4. Draw live angle callout badge anchored to the EXACT tracked active side
+    // 5. Draw live angle callout badge anchored to exact tracked primary working joint
     if (snapshot != null) {
       final useLeft = snapshot.activeSideIsLeft;
-      final primaryId = switch (profile) {
-        FormProfile.squat => useLeft ? JointId.leftKnee : JointId.rightKnee,
-        FormProfile.deadlift => useLeft ? JointId.leftHip : JointId.rightHip,
-        _ => useLeft ? JointId.leftElbow : JointId.rightElbow,
-      };
-      final fallbackId = switch (profile) {
-        FormProfile.squat => useLeft ? JointId.rightKnee : JointId.leftKnee,
-        FormProfile.deadlift => useLeft ? JointId.rightHip : JointId.leftHip,
-        _ => useLeft ? JointId.rightElbow : JointId.leftElbow,
-      };
-      final anchor = frame[primaryId] ?? frame[fallbackId];
+      final primaryId = _primaryTriplet(profile, useLeft).$2;
+      final fallbackId = _primaryTriplet(profile, !useLeft).$2;
+      final anchor = joints[primaryId] ?? joints[fallbackId];
       if (anchor != null) {
         final rawPt = toPx(anchor) + const Offset(14, -18);
         final tp = _anglePainterFor(snapshot.primaryAngle.round());
@@ -2954,6 +4002,8 @@ class _SkeletonOverlayPainter extends CustomPainter {
             .toDouble();
         final pt = Offset(clampedX, clampedY);
 
+        final badgeColor = _colorForSeverity(states[primaryId] ?? CueSeverity.good);
+        _pillBorderPaint.color = badgeColor.withValues(alpha: 0.78);
         final bgRect = RRect.fromRectAndRadius(
           Rect.fromLTWH(pt.dx - 6, pt.dy - 3, tp.width + 12, tp.height + 6),
           const Radius.circular(8),

@@ -9,6 +9,7 @@ import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.common.util.OneRMCalculator;
 import com.carvigym.api.common.util.PaginationUtils;
 import com.carvigym.api.exercise.entity.Exercise;
+import com.carvigym.api.exercise.entity.MuscleGroup;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.gamification.service.BadgeService;
 import com.carvigym.api.gamification.service.ChallengeService;
@@ -26,6 +27,7 @@ import com.carvigym.api.routine.entity.Routine;
 import com.carvigym.api.routine.repository.RoutineRepository;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.workout.dto.*;
+import com.carvigym.api.workout.entity.SetType;
 import com.carvigym.api.workout.entity.Workout;
 import com.carvigym.api.workout.entity.WorkoutSet;
 import com.carvigym.api.workout.repository.WorkoutRepository;
@@ -39,13 +41,17 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
-import java.util.List;
+import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class WorkoutService {
+
+    public static final int MAX_SETS_PER_WORKOUT = 80;
+    public static final int MAX_HISTORY_BATCH_EXERCISES = 50;
+    private static final Pattern SUPERSET_GROUP_PATTERN = Pattern.compile("^[A-Z]$");
 
     private final WorkoutRepository workoutRepository;
     private final WorkoutSetRepository workoutSetRepository;
@@ -71,9 +77,10 @@ public class WorkoutService {
         if (request != null && request.getRoutineId() != null) {
             routine = routineRepository.findById(request.getRoutineId())
                     .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada"));
-            boolean allowed = routine.getCreator().getId().equals(user.getId())
+            boolean isClubTemplate = Boolean.TRUE.equals(routine.getIsClubTemplate()) && routine.getOrganization() != null;
+            boolean allowed = (!isClubTemplate && routine.getCreator().getId().equals(user.getId()))
                     || Boolean.TRUE.equals(routine.getIsPublic())
-                    || (Boolean.TRUE.equals(routine.getIsClubTemplate()) && routine.getOrganization() != null
+                    || (isClubTemplate
                     && organizationMemberRepository.existsByOrganizationIdAndUserId(
                     routine.getOrganization().getId(), user.getId()));
             if (!allowed) {
@@ -81,11 +88,12 @@ public class WorkoutService {
             }
         }
 
+        String notes = request != null ? normalizeNotes(request.getNotes(), 500) : null;
         Workout workout = Workout.builder()
                 .user(user)
                 .routine(routine)
                 .startedAt(LocalDateTime.now())
-                .notes(request != null ? request.getNotes() : null)
+                .notes(notes)
                 .isLive(request != null && Boolean.TRUE.equals(request.getIsLive()))
                 .totalVolume(0.0)
                 .build();
@@ -106,22 +114,21 @@ public class WorkoutService {
         if (workout.getFinishedAt() != null) {
             throw new BadRequestException("Este entrenamiento ya está finalizado");
         }
-        if (workout.getSets().isEmpty()) {
-            throw new BadRequestException("Registra al menos una serie antes de terminar");
+        boolean hasWorkingSet = workout.getSets().stream().anyMatch(WorkoutSet::isWorkingSet);
+        if (!hasWorkingSet) {
+            throw new BadRequestException("Registra al menos una serie efectiva antes de terminar");
         }
 
         boolean wasLive = Boolean.TRUE.equals(workout.getIsLive());
         workout.setFinishedAt(LocalDateTime.now());
         if (notes != null) {
-            workout.setNotes(notes.trim());
+            workout.setNotes(normalizeNotes(notes, 500));
         }
 
         long durationSeconds = Math.max(0, java.time.Duration.between(workout.getStartedAt(), workout.getFinishedAt()).getSeconds());
         workout.setDurationMinutes((int) (durationSeconds / 60));
 
-        double totalVolume = workout.getSets().stream()
-                .mapToDouble(s -> s.getWeight() * s.getReps())
-                .sum();
+        double totalVolume = computeWorkingVolume(workout.getSets());
         workout.setTotalVolume(totalVolume);
         workout.setIsLive(false);
 
@@ -129,9 +136,11 @@ public class WorkoutService {
 
         streakService.updateStreak(user.getId());
 
-        List<com.carvigym.api.exercise.entity.MuscleGroup> muscleGroups = workout.getSets().stream()
+        List<MuscleGroup> muscleGroups = workout.getSets().stream()
+                .filter(WorkoutSet::isWorkingSet)
                 .map(s -> s.getExercise().getMuscleGroup())
                 .distinct()
+                .sorted(Comparator.comparing(Enum::name))
                 .collect(Collectors.toList());
         if (!muscleGroups.isEmpty()) {
             rankingService.recalculateRanks(user.getId(), muscleGroups);
@@ -150,7 +159,7 @@ public class WorkoutService {
             ProgramService.AutoCompleteOutcome programAward = programService.awardProgramMilestoneXp(user, programMarked);
             int programXp = programAward.totalXp();
             if (programXp > 0 && xpAward != null) {
-                List<XpItemDTO> updatedItems = new java.util.ArrayList<>(xpAward.getItems());
+                List<XpItemDTO> updatedItems = new ArrayList<>(xpAward.getItems());
                 if (programAward.dayXp() > 0) {
                     updatedItems.add(new XpItemDTO("Sesión de mesociclo completada", programAward.dayXp()));
                 }
@@ -174,7 +183,7 @@ public class WorkoutService {
         BossHitDTO bossHit = bossFightService.applyWorkoutDamage(workout, prCount);
 
         if (bossHit != null && bossHit.isJustDefeated() && bossHit.getRewardXp() > 0 && xpAward != null) {
-            List<XpItemDTO> updatedItems = new java.util.ArrayList<>(xpAward.getItems());
+            List<XpItemDTO> updatedItems = new ArrayList<>(xpAward.getItems());
             updatedItems.add(new XpItemDTO("Boss semanal derrotado", bossHit.getRewardXp()));
             long updatedTotalXp = xpAward.getLevel().getTotalXp() + bossHit.getRewardXp();
             LevelDTO updatedLevel = ProgressService.levelOf(updatedTotalXp);
@@ -208,15 +217,24 @@ public class WorkoutService {
         if (workout.getFinishedAt() != null) {
             throw new BadRequestException("No se pueden añadir sets a un entrenamiento finalizado");
         }
+        if (workout.getSets().size() >= MAX_SETS_PER_WORKOUT) {
+            throw new BadRequestException("Has alcanzado el límite máximo de " + MAX_SETS_PER_WORKOUT + " series por entrenamiento");
+        }
         if (request.getWeight() == null || !Double.isFinite(request.getWeight())) {
             throw new BadRequestException("El peso debe ser un número válido");
         }
         if (request.getAvgVelocity() != null && !Double.isFinite(request.getAvgVelocity())) {
             throw new BadRequestException("La velocidad media debe ser un número válido");
         }
+        validateRpe(request.getRpe());
+        String supersetGroup = normalizeSupersetGroup(request.getSupersetGroup());
+        String setNotes = normalizeNotes(request.getNotes(), 255);
 
         Exercise exercise = exerciseRepository.findById(request.getExerciseId())
                 .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
+        if (Boolean.TRUE.equals(exercise.getArchived())) {
+            throw new BadRequestException("Este ejercicio ha sido archivado");
+        }
         if (!Boolean.TRUE.equals(exercise.getIsDefault())
                 && (exercise.getCreatedBy() == null || !exercise.getCreatedBy().getId().equals(user.getId()))) {
             throw new ForbiddenException("No tienes acceso a este ejercicio");
@@ -228,7 +246,10 @@ public class WorkoutService {
                 .max()
                 .orElse(0) + 1;
 
-        double estimated1RM = OneRMCalculator.calculate(request.getWeight(), request.getReps());
+        SetType setType = request.getSetType() != null ? request.getSetType() : SetType.NORMAL;
+        Double estimated1RM = setType.isWorkingSet()
+                ? OneRMCalculator.calculate(request.getWeight(), request.getReps())
+                : null;
         boolean verified = request.getFormScore() != null && request.getFormScore() >= 85;
         String feedback = request.getFormFeedback() != null && !request.getFormFeedback().isBlank()
                 ? request.getFormFeedback().trim()
@@ -241,6 +262,9 @@ public class WorkoutService {
                 .weight(request.getWeight())
                 .reps(request.getReps())
                 .rpe(request.getRpe())
+                .setType(setType)
+                .supersetGroup(supersetGroup)
+                .notes(setNotes)
                 .estimated1RM(estimated1RM)
                 .formScore(request.getFormScore())
                 .verified(verified)
@@ -251,8 +275,7 @@ public class WorkoutService {
 
         workoutSet = workoutSetRepository.save(workoutSet);
         workout.getSets().add(workoutSet);
-        double currentVolume = workout.getTotalVolume() != null ? workout.getTotalVolume() : 0.0;
-        workout.setTotalVolume(currentVolume + (workoutSet.getWeight() * workoutSet.getReps()));
+        workout.setTotalVolume(computeWorkingVolume(workout.getSets()));
         workoutRepository.save(workout);
 
         if (Boolean.TRUE.equals(workout.getIsLive())) {
@@ -262,6 +285,73 @@ public class WorkoutService {
         }
 
         return toSetDTO(workoutSet);
+    }
+
+    @Transactional
+    public WorkoutSetDTO updateSet(Long workoutId, Long setId, WorkoutSetUpdateRequest request, User user) {
+        Workout workout = getWorkoutForUserForUpdate(workoutId, user.getId());
+
+        if (workout.getFinishedAt() != null) {
+            throw new BadRequestException("No se pueden editar sets de un entrenamiento finalizado");
+        }
+
+        WorkoutSet set = workoutSetRepository.findById(setId)
+                .orElseThrow(() -> new ResourceNotFoundException("Set no encontrado"));
+        if (!set.getWorkout().getId().equals(workoutId)) {
+            throw new BadRequestException("El set no pertenece a este entrenamiento");
+        }
+
+        if (request.getWeight() != null) {
+            if (!Double.isFinite(request.getWeight()) || request.getWeight() < 0.0 || request.getWeight() > 600.0) {
+                throw new BadRequestException("El peso debe estar entre 0 y 600 kg");
+            }
+            set.setWeight(request.getWeight());
+        }
+        if (request.getReps() != null) {
+            if (request.getReps() < 1 || request.getReps() > 200) {
+                throw new BadRequestException("Las repeticiones deben estar entre 1 y 200");
+            }
+            set.setReps(request.getReps());
+        }
+        if (request.getAvgVelocity() != null) {
+            if (!Double.isFinite(request.getAvgVelocity()) || request.getAvgVelocity() < 0.0 || request.getAvgVelocity() > 10.0) {
+                throw new BadRequestException("La velocidad media debe ser un número válido");
+            }
+            set.setAvgVelocity(request.getAvgVelocity());
+        }
+        validateRpe(request.getRpe());
+        set.setRpe(request.getRpe());
+
+        if (request.getSetType() != null) {
+            set.setSetType(request.getSetType());
+        }
+        set.setSupersetGroup(normalizeSupersetGroup(request.getSupersetGroup()));
+        set.setNotes(normalizeNotes(request.getNotes(), 255));
+
+        if (request.getFormScore() != null) {
+            set.setFormScore(request.getFormScore());
+            set.setVerified(request.getFormScore() >= 85);
+        }
+        if (request.getFormFeedback() != null) {
+            set.setFormFeedback(request.getFormFeedback().isBlank() ? null : request.getFormFeedback().trim());
+        }
+
+        set.setEstimated1RM(set.isWorkingSet()
+                ? OneRMCalculator.calculate(set.getWeight(), set.getReps())
+                : null);
+
+        renumberExerciseSets(workout, set.getExercise().getId());
+        workout.setTotalVolume(computeWorkingVolume(workout.getSets()));
+        set = workoutSetRepository.saveAndFlush(set);
+        workoutRepository.save(workout);
+
+        if (Boolean.TRUE.equals(workout.getIsLive())) {
+            Long userId = user.getId();
+            LiveUpdateDTO update = liveWorkoutService.buildSetUpdatedUpdate(workout, set, user);
+            runAfterCommit(() -> liveWorkoutService.sendUpdate(userId, update));
+        }
+
+        return toSetDTO(set);
     }
 
     @Transactional
@@ -294,24 +384,151 @@ public class WorkoutService {
             throw new BadRequestException("El set no pertenece a este entrenamiento");
         }
 
-        double setVolume = set.getWeight() * set.getReps();
+        Long exerciseId = set.getExercise().getId();
+        boolean wasLive = Boolean.TRUE.equals(workout.getIsLive());
         workout.getSets().removeIf(s -> s.getId().equals(setId));
-        double currentVolume = workout.getTotalVolume() != null ? workout.getTotalVolume() : 0.0;
-        workout.setTotalVolume(Math.max(0.0, currentVolume - setVolume));
         workoutSetRepository.delete(set);
+        renumberExerciseSets(workout, exerciseId);
+        workout.setTotalVolume(computeWorkingVolume(workout.getSets()));
         workoutRepository.save(workout);
+
+        if (wasLive) {
+            Long userId = user.getId();
+            LiveUpdateDTO update = liveWorkoutService.buildSetDeletedUpdate(workout, set, user);
+            runAfterCommit(() -> liveWorkoutService.sendUpdate(userId, update));
+        }
     }
 
     @Transactional(readOnly = true)
     public PagedResponse<WorkoutSummaryDTO> getWorkoutHistory(Long userId, int page, int size) {
         Page<Workout> workouts = workoutRepository.findCompletedByUserId(userId, PaginationUtils.of(page, size));
+        List<Workout> items = workouts.getContent();
 
-        List<WorkoutSummaryDTO> content = workouts.getContent().stream()
-                .map(this::toSummaryDTO)
+        Map<Long, int[]> statsByWorkout = new HashMap<>();
+        if (!items.isEmpty()) {
+            List<Long> ids = items.stream().map(Workout::getId).toList();
+            for (Object[] row : workoutSetRepository.summarizeByWorkoutIds(ids)) {
+                long wid = ((Number) row[0]).longValue();
+                int working = row[1] != null ? ((Number) row[1]).intValue() : 0;
+                int warmup = row[2] != null ? ((Number) row[2]).intValue() : 0;
+                int exercises = row[3] != null ? ((Number) row[3]).intValue() : 0;
+                statsByWorkout.put(wid, new int[]{working, warmup, exercises});
+            }
+        }
+
+        List<WorkoutSummaryDTO> content = items.stream()
+                .map(w -> {
+                    int[] counts = statsByWorkout.getOrDefault(w.getId(), new int[]{0, 0, 0});
+                    return WorkoutSummaryDTO.builder()
+                            .id(w.getId())
+                            .startedAt(w.getStartedAt())
+                            .finishedAt(w.getFinishedAt())
+                            .durationMinutes(w.getDurationMinutes())
+                            .totalVolume(w.getTotalVolume())
+                            .workingSetsCount(counts[0])
+                            .warmupSetsCount(counts[1])
+                            .totalSets(counts[0] + counts[1])
+                            .exerciseCount(counts[2])
+                            .routineId(w.getRoutine() != null ? w.getRoutine().getId() : null)
+                            .routineName(w.getRoutine() != null ? w.getRoutine().getName() : null)
+                            .build();
+                })
                 .collect(Collectors.toList());
 
         return new PagedResponse<>(content, workouts.getNumber(), workouts.getSize(),
                 workouts.getTotalElements(), workouts.getTotalPages(), workouts.isLast());
+    }
+
+    @Transactional(readOnly = true)
+    public Map<Long, List<ExerciseSessionHistoryDTO>> getBatchExerciseHistory(Long userId, List<Long> exerciseIds, int sessions) {
+        int safeSessions = Math.max(1, Math.min(10, sessions));
+        if (exerciseIds == null || exerciseIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> uniqueIds = exerciseIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (uniqueIds.size() > MAX_HISTORY_BATCH_EXERCISES) {
+            throw new BadRequestException("Máximo " + MAX_HISTORY_BATCH_EXERCISES + " ejercicios por consulta de historial");
+        }
+        if (uniqueIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<Long, List<ExerciseSessionHistoryDTO>> result = new LinkedHashMap<>();
+        for (Long id : uniqueIds) {
+            result.put(id, new ArrayList<>());
+        }
+
+        List<WorkoutSet> sets = workoutSetRepository.findFinishedSetsByUserAndExercisesOrderByRecent(userId, uniqueIds);
+        // Group sets by exerciseId -> workoutId preserving finishedAt DESC order
+        Map<Long, LinkedHashMap<Long, List<WorkoutSet>>> grouped = new HashMap<>();
+        for (WorkoutSet s : sets) {
+            Long exId = s.getExercise().getId();
+            Long wId = s.getWorkout().getId();
+            LinkedHashMap<Long, List<WorkoutSet>> byWorkout = grouped.computeIfAbsent(exId, k -> new LinkedHashMap<>());
+            if (!byWorkout.containsKey(wId) && byWorkout.size() >= safeSessions) {
+                continue;
+            }
+            byWorkout.computeIfAbsent(wId, k -> new ArrayList<>()).add(s);
+        }
+
+        for (Long exId : uniqueIds) {
+            LinkedHashMap<Long, List<WorkoutSet>> byWorkout = grouped.get(exId);
+            if (byWorkout == null || byWorkout.isEmpty()) continue;
+            List<ExerciseSessionHistoryDTO> historyList = result.get(exId);
+            for (List<WorkoutSet> sessionSets : byWorkout.values()) {
+                Workout w = sessionSets.get(0).getWorkout();
+                Double bestWorking1RM = null;
+                double workingVolume = 0.0;
+                List<ExerciseSessionSetDTO> setDTOs = new ArrayList<>(sessionSets.size());
+                for (WorkoutSet ws : sessionSets) {
+                    if (ws.isWorkingSet()) {
+                        workingVolume += ws.getWeight() * ws.getReps();
+                        if (ws.getEstimated1RM() != null) {
+                            bestWorking1RM = bestWorking1RM == null
+                                    ? ws.getEstimated1RM()
+                                    : Math.max(bestWorking1RM, ws.getEstimated1RM());
+                        }
+                    }
+                    setDTOs.add(ExerciseSessionSetDTO.builder()
+                            .id(ws.getId())
+                            .setNumber(ws.getSetNumber())
+                            .weight(ws.getWeight())
+                            .reps(ws.getReps())
+                            .rpe(ws.getRpe())
+                            .setType(ws.getSetType() != null ? ws.getSetType() : SetType.NORMAL)
+                            .estimated1RM(ws.getEstimated1RM())
+                            .supersetGroup(ws.getSupersetGroup())
+                            .notes(ws.getNotes())
+                            .verified(Boolean.TRUE.equals(ws.getVerified()))
+                            .formScore(ws.getFormScore())
+                            .build());
+                }
+                historyList.add(ExerciseSessionHistoryDTO.builder()
+                        .workoutId(w.getId())
+                        .date(w.getFinishedAt() != null ? w.getFinishedAt() : w.getStartedAt())
+                        .workoutNotes(w.getNotes())
+                        .bestWorking1RM(bestWorking1RM != null ? Math.round(bestWorking1RM * 10.0) / 10.0 : null)
+                        .workingVolume(Math.round(workingVolume * 10.0) / 10.0)
+                        .sets(setDTOs)
+                        .build());
+            }
+        }
+        return result;
+    }
+
+    @Transactional(readOnly = true)
+    public List<ExerciseSessionHistoryDTO> getExerciseHistory(Long userId, Long exerciseId, int sessions) {
+        Exercise exercise = exerciseRepository.findById(exerciseId)
+                .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
+        if (!Boolean.TRUE.equals(exercise.getIsDefault())
+                && (exercise.getCreatedBy() == null || !exercise.getCreatedBy().getId().equals(userId))) {
+            throw new ForbiddenException("No tienes acceso a este ejercicio");
+        }
+        return getBatchExerciseHistory(userId, List.of(exerciseId), sessions)
+                .getOrDefault(exerciseId, List.of());
     }
 
     @Transactional(readOnly = true)
@@ -321,7 +538,7 @@ public class WorkoutService {
     }
 
     @Transactional(readOnly = true)
-    public java.util.Optional<WorkoutDTO> getActiveWorkout(User user) {
+    public Optional<WorkoutDTO> getActiveWorkout(User user) {
         return workoutRepository.findActiveWorkout(user.getId()).map(this::toDTO);
     }
 
@@ -329,7 +546,7 @@ public class WorkoutService {
     public WorkoutDTO getTodayWorkout(User user) {
         LocalDate today = LocalDate.now();
         LocalDateTime start = today.atStartOfDay();
-        LocalDateTime end = today.atTime(LocalTime.of(23, 59, 59, 999_000_000));
+        LocalDateTime end = today.plusDays(1).atStartOfDay();
 
         List<Workout> workouts = workoutRepository.findByUserIdAndDateRange(user.getId(), start, end);
         if (workouts.isEmpty()) {
@@ -360,6 +577,54 @@ public class WorkoutService {
         return workout;
     }
 
+    private static void validateRpe(Double rpe) {
+        if (rpe == null) return;
+        if (!Double.isFinite(rpe) || rpe < 1.0 || rpe > 10.0
+                || Math.abs(rpe * 2.0 - Math.round(rpe * 2.0)) >= 1e-6) {
+            throw new BadRequestException("El RPE debe estar entre 1.0 y 10.0 en incrementos de 0.5");
+        }
+    }
+
+    public static String normalizeSupersetGroup(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        if (!SUPERSET_GROUP_PATTERN.matcher(trimmed).matches()) {
+            throw new BadRequestException("El grupo de superserie debe ser una única letra mayúscula (A-Z)");
+        }
+        return trimmed;
+    }
+
+    private static String normalizeNotes(String raw, int maxLen) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.length() > maxLen) {
+            throw new BadRequestException("Las notas no pueden superar los " + maxLen + " caracteres");
+        }
+        return trimmed;
+    }
+
+    private static double computeWorkingVolume(List<WorkoutSet> sets) {
+        return sets.stream()
+                .filter(WorkoutSet::isWorkingSet)
+                .mapToDouble(s -> s.getWeight() * s.getReps())
+                .sum();
+    }
+
+    private static void renumberExerciseSets(Workout workout, Long exerciseId) {
+        List<WorkoutSet> exSets = workout.getSets().stream()
+                .filter(s -> s.getExercise().getId().equals(exerciseId))
+                .sorted(Comparator.comparingInt(WorkoutSet::getSetNumber)
+                        .thenComparing(WorkoutSet::getCompletedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(s -> s.getId() != null ? s.getId() : Long.MAX_VALUE))
+                .toList();
+        int num = 1;
+        for (WorkoutSet s : exSets) {
+            s.setSetNumber(num++);
+        }
+    }
+
     private void runAfterCommit(Runnable action) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -377,6 +642,8 @@ public class WorkoutService {
         List<WorkoutSetDTO> sets = workout.getSets().stream()
                 .map(this::toSetDTO)
                 .collect(Collectors.toList());
+        int workingSets = (int) workout.getSets().stream().filter(WorkoutSet::isWorkingSet).count();
+        int warmupSets = workout.getSets().size() - workingSets;
 
         return WorkoutDTO.builder()
                 .id(workout.getId())
@@ -387,6 +654,8 @@ public class WorkoutService {
                 .isLive(workout.getIsLive())
                 .durationMinutes(workout.getDurationMinutes())
                 .totalVolume(workout.getTotalVolume())
+                .workingSetsCount(workingSets)
+                .warmupSetsCount(warmupSets)
                 .routineId(workout.getRoutine() != null ? workout.getRoutine().getId() : null)
                 .routineName(workout.getRoutine() != null ? workout.getRoutine().getName() : null)
                 .sets(sets)
@@ -403,31 +672,15 @@ public class WorkoutService {
                 .weight(set.getWeight())
                 .reps(set.getReps())
                 .rpe(set.getRpe())
+                .setType(set.getSetType() != null ? set.getSetType() : SetType.NORMAL)
+                .supersetGroup(set.getSupersetGroup())
+                .notes(set.getNotes())
                 .estimated1RM(set.getEstimated1RM())
                 .formScore(set.getFormScore())
                 .verified(Boolean.TRUE.equals(set.getVerified()))
                 .avgVelocity(set.getAvgVelocity())
                 .formFeedback(set.getFormFeedback())
                 .completedAt(set.getCompletedAt())
-                .build();
-    }
-
-    private WorkoutSummaryDTO toSummaryDTO(Workout workout) {
-        int exerciseCount = (int) workout.getSets().stream()
-                .map(s -> s.getExercise().getId())
-                .distinct()
-                .count();
-
-        return WorkoutSummaryDTO.builder()
-                .id(workout.getId())
-                .startedAt(workout.getStartedAt())
-                .finishedAt(workout.getFinishedAt())
-                .durationMinutes(workout.getDurationMinutes())
-                .totalVolume(workout.getTotalVolume())
-                .totalSets(workout.getSets().size())
-                .exerciseCount(exerciseCount)
-                .routineId(workout.getRoutine() != null ? workout.getRoutine().getId() : null)
-                .routineName(workout.getRoutine() != null ? workout.getRoutine().getName() : null)
                 .build();
     }
 }

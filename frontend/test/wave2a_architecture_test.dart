@@ -574,8 +574,8 @@ void main() {
         'reps': 5,
         'rpe': 8.4,
       });
-      expect(set.rpe, isA<int>());
-      expect(set.rpe, 8);
+      expect(set.rpe, isA<double>());
+      expect(set.rpe, closeTo(8.4, 0.001));
 
       final wellness = DailyWellness.fromJson({
         'date': '2026-12-04',
@@ -1013,6 +1013,8 @@ void main() {
         'name': 'Titan Arena',
         'slug': 'titan',
         'orgType': 'GYM',
+        'myRole': 'OWNER',
+        'membershipStatus': 'ACTIVE',
         'inviteCode': 'GYM-1',
         'currentOccupancy': 18,
         'maxCapacity': 80,
@@ -1350,6 +1352,12 @@ void main() {
       );
 
       await container.read(activeWorkoutProvider.notifier).start(routine: routine);
+      // Wait for non-blocking background readiness/deload/history hydration to settle.
+      for (var i = 0; i < 20; i++) {
+        final s = container.read(activeWorkoutProvider).valueOrNull;
+        if (s != null && s.readinessScore != null && s.suggestion(7) != null) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
 
       final startReq = adapter.requests.firstWhere((r) => r.path == '/workouts' && r.method == 'POST');
       expect((startReq.data as Map)['routineId'], 42);

@@ -1,5 +1,8 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../config/leagues.dart';
 import '../../config/ranks.dart';
@@ -21,6 +24,7 @@ import '../../providers/stats_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
+import '../../services/report_exporter.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/symmetry_radar.dart';
 import '../../widgets/ui/aurora_background.dart';
@@ -133,6 +137,7 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
   double _tiltY = 0.0;
   bool _sharing = false;
   bool _shared = false;
+  bool _exportingPng = false;
   bool _show3dAvatar = false;
 
   void _updateTilt(Offset localPosition, Size fallbackSize) {
@@ -154,6 +159,74 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
       _tiltX = 0.0;
       _tiltY = 0.0;
     });
+  }
+
+  Future<void> _exportCardPng(UserProfile user) async {
+    if (_exportingPng) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _exportingPng = true;
+      _tiltX = 0.0;
+      _tiltY = 0.0;
+    });
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final boundary =
+          _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) {
+        messenger.showSnackBar(
+          errorSnackBar('No se pudo capturar la carta en este momento'),
+        );
+        return;
+      }
+      final image = await boundary.toImage(pixelRatio: 3.0);
+      try {
+        final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+        if (byteData == null) {
+          if (mounted) {
+            messenger.showSnackBar(
+              errorSnackBar('Error al codificar la imagen HD'),
+            );
+          }
+          return;
+        }
+        final bytes = byteData.buffer.asUint8List();
+        final safeUser = user.username.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        final path = await ReportExporter.exportPngBytes(
+          bytes,
+          'carvigym_carta_${safeUser.isEmpty ? 'atleta' : safeUser}.png',
+        );
+        if (!mounted) return;
+        if (path != null && path.isNotEmpty) {
+          AppTheme.celebrate();
+          messenger.showSnackBar(
+            SnackBar(content: Text('Carta HD guardada en $path')),
+          );
+        } else if (kIsWeb) {
+          AppTheme.celebrate();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('Imagen HD generada (${(bytes.length / 1024).round()} KB)'),
+            ),
+          );
+        } else {
+          messenger.showSnackBar(
+            errorSnackBar('No se pudo guardar la imagen HD en el dispositivo'),
+          );
+        }
+      } finally {
+        image.dispose();
+      }
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(
+          errorSnackBar('No se pudo exportar la imagen HD'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingPng = false);
+    }
   }
 
   Future<void> _shareToFeed(UserProfile user, AthleteRatings ratings, String? bestRank) async {
@@ -190,12 +263,22 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
     final profileAsync = ref.watch(myProfileProvider);
-    final ranks = ref.watch(myRanksProvider).valueOrNull ?? const <UserRank>[];
-    final prs = ref.watch(personalRecordsProvider).valueOrNull ?? const <PersonalRecord>[];
-    final progress = ref.watch(progressProvider).valueOrNull;
-    final streak = ref.watch(streakProvider).valueOrNull;
-    final recovery = ref.watch(recoveryProvider).valueOrNull;
+    final ranksAsync = ref.watch(myRanksProvider);
+    final prsAsync = ref.watch(personalRecordsProvider);
+    final progressAsync = ref.watch(progressProvider);
+    final streakAsync = ref.watch(streakProvider);
+    final recoveryAsync = ref.watch(recoveryProvider);
+    final ranks = ranksAsync.valueOrNull ?? const <UserRank>[];
+    final prs = prsAsync.valueOrNull ?? const <PersonalRecord>[];
+    final progress = progressAsync.valueOrNull;
+    final streak = streakAsync.valueOrNull;
+    final recovery = recoveryAsync.valueOrNull;
     final activeOrg = ref.watch(activeOrganizationProvider);
+    final statsReady = !ranksAsync.isLoading &&
+        !prsAsync.isLoading &&
+        !progressAsync.isLoading &&
+        !streakAsync.isLoading &&
+        !recoveryAsync.isLoading;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Carta de Atleta 3D')),
@@ -228,124 +311,174 @@ class _AthleteCardScreenState extends ConsumerState<AthleteCardScreen> {
                 ? null
                 : ranks.reduce((a, b) => a.rankPoints >= b.rankPoints ? a : b);
 
-            return ResponsiveContainer(
-              maxWidth: 820,
+            return RefreshIndicator(
+              color: brand.primary,
+              backgroundColor: AppTheme.card,
+              onRefresh: () async {
+                await Future.wait([
+                  ref.refresh(myProfileProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(personalRecordsProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(progressProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(streakProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(recoveryProvider.future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(myOrganizationsProvider.future).then<void>((_) {}, onError: (_) {}),
+                ]);
+              },
               child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 48),
                 children: [
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 280),
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: AppTheme.surface.withValues(alpha: 0.9),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppTheme.border),
-                        ),
-                        child: Row(
-                          children: [
-                            _CardModeTab(
-                              label: 'Carta',
-                              icon: Icons.badge_rounded,
-                              selected: !_show3dAvatar,
-                              brand: brand,
-                              onTap: () {
-                                AppTheme.tap();
-                                setState(() => _show3dAvatar = false);
-                              },
-                            ),
-                            const SizedBox(width: 4),
-                            _CardModeTab(
-                              label: 'Avatar 3D',
-                              icon: Icons.view_in_ar_rounded,
-                              selected: _show3dAvatar,
-                              brand: brand,
-                              onTap: () {
-                                AppTheme.tap();
-                                setState(() => _show3dAvatar = true);
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 340),
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final cardW = constraints.maxWidth;
-                          final minCardH = cardW * 1.38;
-                          final fallbackSize = Size(cardW, minCardH);
-                          return MouseRegion(
-                            onHover: (e) => _updateTilt(e.localPosition, fallbackSize),
-                            onExit: (_) => _resetTilt(),
-                            child: Listener(
-                              behavior: HitTestBehavior.translucent,
-                              onPointerMove: (e) => _updateTilt(e.localPosition, fallbackSize),
-                              onPointerUp: (_) => _resetTilt(),
-                              onPointerCancel: (_) => _resetTilt(),
-                              child: TweenAnimationBuilder<Offset>(
-                                tween: Tween(begin: Offset.zero, end: Offset(_tiltX, _tiltY)),
-                                duration: MediaQuery.disableAnimationsOf(context)
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 140),
-                                curve: Curves.easeOutCubic,
-                                builder: (_, tilt, child) {
-                                  final m = Matrix4.identity()
-                                    ..setEntry(3, 2, 0.0014)
-                                    ..rotateX(tilt.dx)
-                                    ..rotateY(tilt.dy);
-                                  return Transform(
-                                    alignment: Alignment.center,
-                                    transform: m,
-                                    child: _HoloCardSurface(
-                                      key: _cardKey,
-                                      width: cardW,
-                                      minHeight: minCardH,
-                                      tiltX: tilt.dx,
-                                      tiltY: tilt.dy,
-                                      user: user,
-                                      ratings: ratings,
-                                      ranks: ranks,
-                                      bestRank: bestRank,
-                                      progress: progress,
-                                      streak: streak,
-                                      activeOrg: activeOrg,
-                                      show3dAvatar: _show3dAvatar,
-                                    ),
-                                  );
-                                },
+                  ResponsiveContainer(
+                    maxWidth: 820,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 280),
+                            child: Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surface.withValues(alpha: 0.9),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: AppTheme.border),
+                              ),
+                              child: Row(
+                                children: [
+                                  _CardModeTab(
+                                    label: 'Carta',
+                                    icon: Icons.badge_rounded,
+                                    selected: !_show3dAvatar,
+                                    brand: brand,
+                                    onTap: () {
+                                      AppTheme.tap();
+                                      setState(() => _show3dAvatar = false);
+                                    },
+                                  ),
+                                  const SizedBox(width: 4),
+                                  _CardModeTab(
+                                    label: 'Avatar 3D',
+                                    icon: Icons.view_in_ar_rounded,
+                                    selected: _show3dAvatar,
+                                    brand: brand,
+                                    onTap: () {
+                                      AppTheme.tap();
+                                      setState(() => _show3dAvatar = true);
+                                    },
+                                  ),
+                                ],
                               ),
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 340),
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final cardW = constraints.maxWidth;
+                                final minCardH = cardW * 1.38;
+                                final fallbackSize = Size(cardW, minCardH);
+                                return MouseRegion(
+                                  onHover: (e) => _updateTilt(e.localPosition, fallbackSize),
+                                  onExit: (_) => _resetTilt(),
+                                  child: Listener(
+                                    behavior: HitTestBehavior.translucent,
+                                    onPointerMove: (e) => _updateTilt(e.localPosition, fallbackSize),
+                                    onPointerUp: (_) => _resetTilt(),
+                                    onPointerCancel: (_) => _resetTilt(),
+                                    child: TweenAnimationBuilder<Offset>(
+                                      tween: Tween(begin: Offset.zero, end: Offset(_tiltX, _tiltY)),
+                                      duration: MediaQuery.disableAnimationsOf(context)
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 140),
+                                      curve: Curves.easeOutCubic,
+                                      builder: (_, tilt, child) {
+                                        final m = Matrix4.identity()
+                                          ..setEntry(3, 2, 0.0014)
+                                          ..rotateX(tilt.dx)
+                                          ..rotateY(tilt.dy);
+                                        return Transform(
+                                          alignment: Alignment.center,
+                                          transform: m,
+                                          child: RepaintBoundary(
+                                            key: _cardKey,
+                                            child: _HoloCardSurface(
+                                              width: cardW,
+                                              minHeight: minCardH,
+                                              tiltX: tilt.dx,
+                                              tiltY: tilt.dy,
+                                              user: user,
+                                              ratings: ratings,
+                                              ranks: ranks,
+                                              bestRank: bestRank,
+                                              progress: progress,
+                                              streak: streak,
+                                              activeOrg: activeOrg,
+                                              show3dAvatar: _show3dAvatar,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 380),
+                            child: GradientButton(
+                              label: _shared ? 'Carta compartida en tu feed' : 'Compartir carta en el feed',
+                              icon: _shared ? Icons.check_rounded : Icons.ios_share_rounded,
+                              loading: _sharing,
+                              gradient: _shared ? AppTheme.successGradient : brand.brandGradient,
+                              onPressed: (_shared || _sharing || !statsReady)
+                                  ? null
+                                  : () => _shareToFeed(user, ratings, bestRank?.currentRank),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 380),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                key: const Key('athlete_card_export_png_button'),
+                                onPressed: (!_exportingPng && statsReady)
+                                    ? () => _exportCardPng(user)
+                                    : null,
+                                icon: _exportingPng
+                                    ? AppSpinner(size: 18, strokeWidth: 2.2, color: brand.secondary)
+                                    : Icon(Icons.high_quality_rounded, color: brand.secondary),
+                                label: Text(
+                                  _exportingPng
+                                      ? 'Generando imagen 3× HD...'
+                                      : 'Guardar / Compartir imagen HD',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          _show3dAvatar
+                              ? 'Tu avatar 3D metálico refleja el rango de cada grupo muscular.'
+                              : 'Arrastra o mueve el cursor sobre tu carta para activar el reflejo holográfico 3D.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 380),
-                      child: GradientButton(
-                        label: _shared ? 'Carta compartida en tu feed' : 'Compartir carta en el feed',
-                        icon: _shared ? Icons.check_rounded : Icons.ios_share_rounded,
-                        loading: _sharing,
-                        gradient: _shared ? AppTheme.successGradient : brand.brandGradient,
-                        onPressed: _shared ? null : () => _shareToFeed(user, ratings, bestRank?.currentRank),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    _show3dAvatar
-                        ? 'Tu avatar 3D metálico refleja el rango de cada grupo muscular.'
-                        : 'Arrastra o mueve el cursor sobre tu carta para activar el reflejo holográfico 3D.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
                   ),
                 ],
               ),
@@ -429,7 +562,6 @@ class _HoloCardSurface extends StatelessWidget {
   final bool show3dAvatar;
 
   const _HoloCardSurface({
-    super.key,
     required this.width,
     required this.minHeight,
     required this.tiltX,

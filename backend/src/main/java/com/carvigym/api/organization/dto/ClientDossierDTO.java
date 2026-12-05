@@ -1,9 +1,11 @@
 package com.carvigym.api.organization.dto;
 
 import com.carvigym.api.organization.entity.MembershipStatus;
+import com.carvigym.api.program.dto.TrainingProgramDTO;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.stats.dto.PersonalRecordDTO;
 import com.carvigym.api.stats.dto.RecoveryDTO;
+import com.carvigym.api.wellness.dto.BodyMeasurementOverviewDTO;
 import com.carvigym.api.wellness.dto.DailyWellnessDTO;
 import com.carvigym.api.workout.dto.WorkoutSummaryDTO;
 import lombok.AllArgsConstructor;
@@ -40,6 +42,16 @@ public class ClientDossierDTO {
     private LocalDateTime lastCoachCheckinAt;
     private Integer currentStreak;
     private boolean wellnessConsentGranted;
+    private String waiverStatus;
+    private boolean parqRiskFlagged;
+    private String emergencyContactName;
+    private String emergencyContactPhone;
+    private String emergencyContactRelation;
+    private Integer ptCreditsRemaining;
+    private List<PtSessionPackDTO> activePtPacks;
+    private TrainingProgramDTO activeProgram;
+    private BodyMeasurementOverviewDTO bodyMeasurements;
+    private MemberCheckInAnalyticsDTO checkInAnalytics;
     private List<WorkoutSummaryDTO> recentWorkouts;
     private List<PersonalRecordDTO> personalRecords;
     private RecoveryDTO recovery;

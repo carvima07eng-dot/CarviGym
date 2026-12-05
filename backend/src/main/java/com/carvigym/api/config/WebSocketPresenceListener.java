@@ -14,20 +14,31 @@ import java.security.Principal;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Tracks online presence and lastSeen timestamps from authenticated STOMP WebSocket sessions
- * using atomic map updates so concurrent reconnects/disconnects never lose sessions.
+ * Tracks online presence and lastSeen timestamps from authenticated STOMP WebSocket sessions.
+ * Uses striped per-user synchronization around both the session counter transition and the DB write
+ * so concurrent reconnects/disconnects can never commit stale online/offline transitions out of order.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class WebSocketPresenceListener {
 
+    private static final int LOCK_STRIPES = 256;
+
     private final UserRepository userRepository;
     private final TransactionTemplate transactionTemplate;
     private final Map<Long, Integer> activeSessions = new ConcurrentHashMap<>();
+    private final Object[] userLocks = createLocks();
+
+    private static Object[] createLocks() {
+        Object[] locks = new Object[LOCK_STRIPES];
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
 
     @EventListener(ApplicationReadyEvent.class)
     public void resetStalePresenceOnStartup() {
@@ -38,16 +49,12 @@ public class WebSocketPresenceListener {
     public void onConnected(SessionConnectedEvent event) {
         Long userId = parseUserId(event.getUser());
         if (userId == null) return;
-        AtomicBoolean becameOnline = new AtomicBoolean(false);
-        activeSessions.compute(userId, (id, current) -> {
-            int next = (current == null ? 0 : current) + 1;
+        synchronized (lockFor(userId)) {
+            int next = activeSessions.getOrDefault(userId, 0) + 1;
+            activeSessions.put(userId, next);
             if (next == 1) {
-                becameOnline.set(true);
+                updatePresence(userId, true);
             }
-            return next;
-        });
-        if (becameOnline.get()) {
-            updatePresence(userId, true);
         }
     }
 
@@ -55,19 +62,21 @@ public class WebSocketPresenceListener {
     public void onDisconnected(SessionDisconnectEvent event) {
         Long userId = parseUserId(event.getUser());
         if (userId == null) return;
-        AtomicBoolean becameOffline = new AtomicBoolean(false);
-        activeSessions.compute(userId, (id, current) -> {
+        synchronized (lockFor(userId)) {
+            Integer current = activeSessions.get(userId);
             if (current == null || current <= 1) {
+                activeSessions.remove(userId);
                 if (current != null) {
-                    becameOffline.set(true);
+                    updatePresence(userId, false);
                 }
-                return null;
+            } else {
+                activeSessions.put(userId, current - 1);
             }
-            return current - 1;
-        });
-        if (becameOffline.get()) {
-            updatePresence(userId, false);
         }
+    }
+
+    private Object lockFor(Long userId) {
+        return userLocks[Math.floorMod(userId.hashCode(), LOCK_STRIPES)];
     }
 
     private void updatePresence(Long userId, boolean online) {

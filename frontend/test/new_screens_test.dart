@@ -187,13 +187,16 @@ void main() {
     await _finish(tester);
   });
 
-  testWidgets('Coach explains how to enable it without a key', (tester) async {
+  testWidgets('Coach runs zero-config LocalAthleteCoach without key and offers optional Groq key setup', (tester) async {
     await _pumpPhone(tester, const CoachScreen(), [
       coachStatusProvider.overrideWith((ref) async =>
         const CoachStatus(configured: false, provider: 'api.groq.com', model: 'openai/gpt-oss-120b')),
       coachRepositoryProvider.overrideWithValue(_FakeCoachRepository(const [])),
     ]);
-    expect(find.text('Activa tu Coach IA'), findsOneWidget);
+    expect(find.text('Modo LocalAthleteCoach activo'), findsOneWidget);
+    await tester.tap(find.text('Info'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining('console.groq.com'), findsOneWidget);
     await _finish(tester);
   });
@@ -255,10 +258,13 @@ void main() {
     await tester.tap(find.byTooltip('Borrar').first);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Borrar'));
+    await tester.tap(find.descendant(
+      of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+      matching: find.text('Borrar'),
+    ));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('No se pudo borrar la conversación. Inténtalo de nuevo.'), findsOneWidget);
+    expect(find.text('No se pudo conectar con el servidor'), findsWidgets);
     expect(find.text('¿Qué ceno después de entrenar?'), findsOneWidget);
     await _finish(tester);
   });

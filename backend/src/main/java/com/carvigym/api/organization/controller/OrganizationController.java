@@ -3,11 +3,13 @@ package com.carvigym.api.organization.controller;
 import com.carvigym.api.gamification.dto.ChallengeDTO;
 import com.carvigym.api.organization.dto.*;
 import com.carvigym.api.organization.entity.OrganizationType;
+import com.carvigym.api.organization.service.ClubAnnouncementService;
 import com.carvigym.api.organization.service.CorporateWellnessAnalyticsService;
 import com.carvigym.api.organization.service.OrganizationExportService;
 import com.carvigym.api.organization.service.OrganizationService;
 import com.carvigym.api.routine.dto.RoutineDTO;
 import com.carvigym.api.user.entity.User;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -29,6 +31,7 @@ public class OrganizationController {
     private final OrganizationService organizationService;
     private final OrganizationExportService exportService;
     private final CorporateWellnessAnalyticsService corporateService;
+    private final ClubAnnouncementService announcementService;
 
     // ------------------------------------------------------------------ SaaS Plans & Quotes
 
@@ -194,13 +197,50 @@ public class OrganizationController {
         return ResponseEntity.ok(organizationService.cancelBooking(user, orgId, classId));
     }
 
+    @GetMapping("/{orgId}/announcements")
+    public ResponseEntity<List<ClubAnnouncementDTO>> listAnnouncements(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId) {
+        return ResponseEntity.ok(announcementService.listAnnouncements(user, orgId));
+    }
+
     @PostMapping("/{orgId}/announcements")
     public ResponseEntity<ClubAnnouncementDTO> createAnnouncement(
             @AuthenticationPrincipal User user,
             @PathVariable Long orgId,
-            @Valid @RequestBody CreateAnnouncementRequest request) {
+            @Valid @RequestBody CreateAnnouncementRequest request,
+            HttpServletRequest httpRequest) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(organizationService.createAnnouncement(user, orgId, request));
+                .body(announcementService.createAnnouncement(user, orgId, request, httpRequest.getRemoteAddr()));
+    }
+
+    @PutMapping("/{orgId}/announcements/{announcementId}")
+    public ResponseEntity<ClubAnnouncementDTO> updateAnnouncement(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long announcementId,
+            @Valid @RequestBody UpdateAnnouncementRequest request,
+            HttpServletRequest httpRequest) {
+        return ResponseEntity.ok(announcementService.updateAnnouncement(
+                user, orgId, announcementId, request, httpRequest.getRemoteAddr()));
+    }
+
+    @DeleteMapping("/{orgId}/announcements/{announcementId}")
+    public ResponseEntity<Void> deleteAnnouncement(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long announcementId,
+            HttpServletRequest httpRequest) {
+        announcementService.deleteAnnouncement(user, orgId, announcementId, httpRequest.getRemoteAddr());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{orgId}/announcements/{announcementId}/read")
+    public ResponseEntity<ClubAnnouncementDTO> markAnnouncementRead(
+            @AuthenticationPrincipal User user,
+            @PathVariable Long orgId,
+            @PathVariable Long announcementId) {
+        return ResponseEntity.ok(announcementService.markRead(user, orgId, announcementId));
     }
 
     // ------------------------------------------------------------------ Members, RBAC, Removal, Ownership, Self-Service
@@ -309,6 +349,9 @@ public class OrganizationController {
         OrganizationExportService.ExportPayload payload = exportService.exportKpiCsv(user, orgId);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + payload.filename() + "\"")
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .body(payload.content().getBytes(StandardCharsets.UTF_8));
     }
@@ -318,10 +361,16 @@ public class OrganizationController {
             @AuthenticationPrincipal User user,
             @PathVariable Long orgId) {
         OrganizationExportService.ExportPayload payload = exportService.exportExecutiveReportHtml(user, orgId);
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + payload.filename() + "\"")
-                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
-                .body(payload.content().getBytes(StandardCharsets.UTF_8));
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8));
+        if (payload.cspHeader() != null) {
+            builder.header("Content-Security-Policy", payload.cspHeader());
+        }
+        return builder.body(payload.content().getBytes(StandardCharsets.UTF_8));
     }
 
     @GetMapping("/{orgId}/export/qr-poster.html")
@@ -329,10 +378,16 @@ public class OrganizationController {
             @AuthenticationPrincipal User user,
             @PathVariable Long orgId) {
         OrganizationExportService.ExportPayload payload = exportService.exportQrPosterHtml(user, orgId);
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + payload.filename() + "\"")
-                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8))
-                .body(payload.content().getBytes(StandardCharsets.UTF_8));
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
+                .contentType(new MediaType("text", "html", StandardCharsets.UTF_8));
+        if (payload.cspHeader() != null) {
+            builder.header("Content-Security-Policy", payload.cspHeader());
+        }
+        return builder.body(payload.content().getBytes(StandardCharsets.UTF_8));
     }
 
     // ------------------------------------------------------------------ Corporate Wellness, Departments, Org Challenges & HR
@@ -390,6 +445,9 @@ public class OrganizationController {
             @RequestParam(defaultValue = "csv") String format) {
         if ("json".equalsIgnoreCase(format)) {
             return ResponseEntity.ok()
+                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Referrer-Policy", "no-referrer")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(corporateService.exportHrReportJson(user, orgId));
         }
@@ -399,6 +457,9 @@ public class OrganizationController {
         String csv = corporateService.exportHrReportCsv(user, orgId);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"carvigym-hr-wellbeing-" + orgId + ".csv\"")
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .body(csv.getBytes(StandardCharsets.UTF_8));
     }

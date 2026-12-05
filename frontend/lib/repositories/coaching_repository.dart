@@ -9,12 +9,11 @@ import 'api_client.dart';
 final coachingRepositoryProvider =
     Provider((ref) => CoachingRepository(ref.read(dioProvider)));
 
-Map<String, dynamic> _asMap(dynamic data) =>
-    data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
-
-List<Map<String, dynamic>> _asMapList(dynamic data) => data is List
-    ? data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
-    : const [];
+List<Map<String, dynamic>> _parseMapList(Response<dynamic> res) =>
+    expectJsonList(res.data, requestOptions: res.requestOptions)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
 class CoachingRepository {
   final Dio _dio;
@@ -34,7 +33,9 @@ class CoachingRepository {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       },
     );
-    return CoachingRoster.fromJson(_asMap(res.data));
+    return CoachingRoster.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationMemberItem> assignCoach(
@@ -46,12 +47,16 @@ class CoachingRepository {
       '/organizations/$orgId/coaching/clients/$clientUserId/coach',
       data: {'coachUserId': coachUserId},
     );
-    return OrganizationMemberItem.fromJson(_asMap(res.data));
+    return OrganizationMemberItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<ClientDossier> getClientDossier(int orgId, int clientUserId) async {
     final res = await _dio.get('/organizations/$orgId/coaching/clients/$clientUserId');
-    return ClientDossier.fromJson(_asMap(res.data));
+    return ClientDossier.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<ClientDossier> updateClientGoals(
@@ -63,6 +68,7 @@ class CoachingRepository {
     int? targetProteinG,
     String? bodyGoalSummary,
     String? goalTargetDate,
+    Set<String>? clearFields,
   }) async {
     final res = await _dio.put(
       '/organizations/$orgId/coaching/clients/$clientUserId/goals',
@@ -73,9 +79,12 @@ class CoachingRepository {
         if (targetProteinG != null) 'targetProteinG': targetProteinG,
         if (bodyGoalSummary != null) 'bodyGoalSummary': bodyGoalSummary,
         if (goalTargetDate != null && goalTargetDate.isNotEmpty) 'goalTargetDate': goalTargetDate,
+        if (clearFields != null && clearFields.isNotEmpty) 'clearFields': clearFields.toList(),
       },
     );
-    return ClientDossier.fromJson(_asMap(res.data));
+    return ClientDossier.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<CoachingNote>> getNotes(int orgId, {int? clientUserId}) async {
@@ -83,7 +92,7 @@ class CoachingRepository {
       '/organizations/$orgId/coaching/notes',
       queryParameters: clientUserId == null ? null : {'clientUserId': clientUserId},
     );
-    return _asMapList(res.data).map(CoachingNote.fromJson).toList();
+    return _parseMapList(res).map(CoachingNote.fromJson).toList();
   }
 
   Future<CoachingNote> createNote(
@@ -103,7 +112,9 @@ class CoachingRepository {
       'pinned': pinned,
       if (relatedWorkoutId != null) 'relatedWorkoutId': relatedWorkoutId,
     });
-    return CoachingNote.fromJson(_asMap(res.data));
+    return CoachingNote.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<CoachingNote> updateNote(
@@ -120,7 +131,9 @@ class CoachingRepository {
       if (content != null) 'content': content,
       if (pinned != null) 'pinned': pinned,
     });
-    return CoachingNote.fromJson(_asMap(res.data));
+    return CoachingNote.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<void> deleteNote(int orgId, int noteId) =>
@@ -139,7 +152,9 @@ class CoachingRepository {
         'message': message,
       },
     );
-    return CoachingNudge.fromJson(_asMap(res.data));
+    return CoachingNudge.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<TrainingProgram> assignProgram(
@@ -170,22 +185,28 @@ class CoachingRepository {
           'coachNote': coachNote.trim(),
       },
     );
-    return TrainingProgram.fromJson(_asMap(res.data));
+    return TrainingProgram.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<Routine>> getTemplates(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/coaching/templates');
-    return _asMapList(res.data).map(Routine.fromJson).toList();
+    return _parseMapList(res).map(Routine.fromJson).toList();
   }
 
   Future<Routine> createTemplate(int orgId, Map<String, dynamic> data) async {
     final res = await _dio.post('/organizations/$orgId/coaching/templates', data: data);
-    return Routine.fromJson(_asMap(res.data));
+    return Routine.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<CoachingAnalytics> getAnalytics(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/coaching/analytics');
-    return CoachingAnalytics.fromJson(_asMap(res.data));
+    return CoachingAnalytics.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<CoachSummary> updateCoachProfile(
@@ -201,11 +222,15 @@ class CoachingRepository {
         if (coachingCapacity != null) 'coachingCapacity': coachingCapacity,
       },
     );
-    return CoachSummary.fromJson(_asMap(res.data));
+    return CoachSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<MyCoachingPlan> getMyPlan(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/coaching/my-plan');
-    return MyCoachingPlan.fromJson(_asMap(res.data));
+    return MyCoachingPlan.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 }

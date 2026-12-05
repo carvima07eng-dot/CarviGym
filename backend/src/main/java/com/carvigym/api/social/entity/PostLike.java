@@ -25,6 +25,11 @@ public class PostLike {
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reaction_type", nullable = false, length = 16)
+    private ReactionType reactionType = ReactionType.FIRE;
+
     @CreationTimestamp
     private LocalDateTime createdAt;
 }

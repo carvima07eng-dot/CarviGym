@@ -30,7 +30,18 @@ public interface BossDamageLogRepository extends JpaRepository<BossDamageLog, Lo
             "FROM BossDamageLog l WHERE l.boss.id = :bossId AND l.user.isDemo = false " +
             "GROUP BY l.user.id, l.user.username, l.user.displayName, l.user.profileImageUrl " +
             "ORDER BY SUM(l.damage) DESC")
-    List<Object[]> findLeaderboardByBossId(@Param("bossId") Long bossId);
+    List<Object[]> findLeaderboardByBossId(@Param("bossId") Long bossId, Pageable pageable);
+
+    @Query("SELECT l.boss.id, COUNT(DISTINCT l.user.id), COALESCE(SUM(l.damage), 0.0) " +
+            "FROM BossDamageLog l WHERE l.boss.id IN :bossIds AND l.user.isDemo = false " +
+            "GROUP BY l.boss.id")
+    List<Object[]> summarizeStatsByBossIds(@Param("bossIds") Collection<Long> bossIds);
+
+    @Query("SELECT l.boss.id, COALESCE(SUM(l.damage), 0.0) " +
+            "FROM BossDamageLog l WHERE l.boss.id IN :bossIds AND l.user.id = :userId " +
+            "GROUP BY l.boss.id")
+    List<Object[]> sumDamageByBossIdsAndUserId(@Param("bossIds") Collection<Long> bossIds,
+                                               @Param("userId") Long userId);
 
     @Query("SELECT DISTINCT l.user.id FROM BossDamageLog l WHERE l.boss.id = :bossId AND l.user.isDemo = false")
     List<Long> findDistinctContributorIds(@Param("bossId") Long bossId);

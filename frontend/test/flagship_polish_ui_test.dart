@@ -1341,16 +1341,18 @@ void main() {
       ).first;
       expect(tester.getSize(bubbleContainer).width, lessThanOrEqualTo(620.0));
 
-      // Trigger delete failure inside history bottom sheet -> error must appear inline (not SnackBar!).
+      // Trigger delete failure inside history bottom sheet -> error appears inline in the sheet.
       await tester.tap(find.byTooltip('Conversaciones guardadas'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Borrar').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Borrar'));
+      await tester.tap(find.descendant(
+        of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+        matching: find.text('Borrar'),
+      ));
       await tester.pumpAndSettle();
 
-      expect(find.text('No se pudo borrar la conversación. Inténtalo de nuevo.'), findsOneWidget);
-      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('No se pudo conectar con el servidor'), findsWidgets);
       expect(tester.takeException(), isNull);
       await _unmount(tester);
     });

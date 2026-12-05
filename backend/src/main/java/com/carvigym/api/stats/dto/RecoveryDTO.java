@@ -14,6 +14,7 @@ import java.util.List;
 public class RecoveryDTO {
     /** Average recovery across every muscle group. */
     private int overall;
+    private RecoverySummaryDTO readinessSummary;
     private List<MuscleRecoveryDTO> muscles;
     private WorkoutSuggestionDTO suggestion;
     private BiomechanicsDTO biomechanics;

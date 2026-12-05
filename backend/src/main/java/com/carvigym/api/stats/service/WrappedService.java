@@ -1,8 +1,6 @@
 package com.carvigym.api.stats.service;
 
 import com.carvigym.api.exercise.entity.Exercise;
-import com.carvigym.api.gamification.entity.Streak;
-import com.carvigym.api.gamification.repository.StreakRepository;
 import com.carvigym.api.progress.entity.UserProgress;
 import com.carvigym.api.progress.repository.UserProgressRepository;
 import com.carvigym.api.progress.repository.XpEventRepository;
@@ -19,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
@@ -35,7 +34,6 @@ public class WrappedService {
 
     private final WorkoutRepository workoutRepository;
     private final WorkoutSetRepository workoutSetRepository;
-    private final StreakRepository streakRepository;
     private final UserProgressRepository progressRepository;
     private final XpEventRepository xpEventRepository;
 
@@ -44,13 +42,23 @@ public class WrappedService {
         LocalDateTime start = month.atDay(1).atStartOfDay();
         LocalDateTime end = month.plusMonths(1).atDay(1).atStartOfDay();
         List<Workout> workouts = workoutRepository.findFinishedBetween(userId, start, end);
-        List<Workout> previous = workoutRepository.findFinishedBetween(userId,
-                month.minusMonths(1).atDay(1).atStartOfDay(), start);
-        List<WorkoutSet> sets = workouts.stream().flatMap(w -> w.getSets().stream()).collect(Collectors.toList());
+
+        List<Object[]> prevSummary = workoutRepository.summarizeFinishedBetween(
+                userId, month.minusMonths(1).atDay(1).atStartOfDay(), start);
+        int previousWorkouts = 0;
+        double previousVolume = 0.0;
+        if (!prevSummary.isEmpty()) {
+            Object[] row = prevSummary.get(0);
+            previousWorkouts = row[0] != null ? ((Number) row[0]).intValue() : 0;
+            previousVolume = row[1] != null ? ((Number) row[1]).doubleValue() : 0.0;
+        }
+
+        List<WorkoutSet> sets = workouts.stream()
+                .flatMap(w -> w.getSets().stream())
+                .filter(WorkoutSet::isWorkingSet)
+                .collect(Collectors.toList());
 
         double volume = workouts.stream().mapToDouble(w -> w.getTotalVolume() != null ? w.getTotalVolume() : 0).sum();
-        double previousVolume = previous.stream()
-                .mapToDouble(w -> w.getTotalVolume() != null ? w.getTotalVolume() : 0).sum();
         int reps = sets.stream().mapToInt(s -> s.getReps() != null ? s.getReps() : 0).sum();
 
         WrappedDTO.WrappedDTOBuilder dto = WrappedDTO.builder()
@@ -65,17 +73,17 @@ public class WrappedService {
                 .volume(volume)
                 .sets(sets.size())
                 .reps(reps)
-                .previousWorkouts(previous.size())
+                .previousWorkouts(previousWorkouts)
                 .previousVolume(previousVolume)
                 .volumeChangePct(previousVolume > 0 ? (int) Math.round((volume - previousVolume) * 100 / previousVolume) : null)
-                .longestStreak(streakRepository.findByUserId(userId).map(Streak::getLongestStreak).orElse(0))
+                .longestStreak(computeMonthlyLongestStreak(workouts))
                 .xpEarned(xpEventRepository.sumByUserBetween(userId, start, end))
                 .level(ProgressService.levelOf(progressRepository.findByUserId(userId)
                         .map(UserProgress::getTotalXp).orElse(0L)).getLevel())
                 .volumePercentile(volumePercentile(userId, volume, start, end))
                 .records(records(userId, sets, start));
 
-        // Favourite exercise by sets, ties broken by volume (keyed by ID, never JPA entity equality)
+        // Favourite exercise by working sets, ties broken by volume (keyed by ID, never JPA entity equality)
         Map<Long, Exercise> exerciseById = new HashMap<>();
         Map<Long, List<WorkoutSet>> byExerciseId = new HashMap<>();
         for (WorkoutSet s : sets) {
@@ -109,6 +117,28 @@ public class WrappedService {
         return dto.archetype(archetype[0]).archetypeDescription(archetype[1]).build();
     }
 
+    static int computeMonthlyLongestStreak(List<Workout> workouts) {
+        if (workouts == null || workouts.isEmpty()) {
+            return 0;
+        }
+        List<LocalDate> sortedDays = workouts.stream()
+                .map(w -> w.getStartedAt().toLocalDate())
+                .distinct()
+                .sorted()
+                .toList();
+        int longest = 1;
+        int current = 1;
+        for (int i = 1; i < sortedDays.size(); i++) {
+            if (sortedDays.get(i).equals(sortedDays.get(i - 1).plusDays(1))) {
+                current++;
+                if (current > longest) longest = current;
+            } else {
+                current = 1;
+            }
+        }
+        return longest;
+    }
+
     private static double volumeOf(List<WorkoutSet> sets) {
         return sets.stream().mapToDouble(s -> s.getWeight() * s.getReps()).sum();
     }
@@ -128,12 +158,15 @@ public class WrappedService {
                 .map(Map.Entry::getKey);
     }
 
-    /** Exercises whose best estimated 1RM this month beats everything before the month. */
+    /**
+     * Exercises whose best working-set estimated 1RM this month beats everything before the month,
+     * plus first-time exercise PRs logged during this month (flagged isFirstRecord=true).
+     */
     private List<WrappedRecordDTO> records(Long userId, List<WorkoutSet> sets, LocalDateTime monthStart) {
         Map<Long, Exercise> exerciseById = new HashMap<>();
         Map<Long, Double> best = new HashMap<>();
         for (WorkoutSet s : sets) {
-            if (s.getEstimated1RM() != null) {
+            if (s.isWorkingSet() && s.getEstimated1RM() != null && s.getEstimated1RM() > 0) {
                 Exercise ex = s.getExercise();
                 exerciseById.putIfAbsent(ex.getId(), ex);
                 best.merge(ex.getId(), s.getEstimated1RM(), Math::max);
@@ -152,23 +185,29 @@ public class WrappedService {
         List<WrappedRecordDTO> records = new ArrayList<>();
         for (Map.Entry<Long, Double> e : best.entrySet()) {
             Double before = beforeByExercise.get(e.getKey());
-            if (before != null && before > 0 && e.getValue() > before) {
-                Exercise ex = exerciseById.get(e.getKey());
-                records.add(new WrappedRecordDTO(ex.getId(), ex.getName(), e.getValue(), before));
+            Exercise ex = exerciseById.get(e.getKey());
+            if (before == null || before <= 0.0) {
+                records.add(new WrappedRecordDTO(ex.getId(), ex.getName(), e.getValue(), 0.0, true));
+            } else if (e.getValue() > before) {
+                records.add(new WrappedRecordDTO(ex.getId(), ex.getName(), e.getValue(), before, false));
             }
         }
-        records.sort(Comparator.comparingDouble((WrappedRecordDTO r) -> r.getOneRM() - r.getPrevious()).reversed());
+        records.sort(Comparator.comparing(WrappedRecordDTO::isFirstRecord)
+                .thenComparing(Comparator.comparingDouble((WrappedRecordDTO r) -> r.getOneRM() - r.getPrevious()).reversed()));
         return records;
     }
 
     private int volumePercentile(Long userId, double volume, LocalDateTime start, LocalDateTime end) {
-        List<Object[]> rows = workoutRepository.sumVolumeByUserBetween(start, end);
-        long others = rows.stream().filter(r -> !userId.equals(r[0])).count();
-        if (others == 0) return volume > 0 ? 100 : 0;
-        long below = rows.stream()
-                .filter(r -> !userId.equals(r[0]))
-                .filter(r -> r[1] == null || ((Number) r[1]).doubleValue() < volume)
-                .count();
+        List<Object[]> rows = workoutRepository.countVolumePercentilePeers(userId, volume, start, end);
+        if (rows.isEmpty()) {
+            return volume > 0 ? 100 : 0;
+        }
+        Object[] row = rows.get(0);
+        long others = row[0] != null ? ((Number) row[0]).longValue() : 0L;
+        if (others == 0) {
+            return volume > 0 ? 100 : 0;
+        }
+        long below = row[1] != null ? ((Number) row[1]).longValue() : 0L;
         return (int) Math.round(below * 100.0 / others);
     }
 

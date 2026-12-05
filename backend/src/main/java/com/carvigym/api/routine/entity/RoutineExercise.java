@@ -34,5 +34,8 @@ public class RoutineExercise {
     @Builder.Default @Column(nullable = false)
     private Integer restSeconds = 90;
 
+    @Column(name = "superset_group", length = 8)
+    private String supersetGroup;
+
     private String notes;
 }

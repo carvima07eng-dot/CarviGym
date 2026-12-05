@@ -29,6 +29,7 @@ class AppCard extends StatefulWidget {
   final AppCardVariant variant;
   final bool highlight;
   final Color? borderColor;
+  final bool haptic;
 
   const AppCard({
     super.key,
@@ -42,6 +43,7 @@ class AppCard extends StatefulWidget {
     this.variant = AppCardVariant.standard,
     this.highlight = false,
     this.borderColor,
+    this.haptic = true,
   });
 
   @override
@@ -238,6 +240,7 @@ class _AppCardState extends State<AppCard> {
     if (interactive) {
       surface = Pressable(
         onTap: widget.onTap,
+        haptic: widget.haptic,
         pressedScale: 0.98,
         borderRadius: borderRadius,
         onHoverChanged: (v) {
@@ -299,6 +302,7 @@ class SectionHeader extends StatelessWidget {
   final VoidCallback? onAction;
   final String? subtitle;
   final IconData? icon;
+  final bool haptic;
 
   const SectionHeader(
     this.title, {
@@ -307,18 +311,20 @@ class SectionHeader extends StatelessWidget {
     this.onAction,
     this.subtitle,
     this.icon,
+    this.haptic = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
+    final actionTone = brand.primaryText;
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 18, color: brand.primary),
+            Icon(icon, size: 18, color: actionTone),
             const SizedBox(width: 8),
           ],
           Expanded(
@@ -357,49 +363,68 @@ class SectionHeader extends StatelessWidget {
           ),
           if (action != null && onAction != null) ...[
             const SizedBox(width: 10),
-            Pressable(
-              onTap: onAction,
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
-                decoration: BoxDecoration(
-                  color: brand.primary.withValues(alpha: 0.12),
+            Flexible(
+              flex: 0,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 168),
+                child: Pressable(
+                  onTap: onAction,
+                  haptic: haptic,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: brand.primary.withValues(alpha: 0.25),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      action!,
-                      style: TextStyle(
-                        color: brand.primary,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 12.5,
-                        letterSpacing: 0.1,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: brand.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: brand.primary.withValues(alpha: 0.25),
                       ),
                     ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: brand.primary,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            action!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: actionTone,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12.5,
+                              letterSpacing: 0.1,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: actionTone,
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ] else if (action != null) ...[
             const SizedBox(width: 10),
-            Text(
-              action!,
-              style: const TextStyle(
-                color: AppTheme.textSecondary,
-                fontWeight: FontWeight.w500,
-                fontSize: 12.5,
-                letterSpacing: 0.1,
+            Flexible(
+              flex: 0,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 168),
+                child: Text(
+                  action!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.w500,
+                    fontSize: 12.5,
+                    letterSpacing: 0.1,
+                  ),
+                ),
               ),
             ),
           ],

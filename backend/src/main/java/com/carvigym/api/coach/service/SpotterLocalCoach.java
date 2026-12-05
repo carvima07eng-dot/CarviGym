@@ -11,15 +11,28 @@ import java.util.regex.Pattern;
 
 /**
  * Deterministic real-time Spanish biomechanical voice coach used whenever the external LLM
- * is not configured, slow, or unreachable. Uses word-boundary matching so substrings like
- * "trabajo", "normal", or "cincuenta" never misfire, prioritizes safety & load intent before
- * depth cues, and provides joint-aware pain guidance.
+ * is not configured, slow, or unreachable. Uses word-boundary matching + Spanish negation/prevention
+ * awareness so phrases like "no me duele" or "evitar dolor de hombro" never false-PAUSE.
  */
 public final class SpotterLocalCoach {
 
+    private static final String PAIN_NOUN = "(dolor|dolores|molestia|molestias|lesion|lesiones|pinchazo|pinchazos|calambre|tiron)";
+    private static final String NEGATED_TAIL =
+            "(\\s+(de|en)\\s+(la\\s+|el\\s+|los\\s+|las\\s+)?[a-z]+)?(\\s+ni\\s+(me\\s+)?(ningun\\s+|ninguna\\s+)?(duele|duelen|molesta|molestan|pincha|"
+                    + PAIN_NOUN + "))?";
+
+    private static final Pattern NEGATED_OR_PREVENTATIVE_PAIN_PATTERN = Pattern.compile(
+            "(?<![a-z0-9])(" +
+                    "no\\s+(me\\s+|te\\s+|le\\s+)?(duele|duelen|molesta|molestan|pincha)" + NEGATED_TAIL +
+                    "|no\\s+(siento|tengo|hay|noto)\\s+(ningun\\s+|ninguna\\s+|nada\\s+de\\s+)?" + PAIN_NOUN + NEGATED_TAIL +
+                    "|(sin|cero|nada\\s+de)\\s+(ningun\\s+|ninguna\\s+|nada\\s+de\\s+)?" + PAIN_NOUN + NEGATED_TAIL +
+                    "|(evitar|prevenir|evito|prevengo|proteger|cuidar|reducir)\\s+(el\\s+|la\\s+|los\\s+|las\\s+|un\\s+|una\\s+)?" + PAIN_NOUN + NEGATED_TAIL +
+                    "|indoloro|indolora" +
+                    ")(?![a-z0-9])");
+
     private static final Pattern PAIN_PATTERN = wordBoundaryPattern(
             "dolor", "duele", "duelen", "pinchazo", "pincha", "lesion", "lesionado",
-            "molestia", "molesta", "mareo", "mareado", "calambre", "tiron", "crujido");
+            "molestia", "molestias", "molesta", "mareo", "mareado", "calambre", "tiron", "crujido");
 
     private static final Pattern LOAD_PATTERN = wordBoundaryPattern(
             "bajo peso", "bajar peso", "bajo el peso", "bajo la carga", "bajar carga",
@@ -40,7 +53,7 @@ public final class SpotterLocalCoach {
 
     private static final Pattern FEEDBACK_PATTERN = wordBoundaryPattern(
             "fallo", "error", "mal", "corregir", "mejorar", "consejo",
-            "como voy", "como lo hago", "tecnica", "bien");
+            "como voy", "como lo hago", "tecnica", "bien", "clave", "claves");
 
     private static final Pattern REST_PATTERN = wordBoundaryPattern(
             "descanso", "descansar", "siguiente serie", "cuanto tiempo");
@@ -53,8 +66,15 @@ public final class SpotterLocalCoach {
 
     private SpotterLocalCoach() {}
 
+    /**
+     * Returns true ONLY when the athlete reports active pain/injury/dizziness, ignoring negated
+     * ("no me duele", "sin dolor") or preventative ("evitar dolor", "prevenir lesión") clauses.
+     */
     public static boolean hasPainSignal(String question) {
-        return PAIN_PATTERN.matcher(normalize(question)).find();
+        String normalized = normalize(question);
+        if (normalized.isEmpty()) return false;
+        String stripped = NEGATED_OR_PREVENTATIVE_PAIN_PATTERN.matcher(normalized).replaceAll(" ");
+        return PAIN_PATTERN.matcher(stripped).find();
     }
 
     public static SpotterChatResponse answer(SpotterChatRequest req) {
@@ -69,34 +89,47 @@ public final class SpotterLocalCoach {
         double secondary = req.getSecondaryAngle() != null ? req.getSecondaryAngle() : 12.0;
         double avgVel = req.getAvgVelocity() != null ? req.getAvgVelocity() : 0.0;
         double velLoss = req.getVelocityLossPct() != null ? req.getVelocityLossPct() : 0.0;
+        Double weight = req.getWeight();
         Integer rir = req.getEstimatedRir();
         List<String> issues = req.getRecentIssues() != null
                 ? req.getRecentIssues().stream().filter(Objects::nonNull).filter(s -> !s.isBlank()).toList()
                 : List.of();
+        List<String> cues = req.getExerciseCues() != null
+                ? req.getExerciseCues().stream().filter(Objects::nonNull).filter(s -> !s.isBlank()).toList()
+                : List.of();
 
-        // 1. Safety / pain detection ALWAYS first (joint-aware)
-        if (PAIN_PATTERN.matcher(q).find()) {
+        // 1. Safety / pain detection ALWAYS first (negation-safe & joint-aware)
+        if (hasPainSignal(req.getQuestion())) {
             return response(jointAwarePainAdvice(q), "PAUSE");
         }
 
         // 2. Load / weight / velocity BEFORE depth so "¿Bajo peso?" never misfires into depth
         if (LOAD_PATTERN.matcher(q).find()) {
+            String weightPhrase = (weight != null && weight > 0) ? " con " + formatKg(weight) + " kilos" : "";
             if (reps < 2 || avgVel <= 0) {
-                return response("Haz al menos dos repeticiones para medir tu pérdida de velocidad y calcular si conviene subir, mantener o bajar el peso.", null);
+                return response("Haz al menos dos repeticiones" + weightPhrase
+                        + " para medir tu pérdida de velocidad y calcular si conviene subir, mantener o bajar el peso.", null);
             }
             if (velLoss >= 30 || (rir != null && rir <= 1)) {
-                return response("Tu velocidad cayó un " + Math.round(velLoss) + " por ciento y vas con RIR "
-                        + (rir != null ? rir : 1) + ". Si buscas calidad técnica, baja un cinco o diez por ciento el peso para la próxima serie.", null);
+                String dropSuggestion = (weight != null && weight >= 20)
+                        ? "baja a unos " + formatKg(roundTo2Point5(weight * 0.925)) + " kilos"
+                        : "baja un cinco o diez por ciento el peso";
+                return response("Tu velocidad cayó un " + Math.round(velLoss) + " por ciento" + weightPhrase
+                        + " y vas con RIR " + (rir != null ? rir : 1) + ". Si buscas calidad técnica, " + dropSuggestion + " para la próxima serie.", null);
             }
             if (velLoss < 15 && score >= 88) {
-                return response("Vas muy sólido a " + String.format(Locale.US, "%.2f", avgVel)
-                        + " metros por segundo y apenas pierdes velocidad. No hace falta bajar peso: puedes subir entre dos y medio y cinco kilos.", null);
+                String bumpSuggestion = (weight != null && weight > 0)
+                        ? "puedes subir a " + formatKg(weight + 2.5) + " kilos"
+                        : "puedes subir entre dos y medio y cinco kilos";
+                return response("Vas muy sólido" + weightPhrase + " a " + String.format(Locale.US, "%.2f", avgVel)
+                        + " metros por segundo y apenas pierdes velocidad. No hace falta bajar peso: " + bumpSuggestion + ".", null);
             }
             return response("Velocidad media de " + String.format(Locale.US, "%.2f", avgVel)
-                    + " metros por segundo con " + Math.round(velLoss) + " por ciento de pérdida. Mantén esta carga, está en tu zona óptima.", null);
+                    + " metros por segundo" + weightPhrase + " con " + Math.round(velLoss)
+                    + " por ciento de pérdida. Mantén esta carga, está en tu zona óptima.", null);
         }
 
-        // 3. Rep count / status (word-bounded so "cincuenta" never matches "cuenta")
+        // 3. Rep count / status
         if (REPS_PATTERN.matcher(q).find()) {
             if (reps == 0) {
                 return response("Aún no hemos cerrado ninguna repetición completa en " + ex
@@ -107,7 +140,7 @@ public final class SpotterLocalCoach {
                     + " con " + score + " sobre 100 de técnica" + rirText, null);
         }
 
-        // 4. Depth / range of motion (word-bounded so "trabajo" never matches "bajo")
+        // 4. Depth / range of motion
         if (DEPTH_PATTERN.matcher(q).find()) {
             int roundedMin = (int) Math.round(minAngle);
             return switch (profile) {
@@ -148,12 +181,16 @@ public final class SpotterLocalCoach {
             };
         }
 
-        // 6. Mistakes / what to improve / general live evaluation (word-bounded so "normal" never matches "mal")
+        // 6. Mistakes / what to improve / technique cues
         if (FEEDBACK_PATTERN.matcher(q).find()) {
             if (!issues.isEmpty()) {
                 String topIssue = issues.get(issues.size() - 1);
                 return response("Tu técnica marca " + score + " sobre 100 en " + reps + " repeticiones. "
                         + "El ajuste principal ahora es: " + topIssue + ". En la siguiente rep concéntrate solo en eso.", null);
+            }
+            if (!cues.isEmpty()) {
+                return response("En " + ex + " prioriza esta clave técnica: " + cues.get(0)
+                        + (reps > 0 ? ". Llevas " + reps + " repeticiones con " + score + " sobre 100." : "."), null);
             }
             if (reps == 0) {
                 return response("Estoy listo analizando " + ex + ". Colócate de perfil dejando ver todo el cuerpo y haz tu primera repetición para evaluarte.", null);
@@ -170,16 +207,17 @@ public final class SpotterLocalCoach {
                     : "Descansa entre noventa segundos y dos minutos antes de la siguiente serie para mantener la calidad técnica.", null);
         }
 
-        // Default contextual response referencing actual live telemetry
+        // Default contextual response referencing actual live telemetry & cues
         if (reps > 0) {
-            String issueTail = issues.isEmpty()
-                    ? "La línea de movimiento se ve muy estable."
-                    : "Vigila especialmente: " + issues.get(issues.size() - 1) + ".";
+            String issueTail = !issues.isEmpty()
+                    ? "Vigila especialmente: " + issues.get(issues.size() - 1) + "."
+                    : (!cues.isEmpty() ? "Recuerda: " + cues.get(0) + "." : "La línea de movimiento se ve muy estable.");
             return response("En " + ex + " llevas " + reps + " repeticiones con " + score + " por ciento de técnica. "
                     + issueTail + " Pregúntame por profundidad, carga, espalda o velocidad cuando quieras.", null);
         }
-        return response("Te escucho perfectamente. Estamos en modo " + ex
-                + ". Haz unas repeticiones de perfil y pregúntame cómo vas de profundidad, espalda, velocidad o si debes subir peso.", null);
+        String cueHint = !cues.isEmpty() ? " Clave inicial: " + cues.get(0) + "." : "";
+        return response("Te escucho perfectamente. Estamos en modo " + ex + "." + cueHint
+                + " Haz unas repeticiones de perfil y pregúntame cómo vas de profundidad, espalda, velocidad o si debes subir peso.", null);
     }
 
     private static String jointAwarePainAdvice(String q) {
@@ -208,6 +246,14 @@ public final class SpotterLocalCoach {
                 .source("BIOMECHANICS_ENGINE")
                 .suggestedAction(action)
                 .build();
+    }
+
+    private static double roundTo2Point5(double kg) {
+        return Math.max(2.5, Math.round(kg / 2.5) * 2.5);
+    }
+
+    private static String formatKg(double kg) {
+        return kg % 1 == 0 ? String.valueOf((int) kg) : String.format(Locale.US, "%.1f", kg);
     }
 
     private static Pattern wordBoundaryPattern(String... phrases) {

@@ -101,14 +101,49 @@ public class StreakService {
         LocalDate today = LocalDate.now();
         LocalDate yesterday = today.minusDays(1);
         List<Streak> brokenStreaks = streakRepository.findBrokenStreaks(yesterday);
-        List<Streak> toReset = new ArrayList<>();
+        if (brokenStreaks.isEmpty()) {
+            return;
+        }
 
+        // Batch-load recent wellness logs for all candidate users (eliminating N+1 query loop!)
+        List<Long> wellnessCandidateUserIds = new ArrayList<>();
         for (Streak streak : brokenStreaks) {
             User owner = streak.getUser();
-            if (owner != null && (isShielded(streak.getLastWorkoutDate(),
-                    owner.getDeloadShieldLastUsed(), owner.getDeloadShieldUntil(), today)
-                    || isFrozenByWellnessHabits(owner.getId(), streak.getLastWorkoutDate(), today))) {
+            if (owner == null || streak.getLastWorkoutDate() == null) continue;
+            if (isShielded(streak.getLastWorkoutDate(), owner.getDeloadShieldLastUsed(), owner.getDeloadShieldUntil(), today)) {
                 continue;
+            }
+            long gapDays = ChronoUnit.DAYS.between(streak.getLastWorkoutDate(), today) - 1;
+            if (gapDays >= 1 && gapDays <= MAX_WELLNESS_FREEZE_GAP_DAYS) {
+                wellnessCandidateUserIds.add(owner.getId());
+            }
+        }
+        Map<Long, List<DailyWellnessLog>> recentWellnessByUser = new HashMap<>();
+        if (!wellnessCandidateUserIds.isEmpty()) {
+            for (DailyWellnessLog w : wellnessLogRepository.findByUserIdInAndLogDateBetween(
+                    wellnessCandidateUserIds, today.minusDays(MAX_WELLNESS_FREEZE_GAP_DAYS), yesterday)) {
+                recentWellnessByUser.computeIfAbsent(w.getUser().getId(), k -> new ArrayList<>()).add(w);
+            }
+        }
+
+        List<Streak> toReset = new ArrayList<>();
+        for (Streak streak : brokenStreaks) {
+            User owner = streak.getUser();
+            if (owner != null) {
+                if (isShielded(streak.getLastWorkoutDate(),
+                        owner.getDeloadShieldLastUsed(), owner.getDeloadShieldUntil(), today)) {
+                    continue;
+                }
+                if (streak.getLastWorkoutDate() != null) {
+                    long gapDays = ChronoUnit.DAYS.between(streak.getLastWorkoutDate(), today) - 1;
+                    if (gapDays >= 1 && gapDays <= MAX_WELLNESS_FREEZE_GAP_DAYS
+                            && coversGapWithWellness(
+                                    recentWellnessByUser.getOrDefault(owner.getId(), List.of()),
+                                    streak.getLastWorkoutDate().plusDays(1),
+                                    yesterday)) {
+                        continue;
+                    }
+                }
             }
             streak.setCurrentStreak(0);
             streak.setMultiplier(1.0);

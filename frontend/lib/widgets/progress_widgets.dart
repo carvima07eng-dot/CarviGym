@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -115,22 +116,45 @@ class LevelBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
+    final safeSize = size.isFinite ? math.max(0.0, size) : 52.0;
+    final labelSize = math.max(10.0, safeSize * 0.19);
+    final numberSize = math.max(16.0, safeSize * 0.42);
     return Container(
-      width: size,
-      height: size,
-      padding: EdgeInsets.all(size * 0.06),
+      width: safeSize,
+      height: safeSize,
+      padding: EdgeInsets.all(safeSize * 0.06),
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         gradient: brand.brandGradient,
-        boxShadow: [BoxShadow(color: brand.primary.withValues(alpha: 0.45), blurRadius: size * 0.4)],
+        boxShadow: [
+          BoxShadow(
+            color: brand.primary.withValues(alpha: 0.45),
+            blurRadius: safeSize * 0.4,
+          ),
+        ],
       ),
       child: Container(
         decoration: const BoxDecoration(shape: BoxShape.circle, color: AppTheme.surface),
         alignment: Alignment.center,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('NIV', style: AppTheme.label.copyWith(fontSize: size * 0.15, height: 1)),
-          Text('$level', style: AppTheme.display(size * 0.42).copyWith(height: 1)),
-        ]),
+        padding: EdgeInsets.all(safeSize * 0.12),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'NIV',
+                maxLines: 1,
+                style: AppTheme.label.copyWith(fontSize: labelSize, height: 1.05),
+              ),
+              Text(
+                '$level',
+                maxLines: 1,
+                style: AppTheme.display(numberSize).copyWith(height: 1.0),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

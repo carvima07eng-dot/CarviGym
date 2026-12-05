@@ -151,9 +151,11 @@ class V10PowerModulesIntegrationTest {
         call(post("/api/programs/" + p1Id + "/days/" + day1Id + "/complete"), tokenA,
                 Map.of("workoutId", workoutB.get("id").asLong()), 403);
 
-        // Own workoutId succeeds and awards +30 XP
-        JsonNode workoutA = call(post("/api/workouts"), tokenA, Map.of("notes", "A"), 201);
-        long workoutAId = workoutA.get("id").asLong();
+        // Own FINISHED workoutId succeeds and awards +30 XP (unfinished/manual check-offs award 0 XP)
+        User userAEntity = userRepository.findById(userA.get("userId").asLong()).orElseThrow();
+        Exercise bench = exerciseRepository.findByNameIgnoreCase("Press Banca").orElseThrow();
+        long workoutAId = seedFinishedWorkoutAndReturnId(userAEntity, LocalDateTime.now().minusHours(2),
+                List.of(setSpec(bench, 80.0, 8, null, false)));
         JsonNode afterDay1 = call(post("/api/programs/" + p1Id + "/days/" + day1Id + "/complete"), tokenA,
                 Map.of("workoutId", workoutAId), 200);
         assertThat(afterDay1.get("completedDays").asInt()).isEqualTo(1);
@@ -164,18 +166,30 @@ class V10PowerModulesIntegrationTest {
         JsonNode repeatDay1 = call(post("/api/programs/" + p1Id + "/days/" + day1Id + "/complete"), tokenA, null, 200);
         assertThat(repeatDay1.get("xpAwarded").asInt()).isEqualTo(0);
 
-        // Complete remaining days of Week 1 -> currentWeek automatically advances to 2
-        call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(1).get("id").asLong() + "/complete"), tokenA, null, 200);
-        JsonNode afterWeek1 = call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(2).get("id").asLong() + "/complete"), tokenA, null, 200);
+        // Complete remaining days of Week 1 with finished workouts -> currentWeek automatically advances to 2
+        long wDay2Id = seedFinishedWorkoutAndReturnId(userAEntity, LocalDateTime.now().minusHours(1),
+                List.of(setSpec(bench, 80.0, 8, null, false)));
+        long wDay3Id = seedFinishedWorkoutAndReturnId(userAEntity, LocalDateTime.now().minusMinutes(50),
+                List.of(setSpec(bench, 80.0, 8, null, false)));
+        call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(1).get("id").asLong() + "/complete"), tokenA,
+                Map.of("workoutId", wDay2Id), 200);
+        JsonNode afterWeek1 = call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(2).get("id").asLong() + "/complete"), tokenA,
+                Map.of("workoutId", wDay3Id), 200);
         assertThat(afterWeek1.get("currentWeek").asInt()).isEqualTo(2);
         assertThat(afterWeek1.get("completedDays").asInt()).isEqualTo(3);
 
-        // Complete days 4..11, then final day 12 -> program completedAt set & +200 XP bonus awarded!
+        // Complete days 4..11 with finished workouts, then final day 12 -> program completedAt set & +200 XP bonus awarded!
         for (int i = 3; i < 11; i++) {
-            call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(i).get("id").asLong() + "/complete"), tokenA, null, 200);
+            long wid = seedFinishedWorkoutAndReturnId(userAEntity, LocalDateTime.now().minusMinutes(45 - i),
+                    List.of(setSpec(bench, 80.0, 8, null, false)));
+            call(post("/api/programs/" + p1Id + "/days/" + p1.get("days").get(i).get("id").asLong() + "/complete"), tokenA,
+                    Map.of("workoutId", wid), 200);
         }
         long lastDayId = p1.get("days").get(11).get("id").asLong();
-        JsonNode completedProgram = call(post("/api/programs/" + p1Id + "/days/" + lastDayId + "/complete"), tokenA, null, 200);
+        long wLastId = seedFinishedWorkoutAndReturnId(userAEntity, LocalDateTime.now().minusMinutes(5),
+                List.of(setSpec(bench, 85.0, 8, null, false)));
+        JsonNode completedProgram = call(post("/api/programs/" + p1Id + "/days/" + lastDayId + "/complete"), tokenA,
+                Map.of("workoutId", wLastId), 200);
         assertThat(completedProgram.get("completedDays").asInt()).isEqualTo(12);
         assertThat(completedProgram.get("adherencePct").asDouble()).isEqualTo(100.0);
         assertThat(completedProgram.get("completedAt").isNull()).isFalse();
@@ -871,14 +885,19 @@ class V10PowerModulesIntegrationTest {
             TrainingProgramDTO active = programService.getActiveProgram(user).orElseThrow();
             Long progId = active.getId();
             Long day1Id = active.getDays().get(0).getId();
+            Exercise bench = exerciseRepository.findByNameIgnoreCase("Press Banca").orElseThrow();
 
-            // 2. Concurrent completion of the SAME day -> strictly +30 XP once
+            // 2. Concurrent completion of the SAME day with a finished workout -> strictly +30 XP once
+            long day1WorkoutId = seedFinishedWorkoutAndReturnId(user, LocalDateTime.now().minusHours(2),
+                    List.of(setSpec(bench, 80.0, 8, null, false)));
+            com.carvigym.api.program.dto.CompleteProgramDayRequest day1Req = new com.carvigym.api.program.dto.CompleteProgramDayRequest();
+            day1Req.setWorkoutId(day1WorkoutId);
             CountDownLatch dayGate = new CountDownLatch(1);
             List<Future<Integer>> dayFutures = new ArrayList<>();
             for (int i = 0; i < 3; i++) {
                 dayFutures.add(pool.submit(() -> {
                     awaitQuietly(dayGate);
-                    return programService.completeProgramDay(user, progId, day1Id, null).getXpAwarded();
+                    return programService.completeProgramDay(user, progId, day1Id, day1Req).getXpAwarded();
                 }));
             }
             dayGate.countDown();
@@ -888,20 +907,30 @@ class V10PowerModulesIntegrationTest {
             }
             assertThat(dayXpSum).isEqualTo(30);
 
-            // 3. Complete days 2..10 sequentially, then race the final two days (11 & 12) concurrently -> +200 bonus awarded strictly once
+            // 3. Complete days 2..10 sequentially with finished workouts, then race the final two days (11 & 12) concurrently -> +200 bonus awarded strictly once
             for (int i = 1; i < 10; i++) {
-                programService.completeProgramDay(user, progId, active.getDays().get(i).getId(), null);
+                long wid = seedFinishedWorkoutAndReturnId(user, LocalDateTime.now().minusMinutes(90 - i),
+                        List.of(setSpec(bench, 80.0, 8, null, false)));
+                com.carvigym.api.program.dto.CompleteProgramDayRequest r = new com.carvigym.api.program.dto.CompleteProgramDayRequest();
+                r.setWorkoutId(wid);
+                programService.completeProgramDay(user, progId, active.getDays().get(i).getId(), r);
             }
             Long day11Id = active.getDays().get(10).getId();
             Long day12Id = active.getDays().get(11).getId();
+            com.carvigym.api.program.dto.CompleteProgramDayRequest req11 = new com.carvigym.api.program.dto.CompleteProgramDayRequest();
+            req11.setWorkoutId(seedFinishedWorkoutAndReturnId(user, LocalDateTime.now().minusMinutes(10),
+                    List.of(setSpec(bench, 85.0, 8, null, false))));
+            com.carvigym.api.program.dto.CompleteProgramDayRequest req12 = new com.carvigym.api.program.dto.CompleteProgramDayRequest();
+            req12.setWorkoutId(seedFinishedWorkoutAndReturnId(user, LocalDateTime.now().minusMinutes(5),
+                    List.of(setSpec(bench, 85.0, 8, null, false))));
             CountDownLatch finalGate = new CountDownLatch(1);
             Future<Integer> f11 = pool.submit(() -> {
                 awaitQuietly(finalGate);
-                return programService.completeProgramDay(user, progId, day11Id, null).getXpAwarded();
+                return programService.completeProgramDay(user, progId, day11Id, req11).getXpAwarded();
             });
             Future<Integer> f12 = pool.submit(() -> {
                 awaitQuietly(finalGate);
-                return programService.completeProgramDay(user, progId, day12Id, null).getXpAwarded();
+                return programService.completeProgramDay(user, progId, day12Id, req12).getXpAwarded();
             });
             finalGate.countDown();
             int finalPairXp = f11.get(15, TimeUnit.SECONDS) + f12.get(15, TimeUnit.SECONDS);
@@ -993,6 +1022,10 @@ class V10PowerModulesIntegrationTest {
     }
 
     private void seedFinishedWorkout(User user, LocalDateTime finishedAt, List<SetSpec> specs) {
+        seedFinishedWorkoutAndReturnId(user, finishedAt, specs);
+    }
+
+    private long seedFinishedWorkoutAndReturnId(User user, LocalDateTime finishedAt, List<SetSpec> specs) {
         double totalVol = specs.stream().mapToDouble(s -> s.weight() * s.reps()).sum();
         Workout w = Workout.builder()
                 .user(user)
@@ -1018,6 +1051,6 @@ class V10PowerModulesIntegrationTest {
                     .build());
         }
         w.setSets(sets);
-        workoutRepository.saveAndFlush(w);
+        return workoutRepository.saveAndFlush(w).getId();
     }
 }

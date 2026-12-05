@@ -1,7 +1,9 @@
 package com.carvigym.api.stats.service;
 
+import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.common.util.OneRMCalculator;
+import com.carvigym.api.exercise.entity.Exercise;
 import com.carvigym.api.exercise.entity.MuscleGroup;
 import com.carvigym.api.exercise.repository.ExerciseRepository;
 import com.carvigym.api.ranking.dto.UserRankDTO;
@@ -46,8 +48,12 @@ public class StatsService {
     private final BodyMeasurementRepository bodyMeasurementRepository;
 
     public List<ProgressionDataDTO> getProgression(Long userId, Long exerciseId) {
-        exerciseRepository.findById(exerciseId)
+        Exercise exercise = exerciseRepository.findById(exerciseId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ejercicio no encontrado"));
+        if (!Boolean.TRUE.equals(exercise.getIsDefault())
+                && (exercise.getCreatedBy() == null || !exercise.getCreatedBy().getId().equals(userId))) {
+            throw new ForbiddenException("No tienes acceso a este ejercicio");
+        }
 
         List<WorkoutSet> sets = workoutSetRepository.findByUserAndExerciseOrderByDate(userId, exerciseId);
 
@@ -135,7 +141,10 @@ public class StatsService {
     public List<PersonalRecordDTO> getPersonalRecords(Long userId, boolean defaultExercisesOnly) {
         Map<Long, WorkoutSet> bestByExercise = new LinkedHashMap<>();
         Map<Long, Integer> bestFormByExercise = new HashMap<>();
+        Map<Long, TreeMap<LocalDate, Double>> dailyBestByExercise = new HashMap<>();
+
         for (WorkoutSet ws : workoutSetRepository.findFinishedSetsOrderedByBest1RM(userId)) {
+            if (!ws.isWorkingSet()) continue;
             if (defaultExercisesOnly && !Boolean.TRUE.equals(ws.getExercise().getIsDefault())) {
                 continue;
             }
@@ -144,19 +153,69 @@ public class StatsService {
             if (ws.getFormScore() != null) {
                 bestFormByExercise.merge(exerciseId, ws.getFormScore(), Math::max);
             }
+            if (ws.getCompletedAt() != null && ws.getEstimated1RM() != null && ws.getEstimated1RM() > 0) {
+                LocalDate day = ws.getCompletedAt().toLocalDate();
+                dailyBestByExercise
+                        .computeIfAbsent(exerciseId, k -> new TreeMap<>())
+                        .merge(day, ws.getEstimated1RM(), Math::max);
+            }
         }
-        return bestByExercise.values().stream()
-                .map(ws -> PersonalRecordDTO.builder()
-                        .exerciseId(ws.getExercise().getId())
-                        .exerciseName(ws.getExercise().getName())
-                        .muscleGroup(ws.getExercise().getMuscleGroup().name())
-                        .best1RM(ws.getEstimated1RM())
-                        .maxWeight(ws.getWeight())
-                        .maxReps(ws.getReps())
-                        .verified(Boolean.TRUE.equals(ws.getVerified()))
-                        .bestFormScore(bestFormByExercise.get(ws.getExercise().getId()))
-                        .build())
-                .collect(Collectors.toList());
+
+        List<PersonalRecordDTO> result = new ArrayList<>(bestByExercise.size());
+        for (WorkoutSet ws : bestByExercise.values()) {
+            Long exId = ws.getExercise().getId();
+            TreeMap<LocalDate, Double> dailyMap = dailyBestByExercise.getOrDefault(exId, new TreeMap<>());
+
+            double runningMax = 0.0;
+            double prevPr = 0.0;
+            int prCount = 0;
+            for (Double dayBest : dailyMap.values()) {
+                if (dayBest > runningMax) {
+                    if (runningMax > 0.0) {
+                        prevPr = runningMax;
+                    }
+                    runningMax = dayBest;
+                    prCount++;
+                }
+            }
+
+            Double previousBest1RM = null;
+            Double delta1RM = null;
+            Double deltaPercent = null;
+            if (prevPr > 0.0 && runningMax > prevPr) {
+                previousBest1RM = round1(prevPr);
+                delta1RM = round1(runningMax - prevPr);
+                deltaPercent = round1(((runningMax - prevPr) / prevPr) * 100.0);
+            }
+
+            List<Map.Entry<LocalDate, Double>> entries = new ArrayList<>(dailyMap.entrySet());
+            int fromIdx = Math.max(0, entries.size() - 12);
+            List<PrSparklinePointDTO> sparkline = new ArrayList<>(entries.size() - fromIdx);
+            for (int i = fromIdx; i < entries.size(); i++) {
+                Map.Entry<LocalDate, Double> e = entries.get(i);
+                sparkline.add(PrSparklinePointDTO.builder()
+                        .date(e.getKey())
+                        .estimated1RM(round1(e.getValue()))
+                        .build());
+            }
+
+            result.add(PersonalRecordDTO.builder()
+                    .exerciseId(exId)
+                    .exerciseName(ws.getExercise().getName())
+                    .muscleGroup(ws.getExercise().getMuscleGroup().name())
+                    .best1RM(ws.getEstimated1RM())
+                    .previousBest1RM(previousBest1RM)
+                    .delta1RM(delta1RM)
+                    .deltaPercent(deltaPercent)
+                    .prCount(Math.max(1, prCount))
+                    .sparkline(sparkline)
+                    .maxWeight(ws.getWeight())
+                    .maxReps(ws.getReps())
+                    .verified(Boolean.TRUE.equals(ws.getVerified()))
+                    .bestFormScore(bestFormByExercise.get(exId))
+                    .build());
+        }
+        return result;
     }
 
     public ComparisonDTO compareWithUser(Long myId, Long otherUserId) {
@@ -189,7 +248,7 @@ public class StatsService {
         LocalDateTime startDt = startDate.atStartOfDay();
         LocalDateTime endDt = endDate.plusDays(1).atStartOfDay();
 
-        List<Workout> finished = workoutRepository.findFinishedBetween(userId, startDt, endDt);
+        List<Workout> finished = workoutRepository.findFinishedSummariesBetween(userId, startDt, endDt);
         Map<Long, Integer> setsByWorkout = new HashMap<>();
         if (!finished.isEmpty()) {
             for (Object[] row : workoutSetRepository.countSetsByWorkoutBetween(userId, startDt, endDt)) {

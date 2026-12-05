@@ -30,14 +30,18 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     });
   }
 
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
     _lastOpWasLoadMore = false;
-    return ref.read(paginatedFeedProvider(_scope).notifier).refresh();
+    try {
+      await ref.read(paginatedFeedProvider(_scope).notifier).refresh();
+    } catch (_) {}
   }
 
-  Future<void> _loadMore() {
+  Future<void> _loadMore() async {
     _lastOpWasLoadMore = true;
-    return ref.read(paginatedFeedProvider(_scope).notifier).loadMore();
+    try {
+      await ref.read(paginatedFeedProvider(_scope).notifier).loadMore();
+    } catch (_) {}
   }
 
   @override
@@ -47,10 +51,23 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     final feed = ref.watch(paginatedFeedProvider(_scope));
     final me = ref.watch(myProfileProvider).valueOrNull;
 
+    final hasBodyPosts = feed.items.isNotEmpty;
+    final showInlineError = feed.hasError && hasBodyPosts;
+    final showLoadMore = feed.hasMore && hasBodyPosts;
+    // Header slots: [0] scope switcher, [1] composer card; then either 1 state slot OR posts + optional footer slots
+    final itemCount = hasBodyPosts
+        ? 2 + feed.items.length + (showInlineError ? 1 : 0) + (showLoadMore ? 1 : 0)
+        : 3;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Comunidad', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.shield_outlined),
+            tooltip: 'Usuarios bloqueados',
+            onPressed: () => showBlockedUsersSheet(context),
+          ),
           IconButton(
             icon: const Icon(Icons.people_alt_outlined),
             tooltip: 'Amigos',
@@ -64,104 +81,114 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
           const SizedBox(width: 4),
         ],
       ),
-      body: ResponsiveContainer.narrow(
+      body: HeroAtmosphere(
+        height: 220,
+        intensity: 0.65,
         child: RefreshIndicator(
           color: brand.primary,
           backgroundColor: AppTheme.card,
           onRefresh: _refresh,
-          child: ListView(
+          child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-            children: [
-              // Todos | Amigos segmented scope switcher
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: AppTheme.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppTheme.border),
-                ),
-                child: Row(
-                  children: [
-                    _ScopeSegment(
-                      label: 'Todos',
-                      selected: _scope == 'all',
-                      brand: brand,
-                      onTap: () => _setScope('all'),
-                    ),
-                    const SizedBox(width: 4),
-                    _ScopeSegment(
-                      label: 'Amigos',
-                      selected: _scope == 'friends',
-                      brand: brand,
-                      onTap: () => _setScope('friends'),
-                    ),
-                  ],
-                ),
-              ),
+            itemCount: itemCount,
+            itemBuilder: (_, index) {
+              Widget child;
 
-              // Composer trigger card
-              AppCard(
-                onTap: () => context.push('/post/create'),
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    AvatarWidget(imageUrl: me?.profileImageUrl, name: me?.name ?? '?', radius: 20),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text(
-                        '¿Qué has entrenado hoy?',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: AppTheme.textSecondary),
+              if (index == 0) {
+                child = Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: Row(
+                    children: [
+                      _ScopeSegment(
+                        label: 'Todos',
+                        selected: _scope == 'all',
+                        brand: brand,
+                        onTap: () => _setScope('all'),
                       ),
+                      const SizedBox(width: 4),
+                      _ScopeSegment(
+                        label: 'Amigos',
+                        selected: _scope == 'friends',
+                        brand: brand,
+                        onTap: () => _setScope('friends'),
+                      ),
+                    ],
+                  ),
+                );
+              } else if (index == 1) {
+                child = AppCard(
+                  onTap: () => context.push('/post/create'),
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      AvatarWidget(
+                        imageUrl: me?.profileImageUrl,
+                        name: me?.name ?? '?',
+                        radius: 20,
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          '¿Qué has entrenado hoy?',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: AppTheme.textSecondary),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const IconBadge(Icons.add_photo_alternate_rounded, size: 36),
+                    ],
+                  ),
+                );
+              } else if (!hasBodyPosts) {
+                if (feed.isLoading) {
+                  child = const ListCardsSkeleton(
+                    count: 3,
+                    height: 148,
+                    padding: EdgeInsets.only(top: 4),
+                  );
+                } else if (feed.hasError) {
+                  child = SizedBox(
+                    height: 380,
+                    child: ErrorState(
+                      apiErrorMessage(feed.error!),
+                      onRetry: _refresh,
                     ),
-                    const SizedBox(width: 8),
-                    const IconBadge(Icons.add_photo_alternate_rounded, size: 36),
-                  ],
-                ),
-              ),
-
-              // Feed states & paginated items
-              if (feed.isLoading && feed.items.isEmpty)
-                const ListCardsSkeleton(
-                  count: 3,
-                  height: 148,
-                  padding: EdgeInsets.only(top: 4),
-                )
-              else if (feed.hasError && feed.items.isEmpty)
-                SizedBox(
-                  height: 380,
-                  child: ErrorState(
-                    apiErrorMessage(feed.error!),
-                    onRetry: _refresh,
-                  ),
-                )
-              else if (feed.isEmpty)
-                SizedBox(
-                  height: 400,
-                  child: EmptyState(
-                    icon: Icons.forum_rounded,
-                    title: 'Tu comunidad está vacía',
-                    message: _scope == 'friends'
-                        ? 'Añade amigos para ver sus entrenos y logros aquí.'
-                        : 'Sigue a otros atletas o comparte tu primer entreno.',
-                    actionLabel: 'Buscar gente',
-                    onAction: () => context.push('/friends'),
-                  ),
-                )
-              else ...[
-                for (final (i, p) in feed.items.indexed)
-                  if (disableAnimations)
-                    PostCard(key: ValueKey(p.id), post: p)
-                  else
-                    PostCard(key: ValueKey(p.id), post: p)
-                        .animate()
-                        .fadeIn(delay: (50 * i.clamp(0, 8)).ms, duration: 300.ms)
-                        .slideY(begin: 0.08),
-                if (feed.hasError && feed.items.isNotEmpty)
-                  Padding(
+                  );
+                } else {
+                  child = SizedBox(
+                    height: 400,
+                    child: EmptyState(
+                      icon: Icons.forum_rounded,
+                      title: 'Tu comunidad está vacía',
+                      message: _scope == 'friends'
+                          ? 'Añade amigos para ver sus entrenos y logros aquí.'
+                          : 'Sigue a otros atletas o comparte tu primer entreno.',
+                      actionLabel: 'Buscar gente',
+                      onAction: () => context.push('/friends'),
+                    ),
+                  );
+                }
+              } else {
+                final postIdx = index - 2;
+                if (postIdx < feed.items.length) {
+                  final p = feed.items[postIdx];
+                  final card = PostCard(key: ValueKey(p.id), post: p);
+                  child = disableAnimations
+                      ? card
+                      : card
+                          .animate(key: ValueKey(p.id))
+                          .fadeIn(delay: (45 * postIdx.clamp(0, 6)).ms, duration: 280.ms)
+                          .slideY(begin: 0.06);
+                } else if (showInlineError && postIdx == feed.items.length) {
+                  child = Padding(
                     padding: const EdgeInsets.only(top: 4, bottom: 8),
                     child: AppCard(
                       variant: AppCardVariant.subtle,
@@ -169,14 +196,21 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                       borderColor: AppTheme.error.withValues(alpha: 0.45),
                       child: Row(
                         children: [
-                          const Icon(Icons.error_outline_rounded, color: AppTheme.error, size: 18),
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: AppTheme.error,
+                            size: 18,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               apiErrorMessage(feed.error!),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppTheme.textSecondary,
+                              ),
                             ),
                           ),
                           TextButton(
@@ -192,21 +226,18 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                         ],
                       ),
                     ),
-                  ),
-                if (feed.hasMore)
-                  Padding(
+                  );
+                } else {
+                  child = Padding(
                     padding: const EdgeInsets.only(top: 6, bottom: 12),
                     child: Center(
                       child: feed.loadingMore
                           ? Padding(
                               padding: const EdgeInsets.symmetric(vertical: 10),
-                              child: SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.4,
-                                  color: brand.primary,
-                                ),
+                              child: AppSpinner(
+                                size: 22,
+                                strokeWidth: 2.4,
+                                color: brand.primary,
                               ),
                             )
                           : OutlinedButton.icon(
@@ -219,9 +250,12 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                               ),
                             ),
                     ),
-                  ),
-              ],
-            ],
+                  );
+                }
+              }
+
+              return ResponsiveContainer.narrow(child: child);
+            },
           ),
         ),
       ),

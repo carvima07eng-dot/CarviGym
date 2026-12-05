@@ -3,6 +3,7 @@ package com.carvigym.api.friends.service;
 import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.common.exception.ForbiddenException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
+import com.carvigym.api.common.exception.TooManyRequestsException;
 import com.carvigym.api.friends.dto.FriendDTO;
 import com.carvigym.api.friends.dto.FriendRequestDTO;
 import com.carvigym.api.friends.entity.FriendRequest;
@@ -10,29 +11,42 @@ import com.carvigym.api.friends.entity.FriendRequestStatus;
 import com.carvigym.api.friends.entity.Friendship;
 import com.carvigym.api.friends.repository.FriendRequestRepository;
 import com.carvigym.api.friends.repository.FriendshipRepository;
+import com.carvigym.api.gamification.service.BadgeService;
+import com.carvigym.api.social.service.BlockService;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class FriendService {
 
+    public static final int REJECT_COOLDOWN_DAYS = 7;
+
     private final FriendshipRepository friendshipRepository;
     private final FriendRequestRepository friendRequestRepository;
     private final UserRepository userRepository;
+    private final BlockService blockService;
+    private final BadgeService badgeService;
 
     @Transactional(readOnly = true)
     public List<FriendDTO> getFriends(Long userId) {
         List<Long> friendIds = friendshipRepository.findFriendIds(userId);
         if (friendIds.isEmpty()) return List.of();
-        return userRepository.findAllById(friendIds).stream()
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(userId);
+        List<Long> visibleIds = blockedIds.isEmpty()
+                ? friendIds
+                : friendIds.stream().filter(id -> !blockedIds.contains(id)).toList();
+        if (visibleIds.isEmpty()) return List.of();
+        return userRepository.findAllById(visibleIds).stream()
                 .map(this::toFriendDTO)
                 .collect(Collectors.toList());
     }
@@ -43,6 +57,7 @@ public class FriendService {
             throw new BadRequestException("No puedes enviarte una solicitud a ti mismo");
         User receiver = userRepository.findById(receiverId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        blockService.assertNotBlocked(senderId, receiverId, "No puedes enviar solicitudes de amistad a este usuario");
         if (friendshipRepository.areFriends(senderId, receiverId))
             throw new BadRequestException("Ya sois amigos");
         if (friendRequestRepository.existsBySenderIdAndReceiverIdAndStatus(senderId, receiverId, FriendRequestStatus.PENDING))
@@ -52,6 +67,17 @@ public class FriendService {
 
         FriendRequest existing = friendRequestRepository.findBySenderIdAndReceiverId(senderId, receiverId).orElse(null);
         if (existing != null) {
+            if (existing.getStatus() == FriendRequestStatus.REJECTED && existing.getRespondedAt() != null) {
+                LocalDateTime cooldownEnds = existing.getRespondedAt().plusDays(REJECT_COOLDOWN_DAYS);
+                LocalDateTime now = LocalDateTime.now();
+                if (now.isBefore(cooldownEnds)) {
+                    long retrySeconds = Math.max(60L, Duration.between(now, cooldownEnds).getSeconds());
+                    throw new TooManyRequestsException(
+                            "Tu solicitud anterior fue rechazada. Debes esperar " + REJECT_COOLDOWN_DAYS
+                                    + " días antes de volver a enviarla.",
+                            retrySeconds);
+                }
+            }
             existing.setStatus(FriendRequestStatus.PENDING);
             existing.setRespondedAt(null);
             friendRequestRepository.save(existing);
@@ -67,8 +93,12 @@ public class FriendService {
 
     @Transactional(readOnly = true)
     public List<FriendRequestDTO> getPendingRequests(Long userId) {
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(userId);
         return friendRequestRepository.findByReceiverIdAndStatus(userId, FriendRequestStatus.PENDING)
-                .stream().map(this::toRequestDTO).collect(Collectors.toList());
+                .stream()
+                .filter(r -> !blockedIds.contains(r.getSender().getId()))
+                .map(this::toRequestDTO)
+                .collect(Collectors.toList());
     }
 
     @Transactional
@@ -80,12 +110,14 @@ public class FriendService {
         if (request.getStatus() != FriendRequestStatus.PENDING)
             throw new BadRequestException("Esta solicitud ya ha sido respondida");
 
+        Long senderId = request.getSender().getId();
+        Long receiverId = request.getReceiver().getId();
+        blockService.assertNotBlocked(senderId, receiverId, "No puedes aceptar solicitudes de un usuario bloqueado");
+
         request.setStatus(FriendRequestStatus.ACCEPTED);
         request.setRespondedAt(LocalDateTime.now());
         friendRequestRepository.save(request);
 
-        Long senderId = request.getSender().getId();
-        Long receiverId = request.getReceiver().getId();
         Long u1 = Math.min(senderId, receiverId);
         Long u2 = Math.max(senderId, receiverId);
 
@@ -96,8 +128,12 @@ public class FriendService {
                     .user1(first)
                     .user2(second)
                     .build();
-            friendshipRepository.save(friendship);
+            friendshipRepository.saveAndFlush(friendship);
         }
+
+        // Award social badges (+100 XP idempotently) in deterministic userId ASC order
+        badgeService.checkAndAwardBadgesWithXp(u1);
+        badgeService.checkAndAwardBadgesWithXp(u2);
     }
 
     @Transactional
@@ -123,7 +159,11 @@ public class FriendService {
 
     @Transactional(readOnly = true)
     public List<Long> getFriendIds(Long userId) {
-        return friendshipRepository.findFriendIds(userId);
+        List<Long> friendIds = friendshipRepository.findFriendIds(userId);
+        if (friendIds.isEmpty()) return List.of();
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(userId);
+        if (blockedIds.isEmpty()) return friendIds;
+        return friendIds.stream().filter(id -> !blockedIds.contains(id)).toList();
     }
 
     private FriendDTO toFriendDTO(User user) {

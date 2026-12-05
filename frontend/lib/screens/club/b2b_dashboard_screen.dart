@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +22,8 @@ import '../../repositories/api_client.dart';
 import '../../repositories/coaching_repository.dart';
 import '../../repositories/organization_repository.dart';
 import '../../services/report_exporter.dart';
+import '../../services/screen_security_service.dart';
+import '../../services/websocket_service.dart';
 import '../../widgets/club/member_pass_sheet.dart';
 import '../../widgets/common/avatar_widget.dart';
 import '../../widgets/ui/ui.dart';
@@ -122,12 +126,111 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   CheckInResult? _lastCheckIn;
   bool _busy = false;
   String _retentionSearch = '';
-  String _retentionFilter = 'ALL'; // ALL | AT_RISK | HIGH_CRIT | ACTIVE | EXPIRED
+  String _retentionFilter = 'ALL'; // ALL | PENDING | AT_RISK | HIGH_CRIT | ACTIVE | EXPIRED
   String _opsSearch = '';
   bool _annualBilling = false;
+  bool _billingCycleInitialized = false;
+  int _touchedPieIndex = -1;
+
+  // Wave 9D Operations filters (Waiver compliance & Audit log viewer)
+  String _waiverFilter = 'ALL'; // ALL | UNSIGNED | MEDICAL | SIGNED
+  String? _auditActionFilter;
+  int? _auditActorUserId;
+  int _auditPage = 0;
+  bool _exportingAudit = false;
+
+  // Android FLAG_SECURE privacy shield (protects member PII, PAR-Q+ & revenue)
+  Future<void> Function()? _releaseScreenSecurity;
+  bool _disposed = false;
+
+  // Staff-only STOMP live channel (/topic/org/{orgId}/staff — gated on confirmed staff role)
+  int? _subscribedStaffOrgId;
+  int? _desiredStaffOrgId;
+  bool _staffStompScheduled = false;
+  VoidCallback? _unsubStaff;
+  StreamSubscription<void>? _reconnectSub;
+  Timer? _stompDebounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _acquireScreenSecurity();
+    final ws = ref.read(webSocketServiceProvider);
+    _reconnectSub = ws.onReconnect.listen((_) {
+      if (!mounted || _subscribedStaffOrgId == null) return;
+      _invalidateAllOrgProviders();
+    });
+  }
+
+  Future<void> _acquireScreenSecurity() async {
+    try {
+      final release = await ref.read(screenSecurityServiceProvider).acquire();
+      if (_disposed) {
+        await release();
+      } else {
+        _releaseScreenSecurity = release;
+      }
+    } catch (_) {
+      // Ignore platform channels unavailable in unit/widget tests or desktop.
+    }
+  }
+
+  void _scheduleStaffSubscription(int? orgId) {
+    _desiredStaffOrgId = orgId;
+    if (_staffStompScheduled) return;
+    _staffStompScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _staffStompScheduled = false;
+      if (!mounted) return;
+      _syncStaffSubscription(_desiredStaffOrgId);
+    });
+  }
+
+  void _syncStaffSubscription(int? orgId) {
+    if (orgId == _subscribedStaffOrgId) return;
+    _stompDebounce?.cancel();
+    _unsubStaff?.call();
+    _unsubStaff = null;
+    _subscribedStaffOrgId = orgId;
+    if (orgId == null) return;
+    final ws = ref.read(webSocketServiceProvider);
+    _unsubStaff = ws.subscribe('/topic/org/$orgId/staff', (_) {
+      if (!mounted) return;
+      _stompDebounce?.cancel();
+      _stompDebounce = Timer(const Duration(milliseconds: 500), () {
+        if (!mounted || _subscribedStaffOrgId != orgId) return;
+        _invalidateAllOrgProviders();
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant B2bDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.orgId != widget.orgId) {
+      _billingCycleInitialized = false;
+      _auditActionFilter = null;
+      _auditActorUserId = null;
+      _auditPage = 0;
+      _desiredStaffOrgId = null;
+      _syncStaffSubscription(null);
+    }
+  }
 
   @override
   void dispose() {
+    _disposed = true;
+    _stompDebounce?.cancel();
+    _reconnectSub?.cancel();
+    _reconnectSub = null;
+    _unsubStaff?.call();
+    _unsubStaff = null;
+    _subscribedStaffOrgId = null;
+    final release = _releaseScreenSecurity;
+    _releaseScreenSecurity = null;
+    if (release != null) {
+      release().catchError((_) {});
+    }
     _qrInputCtrl.dispose();
     _retentionSearchCtrl.dispose();
     _opsSearchCtrl.dispose();
@@ -135,8 +238,17 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   }
 
   void _invalidateAllOrgProviders() {
+    if (!mounted) return;
     ref.invalidate(b2bDashboardProvider(widget.orgId));
     ref.invalidate(organizationDetailProvider(widget.orgId));
+    ref.invalidate(orgAnnouncementsProvider(widget.orgId));
+    ref.invalidate(currentWaiverProvider(widget.orgId));
+    ref.invalidate(waiverComplianceProvider(widget.orgId));
+    ref.invalidate(retentionSummaryProvider(widget.orgId));
+    ref.invalidate(retentionPlaybooksProvider(widget.orgId));
+    ref.invalidate(ptPacksProvider);
+    ref.invalidate(ptRevenueForecastProvider(widget.orgId));
+    ref.invalidate(auditLogPageProvider);
     ref.invalidate(myOrganizationsProvider);
     ref.invalidate(wallboardProvider(widget.orgId));
     ref.invalidate(hrDashboardProvider(widget.orgId));
@@ -153,8 +265,12 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   }
 
   Future<void> _refresh() async {
-    _invalidateAllOrgProviders();
-    await ref.read(b2bDashboardProvider(widget.orgId).future).then<void>((_) {}, onError: (_) {});
+    try {
+      _invalidateAllOrgProviders();
+      await ref.read(b2bDashboardProvider(widget.orgId).future).then<void>((_) {}, onError: (_) {});
+    } catch (_) {
+      // Never allow RefreshIndicator.onRefresh to throw uncaught exceptions.
+    }
   }
 
   void _handleError(BuildContext tabCtx, Object error) {
@@ -216,10 +332,36 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     }
   }
 
-  Future<void> _openOutreachDialog(OrganizationMemberItem member) async {
-    final sent = await showDialog<bool>(
+  Future<void> _approvePendingMember(BuildContext tabCtx, OrganizationMemberItem member) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(organizationRepositoryProvider).updateMember(
+            widget.orgId,
+            member.userId,
+            membershipStatus: 'ACTIVE',
+          );
+      if (!mounted) return;
+      _invalidateAllOrgProviders();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        '${member.displayName} aprobado y activo',
+        backgroundColor: AppTheme.success,
+      );
+    } catch (e) {
+      if (!mounted || !tabCtx.mounted) return;
+      _handleError(tabCtx, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openOutreachDialog(OrganizationMemberItem member, BrandTheme brand) async {
+    final sent = await showObsidianSheet<bool>(
       context: context,
-      builder: (_) => _OutreachDialog(orgId: widget.orgId, member: member),
+      scopedBrand: brand,
+      builder: (_) => _OutreachSheet(orgId: widget.orgId, member: member),
     );
     if (sent == true && mounted) {
       _invalidateAllOrgProviders();
@@ -232,11 +374,243 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     }
   }
 
-  Future<void> _openAssignRoutineSheet(OrganizationMemberItem member) async {
-    final assigned = await showModalBottomSheet<Routine>(
+  Future<void> _openWinBackOfferSheet(
+    BuildContext tabCtx,
+    OrganizationMemberItem member,
+    BrandTheme brand,
+  ) async {
+    final intervention = await showObsidianSheet<RetentionIntervention>(
+      context: tabCtx,
+      scopedBrand: brand,
+      builder: (_) => _SendWinBackOfferSheet(
+        orgId: widget.orgId,
+        member: member,
+        onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(
+          tabCtx,
+          info,
+          onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+        ),
+      ),
+    );
+    if (intervention != null && mounted) {
+      _invalidateAllOrgProviders();
+      AppTheme.celebrate();
+      final code = intervention.offerCode ?? 'WIN';
+      showBrandedSnackBar(
+        context,
+        'Oferta $code enviada a ${member.displayName}',
+        backgroundColor: AppTheme.success,
+        duration: const Duration(seconds: 4),
+      );
+    }
+  }
+
+  Future<void> _openRetentionPlaybooksSheet(
+    BuildContext tabCtx,
+    BrandTheme brand, {
+    required bool canEdit,
+  }) async {
+    await showObsidianSheet<void>(
+      context: tabCtx,
+      scopedBrand: brand,
+      builder: (_) => _RetentionPlaybooksSheet(
+        orgId: widget.orgId,
+        canEdit: canEdit,
+        onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(
+          tabCtx,
+          info,
+          onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+        ),
+      ),
+    );
+    if (mounted) {
+      ref.invalidate(retentionPlaybooksProvider(widget.orgId));
+      ref.invalidate(retentionSummaryProvider(widget.orgId));
+    }
+  }
+
+  Future<void> _openBatchOutreachSheet(
+    BuildContext tabCtx,
+    List<OrganizationMemberItem> members,
+    BrandTheme brand,
+  ) async {
+    final res = await showObsidianSheet<BatchOutreachResult>(
+      context: tabCtx,
+      scopedBrand: brand,
+      builder: (_) => _BatchOutreachSheet(
+        orgId: widget.orgId,
+        members: members,
+        onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(
+          tabCtx,
+          info,
+          onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+        ),
+      ),
+    );
+    if (res != null && mounted) {
+      _invalidateAllOrgProviders();
+      AppTheme.celebrate();
+      final skipped = res.skippedCooldownCount + res.skippedIneligibleCount;
+      showBrandedSnackBar(
+        context,
+        'Campaña lote completada: ${res.sentCount} ofertas enviadas ($skipped omitidos)',
+        backgroundColor: AppTheme.success,
+        duration: const Duration(seconds: 4),
+      );
+    }
+  }
+
+  Future<void> _openWaiverTemplateEditor(BuildContext tabCtx, BrandTheme brand) async {
+    final current = ref.read(currentWaiverProvider(widget.orgId)).valueOrNull;
+    final updated = await showObsidianSheet<WaiverTemplate>(
+      context: tabCtx,
+      scopedBrand: brand,
+      builder: (_) => _WaiverTemplateEditorSheet(
+        orgId: widget.orgId,
+        initial: current,
+      ),
+    );
+    if (updated != null && mounted) {
+      _invalidateAllOrgProviders();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Plantilla Waiver v${updated.versionNumber} publicada',
+        backgroundColor: AppTheme.success,
+      );
+    }
+  }
+
+  Future<void> _clearMedicalHold(BuildContext tabCtx, MemberWaiverStatus member) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(organizationRepositoryProvider).updateMemberClearance(
+            widget.orgId,
+            member.userId,
+            clearanceStatus: 'CLEARED',
+            note: 'Aptitud médica aprobada por el equipo del club',
+          );
+      if (!mounted) return;
+      _invalidateAllOrgProviders();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Aptitud médica aprobada para ${member.displayName}',
+        backgroundColor: AppTheme.success,
+      );
+    } catch (e) {
+      if (!mounted || !tabCtx.mounted) return;
+      _handleError(tabCtx, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _toggleAnnouncementPin(BuildContext tabCtx, ClubAnnouncement ann) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(organizationRepositoryProvider).updateAnnouncement(
+            widget.orgId,
+            ann.id,
+            pinned: !ann.pinned,
+          );
+      if (!mounted) return;
+      ref.invalidate(orgAnnouncementsProvider(widget.orgId));
+      ref.invalidate(organizationDetailProvider(widget.orgId));
+      ref.invalidate(wallboardProvider(widget.orgId));
+      showBrandedSnackBar(
+        context,
+        !ann.pinned ? 'Aviso fijado en portada y Wallboard' : 'Aviso desfijado',
+      );
+    } catch (e) {
+      if (!mounted || !tabCtx.mounted) return;
+      _handleError(tabCtx, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteAnnouncement(BuildContext tabCtx, ClubAnnouncement ann) async {
+    final ok = await showObsidianConfirmDialog(
+      context: tabCtx,
+      title: '¿Eliminar "${ann.title}"?',
+      message: 'El aviso dejará de mostrarse en el tablón de socios y en el TV Wallboard.',
+      confirmLabel: 'Eliminar',
+      cancelLabel: 'Cancelar',
+      icon: Icons.delete_outline_rounded,
+      destructive: true,
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(organizationRepositoryProvider).deleteAnnouncement(widget.orgId, ann.id);
+      if (!mounted) return;
+      ref.invalidate(orgAnnouncementsProvider(widget.orgId));
+      ref.invalidate(organizationDetailProvider(widget.orgId));
+      ref.invalidate(wallboardProvider(widget.orgId));
+      showBrandedSnackBar(context, 'Aviso "${ann.title}" eliminado');
+    } catch (e) {
+      if (!mounted || !tabCtx.mounted) return;
+      _handleError(tabCtx, e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _exportAuditLogs(
+    BuildContext tabCtx,
+    OrganizationSummary org,
+    BrandTheme brand, {
+    required String format,
+  }) async {
+    if (_exportingAudit) return;
+    setState(() => _exportingAudit = true);
+    try {
+      final content = await ref.read(organizationRepositoryProvider).exportAuditLogs(
+            widget.orgId,
+            format: format,
+            action: _auditActionFilter,
+          );
+      if (!mounted) return;
+      final slug = org.slug.isNotEmpty ? org.slug : 'club-${org.id}';
+      final runner = widget.exportRunner ?? ReportExporter.saveAndOpenReport;
+      final res = await runner(
+        filename: '$slug-audit-log.$format',
+        content: content,
+        openInBrowser: false,
+      );
+      if (!mounted) return;
+      if (res.savedPath != null) {
+        AppTheme.celebrate();
+        showBrandedSnackBar(
+          context,
+          'Registro de auditoría guardado en ${res.savedPath}',
+          backgroundColor: AppTheme.success,
+          duration: const Duration(seconds: 4),
+        );
+      } else {
+        await showExportPreviewSheet(
+          context,
+          title: 'Registro de Auditoría (${format.toUpperCase()}) · ${org.name}',
+          content: content,
+          copiedSnackMessage: 'Registro de auditoría copiado al portapapeles',
+          scopedBrand: brand,
+        );
+      }
+    } catch (e) {
+      if (!mounted || !tabCtx.mounted) return;
+      _handleError(tabCtx, e);
+    } finally {
+      if (mounted) setState(() => _exportingAudit = false);
+    }
+  }
+
+  Future<void> _openAssignRoutineSheet(OrganizationMemberItem member, BrandTheme brand) async {
+    final assigned = await showObsidianSheet<Routine>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: brand,
       builder: (_) => _AssignRoutineSheet(
         orgId: widget.orgId,
         memberUserId: member.userId,
@@ -257,11 +631,11 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   Future<void> _openMemberManageSheet(
     OrganizationSummary org,
     OrganizationMemberItem member,
+    BrandTheme brand,
   ) async {
-    final changed = await showModalBottomSheet<String>(
+    final changed = await showObsidianSheet<String>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: brand,
       builder: (_) => _MemberManageSheet(org: org, member: member),
     );
     if (changed != null && mounted) {
@@ -271,14 +645,10 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   }
 
   Future<void> _openCreateClassSheet(BrandTheme brand) async {
-    final result = await showModalBottomSheet<({bool isRecurring, String title, int count})>(
+    final result = await showObsidianSheet<({bool isRecurring, String title, int count})>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => Theme(
-        data: AppTheme.buildDarkTheme(brand: brand),
-        child: _CreateClassSheet(orgId: widget.orgId),
-      ),
+      scopedBrand: brand,
+      builder: (_) => _CreateClassSheet(orgId: widget.orgId),
     );
     if (result != null && mounted) {
       _invalidateAllOrgProviders();
@@ -295,65 +665,54 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   }
 
   Future<void> _openClassRosterSheet(GymClassItem cls, BrandTheme brand) async {
-    await showModalBottomSheet<void>(
+    await showObsidianSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => Theme(
-        data: AppTheme.buildDarkTheme(brand: brand),
-        child: _ClassAttendanceRosterSheet(
-          orgId: widget.orgId,
-          gymClass: cls,
-          brand: brand,
-        ),
+      scopedBrand: brand,
+      builder: (_) => _ClassAttendanceRosterSheet(
+        orgId: widget.orgId,
+        gymClass: cls,
+        brand: brand,
       ),
     );
   }
 
-  Future<void> _openAnnouncementSheet() async {
-    final created = await showModalBottomSheet<bool>(
+  Future<void> _openAnnouncementSheet(BrandTheme brand, {ClubAnnouncement? existing}) async {
+    final saved = await showObsidianSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => _AnnouncementSheet(orgId: widget.orgId),
+      scopedBrand: brand,
+      builder: (_) => _AnnouncementSheet(orgId: widget.orgId, existing: existing),
     );
-    if (created == true && mounted) {
+    if (saved == true && mounted) {
+      ref.invalidate(orgAnnouncementsProvider(widget.orgId));
       ref.invalidate(organizationDetailProvider(widget.orgId));
       ref.invalidate(wallboardProvider(widget.orgId));
       showBrandedSnackBar(
         context,
-        'Anuncio publicado en el tablón y TV Wallboard',
+        existing != null
+            ? 'Anuncio actualizado'
+            : 'Anuncio publicado en el tablón y TV Wallboard',
         backgroundColor: AppTheme.success,
       );
     }
   }
 
   Future<void> _confirmCancelClass(GymClassItem cls) async {
-    final ok = await showDialog<bool>(
+    final ok = await showObsidianConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('¿Cancelar "${cls.title}"?'),
-        content: const Text('Esta clase desaparecerá del horario visible para los socios.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Volver')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.error,
-              foregroundColor: pickOnColor(AppTheme.error),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Cancelar clase'),
-          ),
-        ],
-      ),
+      title: '¿Cancelar "${cls.title}"?',
+      message: 'Esta clase desaparecerá del horario visible para los socios.',
+      confirmLabel: 'Cancelar clase',
+      cancelLabel: 'Volver',
+      icon: Icons.event_busy_rounded,
+      destructive: true,
     );
     if (ok != true || !mounted) return;
     setState(() => _busy = true);
     try {
       await ref.read(organizationRepositoryProvider).cancelClass(widget.orgId, cls.id);
+      if (!mounted) return;
       ref.invalidate(organizationDetailProvider(widget.orgId));
       ref.invalidate(wallboardProvider(widget.orgId));
-      if (!mounted) return;
       showBrandedSnackBar(context, 'Clase "${cls.title}" cancelada');
     } catch (e) {
       if (!mounted) return;
@@ -372,12 +731,13 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
             subscriptionTier: tier,
             billingCycle: _annualBilling ? 'ANNUAL' : 'MONTHLY',
           );
+      if (!mounted) return;
       await _refresh();
       if (!mounted) return;
       AppTheme.celebrate();
       showBrandedSnackBar(
         context,
-        'Plan actualizado a CarviGym ${SpanishLabels.subscriptionTierLabel(tier)}',
+        'Plan actualizado a CarviGym ${SpanishLabels.subscriptionTierLabel(tier)} (${_annualBilling ? 'Anual' : 'Mensual'})',
         backgroundColor: AppTheme.success,
       );
     } catch (e) {
@@ -393,6 +753,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     setState(() => _busy = true);
     try {
       await ref.read(organizationRepositoryProvider).startTrial(widget.orgId, trialTier);
+      if (!mounted) return;
       await _refresh();
       if (!mounted) return;
       AppTheme.celebrate();
@@ -414,17 +775,13 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     B2bDashboard dash,
     BrandTheme brand,
   ) async {
-    final outcome = await showModalBottomSheet<_ExportSheetOutcome>(
+    final outcome = await showObsidianSheet<_ExportSheetOutcome>(
       context: tabCtx,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => Theme(
-        data: AppTheme.buildDarkTheme(brand: brand),
-        child: _ExportReportSheet(
-          orgId: widget.orgId,
-          dash: dash,
-          exportRunner: widget.exportRunner ?? ReportExporter.saveAndOpenReport,
-        ),
+      scopedBrand: brand,
+      builder: (_) => _ExportReportSheet(
+        orgId: widget.orgId,
+        dash: dash,
+        exportRunner: widget.exportRunner ?? ReportExporter.saveAndOpenReport,
       ),
     );
     if (outcome == null || !mounted || !tabCtx.mounted) return;
@@ -449,48 +806,24 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
       return;
     }
     if (outcome.previewContent != null) {
-      final content = outcome.previewContent!;
-      await showDialog<void>(
-        context: tabCtx,
-        builder: (ctx) => AlertDialog(
-          title: Text(outcome.previewTitle ?? 'Vista previa del informe'),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: SelectableText(
-                content.length > 2600 ? '${content.substring(0, 2600)}\n...' : content,
-                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
-            ElevatedButton.icon(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: content));
-                Navigator.pop(ctx);
-                if (tabCtx.mounted) {
-                  showBrandedSnackBar(
-                    tabCtx,
-                    'Informe copiado al portapapeles',
-                    backgroundColor: AppTheme.success,
-                  );
-                }
-              },
-              icon: const Icon(Icons.copy_rounded, size: 16),
-              label: const Text('Copiar todo'),
-            ),
-          ],
-        ),
+      await showExportPreviewSheet(
+        tabCtx,
+        title: outcome.previewTitle ?? 'Vista previa del informe',
+        content: outcome.previewContent!,
+        copiedSnackMessage: 'Informe copiado al portapapeles',
+        scopedBrand: brand,
       );
     }
   }
 
-  Future<void> _openCreateSiteSheet(BuildContext tabCtx, OrganizationSummary org) async {
-    final created = await showModalBottomSheet<OrganizationSummary>(
+  Future<void> _openCreateSiteSheet(
+    BuildContext tabCtx,
+    OrganizationSummary org,
+    BrandTheme brand,
+  ) async {
+    final created = await showObsidianSheet<OrganizationSummary>(
       context: tabCtx,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: brand,
       builder: (_) => _CreateSiteSheet(
         parentOrg: org,
         onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(
@@ -514,11 +847,10 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     }
   }
 
-  Future<void> _openOrgQuoteSheet(OrganizationSummary org) async {
-    final quote = await showModalBottomSheet<QuoteRequest>(
+  Future<void> _openOrgQuoteSheet(OrganizationSummary org, BrandTheme brand) async {
+    final quote = await showObsidianSheet<QuoteRequest>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: brand,
       builder: (_) => _OrgQuoteSheet(org: org, annual: _annualBilling),
     );
     if (quote != null && mounted) {
@@ -536,6 +868,15 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   Widget build(BuildContext context) {
     final dashAsync = ref.watch(b2bDashboardProvider(widget.orgId));
     final org = dashAsync.valueOrNull?.organization;
+    if (org != null) {
+      _scheduleStaffSubscription(org.isKioskStaff ? widget.orgId : null);
+    } else if (dashAsync.hasError) {
+      _scheduleStaffSubscription(null);
+    }
+    if (org != null && !_billingCycleInitialized) {
+      _billingCycleInitialized = true;
+      _annualBilling = org.billingCycle.toUpperCase() == 'ANNUAL';
+    }
     final scopedBrand = org != null ? brandThemeFromOrganization(org) : BrandTheme.of(context);
     final scopedTheme = AppTheme.buildDarkTheme(brand: scopedBrand);
     final orgType = org?.orgType ?? 'GYM';
@@ -625,38 +966,46 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                 ],
               ),
             ),
-            body: dashAsync.when(
-              loading: () => const ClubSkeleton(),
-              error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: _refresh),
-              data: (dash) => TabBarView(
-                children: [
-                  _buildOverviewTab(tabCtx, dash, scopedBrand),
-                  isCorporate
-                      ? _CorporateHrTab(
-                          orgId: widget.orgId,
-                          dash: dash,
-                          brand: scopedBrand,
-                          onPlanUpgrade: (info) => showPlanUpgradeDialog(
-                            tabCtx,
-                            info,
-                            onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
-                          ),
-                          onExport: () => _openExportSheet(tabCtx, dash, scopedBrand),
-                        )
-                      : _buildRetentionTab(dash, scopedBrand),
-                  _buildOperationsTab(tabCtx, dash, scopedBrand),
-                  _buildSubscriptionTab(tabCtx, dash, scopedBrand),
-                  _CoachingCrmTab(
-                    orgId: widget.orgId,
-                    org: dash.organization,
-                    brand: scopedBrand,
-                    onPlanUpgrade: (info) => showPlanUpgradeDialog(
-                      tabCtx,
-                      info,
-                      onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+            body: HeroAtmosphere(
+              primaryColor: scopedBrand.primary,
+              secondaryColor: scopedBrand.secondary,
+              child: dashAsync.when(
+                loading: () => const ClubSkeleton(),
+                error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: _refresh),
+                data: (dash) => TabBarView(
+                  children: [
+                    _buildOverviewTab(tabCtx, dash, scopedBrand),
+                    isCorporate
+                        ? _CorporateHrTab(
+                            orgId: widget.orgId,
+                            dash: dash,
+                            brand: scopedBrand,
+                            onPlanUpgrade: (info) => showPlanUpgradeDialog(
+                              tabCtx,
+                              info,
+                              onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+                            ),
+                            onExport: () => _openExportSheet(tabCtx, dash, scopedBrand),
+                            onManageMember: (member) =>
+                                _openMemberManageSheet(dash.organization, member, scopedBrand),
+                            onApproveMember: (member) => _approvePendingMember(tabCtx, member),
+                          )
+                        : _buildRetentionTab(tabCtx, dash, scopedBrand),
+                    _buildOperationsTab(tabCtx, dash, scopedBrand),
+                    _buildSubscriptionTab(tabCtx, dash, scopedBrand),
+                    _CoachingCrmTab(
+                      orgId: widget.orgId,
+                      org: dash.organization,
+                      members: dash.members,
+                      brand: scopedBrand,
+                      onPlanUpgrade: (info) => showPlanUpgradeDialog(
+                        tabCtx,
+                        info,
+                        onUpgradeTap: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -688,99 +1037,102 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
         children: [
-          ResponsiveContainer.dashboard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (isWide)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(flex: 6, child: heroCard),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        flex: 5,
+          SizedBox(
+            width: double.infinity,
+            child: ResponsiveContainer.dashboard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 6, child: heroCard),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          flex: 5,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              liveKpis,
+                              const SizedBox(height: 12),
+                              launchers,
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    heroCard,
+                    const SizedBox(height: 12),
+                    liveKpis,
+                    const SizedBox(height: 12),
+                    launchers,
+                  ],
+
+                  const SizedBox(height: 6),
+                  if (isWide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 6, child: peakChart),
+                        const SizedBox(width: 16),
+                        Expanded(flex: 5, child: healthDonut),
+                      ],
+                    )
+                  else ...[
+                    peakChart,
+                    healthDonut,
+                  ],
+
+                  if (dash.departments.isNotEmpty) ...[
+                    const SectionHeader('Participación por departamentos'),
+                    for (final d in dash.departments)
+                      AppCard(
+                        padding: const EdgeInsets.all(14),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            liveKpis,
-                            const SizedBox(height: 12),
-                            launchers,
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    d.department,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                Text(
+                                  '${d.participationPct.toStringAsFixed(0)}% activos',
+                                  style: const TextStyle(
+                                    color: AppTheme.success,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            AnimatedProgressBar(
+                              value: (d.participationPct / 100.0).clamp(0.0, 1.0),
+                              height: 7,
+                              color: brand.primary,
+                              trackColor: AppTheme.surface,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${d.activeMembers}/${d.members} empleados activos · ${d.totalWorkouts30d} entrenos este mes',
+                              style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                            ),
                           ],
                         ),
                       ),
-                    ],
-                  )
-                else ...[
-                  heroCard,
-                  const SizedBox(height: 12),
-                  liveKpis,
-                  const SizedBox(height: 12),
-                  launchers,
+                  ],
+                  sitesSection,
+                  recentSection,
                 ],
-
-                const SizedBox(height: 6),
-                if (isWide)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(flex: 6, child: peakChart),
-                      const SizedBox(width: 16),
-                      Expanded(flex: 5, child: healthDonut),
-                    ],
-                  )
-                else ...[
-                  peakChart,
-                  healthDonut,
-                ],
-
-                if (dash.departments.isNotEmpty) ...[
-                  const SectionHeader('Participación por departamentos'),
-                  for (final d in dash.departments)
-                    AppCard(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  d.department,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              Text(
-                                '${d.participationPct.toStringAsFixed(0)}% activos',
-                                style: const TextStyle(
-                                  color: AppTheme.success,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          AnimatedProgressBar(
-                            value: (d.participationPct / 100.0).clamp(0.0, 1.0),
-                            height: 7,
-                            color: brand.primary,
-                            trackColor: AppTheme.surface,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${d.activeMembers}/${d.members} empleados activos · ${d.totalWorkouts30d} entrenos este mes',
-                            style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                sitesSection,
-                recentSection,
-              ],
+              ),
             ),
           ),
         ],
@@ -793,13 +1145,10 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
 
     // 1. Corporate HR Mode — zero gym MRR copy leak!
     if (org.isCorporate) {
-      return Container(
+      return AppCard(
+        variant: AppCardVariant.hero,
+        margin: EdgeInsets.zero,
         padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          gradient: brand.heroGradient,
-          border: Border.all(color: brand.primary.withValues(alpha: 0.55)),
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -881,13 +1230,10 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
 
     // 2. Coach View (!isAdmin) — hides MRR / billing figures strictly!
     if (!org.isAdmin) {
-      return Container(
+      return AppCard(
+        variant: AppCardVariant.hero,
+        margin: EdgeInsets.zero,
         padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          gradient: brand.heroGradient,
-          border: Border.all(color: brand.primary.withValues(alpha: 0.55)),
-        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -951,13 +1297,10 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     }
 
     // 3. Owner / Admin Gym, Studio or Chain Executive MRR Hero
-    return Container(
+    return AppCard(
+      variant: AppCardVariant.hero,
+      margin: EdgeInsets.zero,
       padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        gradient: brand.heroGradient,
-        border: Border.all(color: brand.primary.withValues(alpha: 0.55)),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1147,7 +1490,11 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
 
   Widget _buildPeakHoursChartCard(B2bDashboard dash, BrandTheme brand) {
     final peaks = dash.peakHours;
-    final maxY = peaks.fold<double>(1, (m, e) => e.checkIns > m ? e.checkIns.toDouble() : m) * 1.25;
+    final rawMax = peaks.fold<double>(
+      1.0,
+      (m, e) => e.checkIns > m ? e.checkIns.toDouble() : m,
+    );
+    final maxY = (rawMax.isFinite && rawMax > 0) ? (rawMax * 1.25) : 5.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1172,6 +1519,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                       barTouchData: BarTouchData(
                         enabled: true,
                         touchTooltipData: BarTouchTooltipData(
+                          tooltipBgColor: AppTheme.cardHigh,
+                          tooltipRoundedRadius: 10,
                           getTooltipItem: (group, _, rod, __) {
                             final idx = group.x;
                             final label = (idx >= 0 && idx < peaks.length) ? peaks[idx].label : '';
@@ -1217,7 +1566,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                           x: i,
                           barRods: [
                             BarChartRodData(
-                              toY: peaks[i].checkIns.toDouble(),
+                              toY: peaks[i].checkIns.toDouble().clamp(0.0, maxY),
                               width: peaks.length > 8 ? 12 : 18,
                               borderRadius: const BorderRadius.vertical(top: Radius.circular(7)),
                               gradient: LinearGradient(
@@ -1246,7 +1595,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     final active = dash.activeMembers;
     final trial = dash.trialMembers;
     final expired = dash.expiredMembers;
-    final other = (dash.totalMembers - active - trial - expired).clamp(0, dash.totalMembers);
+    final other =
+        (dash.totalMembers - active - trial - expired).clamp(0, math.max(0, dash.totalMembers)).toInt();
     final total = active + trial + expired + other;
 
     final slices = <({String label, int count, Color color})>[
@@ -1255,6 +1605,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
       if (expired > 0) (label: SpanishLabels.membershipStatusLabel('EXPIRED'), count: expired, color: AppTheme.error),
       if (other > 0) (label: SpanishLabels.membershipStatusLabel('PAUSED'), count: other, color: AppTheme.warning),
     ];
+    final safeTouched =
+        (_touchedPieIndex >= 0 && _touchedPieIndex < slices.length) ? _touchedPieIndex : -1;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1273,8 +1625,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
               : Row(
                   children: [
                     SizedBox(
-                      width: 120,
-                      height: 120,
+                      width: 124,
+                      height: 124,
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
@@ -1282,12 +1634,29 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                             PieChartData(
                               sectionsSpace: 3,
                               centerSpaceRadius: 34,
+                              pieTouchData: PieTouchData(
+                                enabled: true,
+                                touchCallback: (event, resp) {
+                                  if (!event.isInterestedForInteractions ||
+                                      resp == null ||
+                                      resp.touchedSection == null) {
+                                    if (_touchedPieIndex != -1) {
+                                      setState(() => _touchedPieIndex = -1);
+                                    }
+                                    return;
+                                  }
+                                  final idx = resp.touchedSection!.touchedSectionIndex;
+                                  if (idx != _touchedPieIndex) {
+                                    setState(() => _touchedPieIndex = idx);
+                                  }
+                                },
+                              ),
                               sections: [
-                                for (final s in slices)
+                                for (var i = 0; i < slices.length; i++)
                                   PieChartSectionData(
-                                    value: s.count.toDouble(),
-                                    color: s.color,
-                                    radius: 22,
+                                    value: slices[i].count.toDouble(),
+                                    color: slices[i].color,
+                                    radius: i == safeTouched ? 26 : 22,
                                     showTitle: false,
                                   ),
                               ],
@@ -1296,8 +1665,23 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                           Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('$total', style: AppTheme.display(22)),
-                              const Text('TOTAL', style: TextStyle(fontSize: 9, color: AppTheme.textSecondary)),
+                              Text(
+                                safeTouched >= 0 ? '${slices[safeTouched].count}' : '$total',
+                                style: AppTheme.display(
+                                  22,
+                                  color: safeTouched >= 0
+                                      ? slices[safeTouched].color
+                                      : AppTheme.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                safeTouched >= 0
+                                    ? slices[safeTouched].label.toUpperCase()
+                                    : 'TOTAL',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 8.5, color: AppTheme.textSecondary),
+                              ),
                             ],
                           ),
                         ],
@@ -1362,7 +1746,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
           SectionHeader(
             'Sedes de la Cadena (${sites.length})',
             action: org.isAdmin ? '+ Nueva sede' : null,
-            onAction: org.isAdmin ? () => _openCreateSiteSheet(tabCtx, org) : null,
+            onAction: org.isAdmin ? () => _openCreateSiteSheet(tabCtx, org, brand) : null,
           ),
           if (sites.isEmpty)
             const AppCard(
@@ -1478,12 +1862,19 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
 
   // ------------------------------------------------------------------ TAB 2: RETENTION RADAR
 
-  Widget _buildRetentionTab(B2bDashboard dash, BrandTheme brand) {
+  Widget _buildRetentionTab(BuildContext tabCtx, B2bDashboard dash, BrandTheme brand) {
     final org = dash.organization;
     final myUserId = ref.watch(currentUserIdProvider);
+    final retentionAsync = ref.watch(retentionSummaryProvider(widget.orgId));
+    final retentionUpgrade =
+        retentionAsync.hasError ? parsePlanUpgradeError(retentionAsync.error!) : null;
+    final isStarterLocked = retentionUpgrade != null || org.effectiveTier.toUpperCase() == 'STARTER';
+    final summary = retentionAsync.valueOrNull;
     final q = _retentionSearch.trim().toLowerCase();
+    final pendingCount = dash.members.where((m) => m.membershipStatus == 'PENDING').length;
 
     final filtered = dash.members.where((m) {
+      if (_retentionFilter == 'PENDING' && m.membershipStatus != 'PENDING') return false;
       if (_retentionFilter == 'AT_RISK' && m.churnRiskScore < 50) return false;
       if (_retentionFilter == 'HIGH_CRIT' &&
           m.churnRiskLevel != 'HIGH' &&
@@ -1505,97 +1896,272 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
         children: [
-          ResponsiveContainer.dashboard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                AppCard(
-                  glow: dash.atRiskCount > 0 ? AppTheme.warning : AppTheme.success,
-                  child: Row(
-                    children: [
-                      IconBadge(
-                        dash.atRiskCount > 0 ? Icons.radar_rounded : Icons.verified_rounded,
-                        gradient: dash.atRiskCount > 0 ? AppTheme.fireGradient : AppTheme.successGradient,
+          SizedBox(
+            width: double.infinity,
+            child: ResponsiveContainer.dashboard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isStarterLocked)
+                    AppCard(
+                      key: const Key('retention_starter_teaser'),
+                      glow: AppTheme.warning,
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.workspace_premium_rounded,
+                                color: AppTheme.warning,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'RADAR IA & PLAYBOOKS · PLAN PRO',
+                                      style: AppTheme.label.copyWith(color: AppTheme.warning),
+                                    ),
+                                    Text(
+                                      retentionUpgrade?.message ??
+                                          'Activa Plan Pro para desbloquear Playbooks automáticos, ofertas WIN-XXXXX y atribución de MRR Rescatado.',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppTheme.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: ElevatedButton.icon(
+                              onPressed: () =>
+                                  DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppTheme.warning,
+                                foregroundColor: pickOnColor(AppTheme.warning),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              ),
+                              icon: const Icon(Icons.upgrade_rounded, size: 16),
+                              label: const Text('Desbloquear Plan Pro', style: TextStyle(fontSize: 12)),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('RADAR IA ANTI-ABANDONO', style: AppTheme.label),
-                            Text(
-                              dash.atRiskCount > 0
-                                  ? (org.isAdmin
-                                      ? '${dash.atRiskCount} ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} en riesgo · ${dash.mrrAtRiskEur.toStringAsFixed(0)} €/mes en juego'
-                                      : '${dash.atRiskCount} ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} requieren seguimiento proactivo')
-                                  : 'Toda tu comunidad está activa y saludable',
-                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    )
+                  else ...[
+                    AppCard(
+                      glow: dash.atRiskCount > 0 ? AppTheme.warning : AppTheme.success,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              IconBadge(
+                                dash.atRiskCount > 0
+                                    ? Icons.radar_rounded
+                                    : Icons.verified_rounded,
+                                gradient: dash.atRiskCount > 0
+                                    ? AppTheme.fireGradient
+                                    : AppTheme.successGradient,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('RADAR IA ANTI-ABANDONO', style: AppTheme.label),
+                                    Text(
+                                      dash.atRiskCount > 0
+                                          ? (org.isAdmin
+                                              ? '${dash.atRiskCount} ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} en riesgo · ${dash.mrrAtRiskEur.toStringAsFixed(0)} €/mes en juego'
+                                              : '${dash.atRiskCount} ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} requieren seguimiento proactivo')
+                                          : 'Toda tu comunidad está activa y saludable',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (org.isAdmin) ...[
+                            const SizedBox(height: 10),
+                            IntrinsicHeight(
+                              key: const Key('retention_roi_proof_strip'),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _kpi(
+                                    'MRR RESCATADO (30D)',
+                                    summary?.recoveredMrr30dEur ?? 0.0,
+                                    AppTheme.success,
+                                    suffix: ' €',
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _kpi(
+                                    'MRR EN RIESGO',
+                                    dash.mrrAtRiskEur,
+                                    AppTheme.warning,
+                                    suffix: ' €',
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _kpi(
+                                    'VENCIDOS RECUP.',
+                                    dash.recoverableExpiredMrrEur,
+                                    brand.secondary,
+                                    suffix: ' €',
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
-                        ),
+                          if (retentionAsync.hasError &&
+                              retentionUpgrade == null &&
+                              retentionAsync.error is! UnauthenticatedException) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              key: const Key('retention_summary_error_row'),
+                              children: [
+                                const Icon(Icons.warning_amber_rounded,
+                                    size: 16, color: AppTheme.warning),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    apiErrorMessage(retentionAsync.error!),
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      ref.invalidate(retentionSummaryProvider(widget.orgId)),
+                                  child: const Text('Reintentar', style: TextStyle(fontSize: 11.5)),
+                                ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                key: const Key('retention_playbooks_btn'),
+                                onPressed: () => _openRetentionPlaybooksSheet(
+                                  tabCtx,
+                                  brand,
+                                  canEdit: org.isAdmin,
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                icon: Icon(Icons.auto_mode_rounded, size: 15, color: brand.secondary),
+                                label: Text(
+                                  summary != null
+                                      ? 'Playbooks IA (${summary.playbooks.where((p) => p.active).length})'
+                                      : 'Playbooks IA',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              ElevatedButton.icon(
+                                key: const Key('retention_batch_outreach_btn'),
+                                onPressed: () =>
+                                    _openBatchOutreachSheet(tabCtx, dash.members, brand),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: brand.primary,
+                                  foregroundColor: brand.onPrimary,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                icon: const Icon(Icons.campaign_rounded, size: 15),
+                                label: const Text('Campaña lote', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
+                    ),
+                  ],
+
+                  // Search & Filters
+                  TextField(
+                    controller: _retentionSearchCtrl,
+                    onChanged: (v) => setState(() => _retentionSearch = v),
+                    decoration: InputDecoration(
+                      hintText: 'Buscar por nombre, @usuario o tarifa...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                      suffixIcon: _retentionSearch.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Limpiar búsqueda',
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () {
+                                _retentionSearchCtrl.clear();
+                                setState(() => _retentionSearch = '');
+                              },
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final f in [
+                        ('ALL', 'Todos'),
+                        (
+                          'PENDING',
+                          pendingCount > 0 ? 'Pendientes ($pendingCount)' : 'Pendientes',
+                        ),
+                        ('AT_RISK', 'En riesgo'),
+                        ('HIGH_CRIT', 'Crítico / Alto'),
+                        ('ACTIVE', 'Activos'),
+                        ('EXPIRED', 'Vencidos'),
+                      ])
+                        ChoiceChip(
+                          key: Key('retention_filter_${f.$1}'),
+                          label: Text(f.$2),
+                          selected: _retentionFilter == f.$1,
+                          onSelected: (_) => setState(() => _retentionFilter = f.$1),
+                        ),
                     ],
                   ),
-                ),
 
-                // Search & Filters
-                TextField(
-                  controller: _retentionSearchCtrl,
-                  onChanged: (v) => setState(() => _retentionSearch = v),
-                  decoration: InputDecoration(
-                    hintText: 'Buscar por nombre, @usuario o tarifa...',
-                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                    suffixIcon: _retentionSearch.isNotEmpty
-                        ? IconButton(
-                            tooltip: 'Limpiar búsqueda',
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                            onPressed: () {
-                              _retentionSearchCtrl.clear();
-                              setState(() => _retentionSearch = '');
-                            },
-                          )
-                        : null,
+                  SectionHeader(
+                    'Roster de ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} (${filtered.length})',
                   ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final f in const [
-                      ('ALL', 'Todos'),
-                      ('AT_RISK', 'En riesgo'),
-                      ('HIGH_CRIT', 'Crítico / Alto'),
-                      ('ACTIVE', 'Activos'),
-                      ('EXPIRED', 'Vencidos'),
-                    ])
-                      ChoiceChip(
-                        label: Text(f.$2),
-                        selected: _retentionFilter == f.$1,
-                        onSelected: (_) => setState(() => _retentionFilter = f.$1),
+                  if (filtered.isEmpty)
+                    const AppCard(
+                      child: Text(
+                        'No hay miembros que coincidan con los filtros seleccionados.',
+                        style: TextStyle(color: AppTheme.textSecondary),
                       ),
-                  ],
-                ),
-
-                SectionHeader(
-                  'Roster de ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()} (${filtered.length})',
-                ),
-                if (filtered.isEmpty)
-                  const AppCard(
-                    child: Text(
-                      'No hay miembros que coincidan con los filtros seleccionados.',
-                      style: TextStyle(color: AppTheme.textSecondary),
-                    ),
-                  )
-                else
-                  for (final m in filtered)
-                    _buildMemberCard(
-                      org,
-                      m,
-                      brand,
-                      isSelf: myUserId == m.userId,
-                    ),
-              ],
+                    )
+                  else
+                    for (final m in filtered)
+                      _buildMemberCard(
+                        tabCtx,
+                        org,
+                        m,
+                        brand,
+                        isSelf: myUserId == m.userId,
+                      ),
+                ],
+              ),
             ),
           ),
         ],
@@ -1604,6 +2170,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   }
 
   Widget _buildMemberCard(
+    BuildContext tabCtx,
     OrganizationSummary org,
     OrganizationMemberItem m,
     BrandTheme brand, {
@@ -1671,6 +2238,18 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
             spacing: 6,
             runSpacing: 6,
             children: [
+              if (m.membershipStatus == 'PENDING' && org.isAdmin)
+                ElevatedButton.icon(
+                  key: Key('approve_pending_member_${m.userId}'),
+                  onPressed: _busy ? null : () => _approvePendingMember(tabCtx, m),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.success,
+                    foregroundColor: pickOnColor(AppTheme.success),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  ),
+                  icon: const Icon(Icons.check_circle_rounded, size: 15),
+                  label: const Text('Aprobar', style: TextStyle(fontSize: 12)),
+                ),
               OutlinedButton.icon(
                 onPressed: () => context.push('/club/${org.id}/coaching/client/${m.userId}'),
                 style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6)),
@@ -1679,20 +2258,31 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
               ),
               if (!isSelf)
                 OutlinedButton.icon(
-                  onPressed: () => _openOutreachDialog(m),
+                  onPressed: () => _openOutreachDialog(m, brand),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6)),
                   icon: const Icon(Icons.chat_rounded, size: 15, color: AppTheme.accent),
                   label: const Text('Rescatar', style: TextStyle(fontSize: 12)),
                 ),
+              if (!isSelf &&
+                  m.role == 'MEMBER' &&
+                  m.membershipStatus != 'PENDING' &&
+                  m.membershipStatus != 'LEFT')
+                OutlinedButton.icon(
+                  key: Key('winback_offer_btn_${m.userId}'),
+                  onPressed: () => _openWinBackOfferSheet(tabCtx, m, brand),
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6)),
+                  icon: const Icon(Icons.local_offer_rounded, size: 15, color: AppTheme.warning),
+                  label: const Text('Oferta WIN', style: TextStyle(fontSize: 12)),
+                ),
               OutlinedButton.icon(
-                onPressed: () => _openAssignRoutineSheet(m),
+                onPressed: () => _openAssignRoutineSheet(m, brand),
                 style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6)),
                 icon: Icon(Icons.assignment_add, size: 15, color: brand.primary),
                 label: const Text('Asignar rutina', style: TextStyle(fontSize: 12)),
               ),
               if (canManage)
                 OutlinedButton.icon(
-                  onPressed: () => _openMemberManageSheet(org, m),
+                  onPressed: () => _openMemberManageSheet(org, m, brand),
                   style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6)),
                   icon: const Icon(Icons.tune_rounded, size: 15),
                   label: const Text('Cuota / Rol', style: TextStyle(fontSize: 12)),
@@ -1707,6 +2297,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
   // ------------------------------------------------------------------ TAB 3: QR & CLASES
 
   Widget _buildOperationsTab(BuildContext tabCtx, B2bDashboard dash, BrandTheme brand) {
+    final org = dash.organization;
     final detailAsync = ref.watch(organizationDetailProvider(widget.orgId));
     final scheduledClasses = detailAsync.valueOrNull?.upcomingClasses ?? const <GymClassItem>[];
     final activeInsideIds = dash.recentCheckIns
@@ -1719,282 +2310,972 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
       return m.displayName.toLowerCase().contains(q) || m.username.toLowerCase().contains(q);
     }).toList();
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
-      children: [
-        ResponsiveContainer.dashboard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Reception QR Validator
-              const SectionHeader('Consola de Control de Acceso QR'),
-              AppCard(
-                glow: brand.secondary,
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: _qrInputCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Código de pase QR o token',
-                        hintText: 'CGPASS:GYM-XXXXX:TOKEN',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    GradientButton(
-                      label: 'Validar pase y registrar entrada',
-                      icon: Icons.qr_code_scanner_rounded,
-                      height: 48,
-                      onPressed: _busy
-                          ? null
-                          : () {
-                              final code = _qrInputCtrl.text.trim();
-                              if (code.isEmpty) {
-                                showBrandedSnackBar(context, 'Introduce o pega un código de pase QR');
-                                return;
-                              }
-                              _validateQrPass(tabCtx: tabCtx, passCode: code);
-                            },
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _busy
-                                ? null
-                                : () {
-                                    final code = _qrInputCtrl.text.trim();
-                                    if (code.isEmpty) {
-                                      showBrandedSnackBar(context, 'Introduce el pase para registrar salida');
-                                      return;
-                                    }
-                                    _validateQrPass(tabCtx: tabCtx, passCode: code, isCheckOut: true);
-                                  },
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                            ),
-                            icon: const Icon(Icons.logout_rounded, size: 16),
-                            label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Registrar salida')),
-                          ),
+    return RefreshIndicator(
+      color: brand.primary,
+      backgroundColor: AppTheme.card,
+      onRefresh: _refresh,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
+        children: [
+        SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.dashboard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Reception QR Validator
+                const SectionHeader('Consola de Control de Acceso QR'),
+                AppCard(
+                  glow: brand.secondary,
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        controller: _qrInputCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Código de pase QR o token',
+                          hintText: 'CGPASS:GYM-XXXXX:TOKEN',
+                          isDense: true,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => context.push('/club/${widget.orgId}/kiosk'),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      ),
+                      const SizedBox(height: 10),
+                      GradientButton(
+                        label: 'Validar pase y registrar entrada',
+                        icon: Icons.qr_code_scanner_rounded,
+                        height: 48,
+                        onPressed: _busy
+                            ? null
+                            : () {
+                                final code = _qrInputCtrl.text.trim();
+                                if (code.isEmpty) {
+                                  showBrandedSnackBar(context, 'Introduce o pega un código de pase QR');
+                                  return;
+                                }
+                                _validateQrPass(tabCtx: tabCtx, passCode: code);
+                              },
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () {
+                                      final code = _qrInputCtrl.text.trim();
+                                      if (code.isEmpty) {
+                                        showBrandedSnackBar(context, 'Introduce el pase para registrar salida');
+                                        return;
+                                      }
+                                      _validateQrPass(tabCtx: tabCtx, passCode: code, isCheckOut: true);
+                                    },
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              ),
+                              icon: const Icon(Icons.logout_rounded, size: 16),
+                              label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Registrar salida')),
                             ),
-                            icon: Icon(Icons.fullscreen_rounded, size: 16, color: brand.secondary),
-                            label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Modo Quiosco')),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => context.push('/club/${widget.orgId}/kiosk'),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              ),
+                              icon: Icon(Icons.fullscreen_rounded, size: 16, color: brand.secondary),
+                              label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Modo Quiosco')),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_lastCheckIn != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: (_lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error)
+                                .withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _lastCheckIn!.accessGranted
+                                    ? Icons.check_circle_rounded
+                                    : Icons.block_rounded,
+                                color: _lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(_lastCheckIn!.memberName,
+                                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                                    Text(_lastCheckIn!.message, style: const TextStyle(fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                ),
+
+                // Compact Quick Actions Row (keeps Active Classes within -500 drag!)
+                Row(
+                  children: [
+                    Expanded(
+                      child: AppCard(
+                        padding: const EdgeInsets.all(12),
+                        onTap: () => _openCreateClassSheet(brand),
+                        child: Row(
+                          children: [
+                            Icon(Icons.event_available_rounded, color: brand.primary, size: 22),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Programar clase',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    if (_lastCheckIn != null) ...[
-                      const SizedBox(height: 10),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: AppCard(
+                        padding: const EdgeInsets.all(12),
+                        onTap: () => _openAnnouncementSheet(brand),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.campaign_rounded, color: AppTheme.fire, size: 22),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Publicar aviso',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                // Active Classes
+                if (scheduledClasses.isNotEmpty) ...[
+                  SectionHeader('Clases activas (${scheduledClasses.length})'),
+                  for (final cls in scheduledClasses)
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        if (cls.isRecurring) ...[
+                                          Icon(Icons.repeat_rounded, size: 13, color: brand.primary),
+                                          const SizedBox(width: 4),
+                                        ],
+                                        Expanded(
+                                          child: Text(
+                                            '${DateFormat('EEE d · HH:mm', 'es').format(cls.startTime)} · ${cls.room ?? 'Sala'} · ${SpanishLabels.classCategoryLabel(cls.category)}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: brand.secondary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Text(cls.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                                    Text(
+                                      '${cls.coachName} · ${cls.confirmedCount}/${cls.capacity} plazas${cls.waitlistCount > 0 ? ' (+${cls.waitlistCount} espera)' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Cancelar clase',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _busy ? null : () => _confirmCancelClass(cls),
+                                icon: const Icon(Icons.event_busy_rounded, color: AppTheme.error, size: 20),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: OutlinedButton.icon(
+                              onPressed: _busy ? null : () => _openClassRosterSheet(cls, brand),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                visualDensity: VisualDensity.compact,
+                                side: BorderSide(color: brand.secondary.withValues(alpha: 0.6)),
+                              ),
+                              icon: Icon(Icons.fact_check_rounded, size: 15, color: brand.secondary),
+                              label: const Text(
+                                'Asistencia',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+
+                // Searchable quick manual check-in / check-out
+                const SectionHeader('Fichaje rápido en recepción'),
+                if (dash.members.length > 5) ...[
+                  TextField(
+                    controller: _opsSearchCtrl,
+                    onChanged: (v) => setState(() => _opsSearch = v),
+                    decoration: const InputDecoration(
+                      hintText: 'Filtrar socio para entrada / salida...',
+                      prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: filteredMembers.take(20).map((m) {
+                    final inside = activeInsideIds.contains(m.userId);
+                    return ActionChip(
+                      avatar: Icon(
+                        inside ? Icons.logout_rounded : Icons.login_rounded,
+                        size: 15,
+                        color: inside ? AppTheme.accent : AppTheme.success,
+                      ),
+                      label: Text(inside ? '${m.displayName} (EN SALA)' : m.displayName),
+                      onPressed: _busy
+                          ? null
+                          : () => _validateQrPass(
+                                tabCtx: tabCtx,
+                                memberUserId: m.userId,
+                                isCheckOut: inside,
+                              ),
+                    );
+                  }).toList(),
+                ),
+
+                // Broadcast Announcements v2 Manager
+                _buildAnnouncementsManagerSection(
+                  tabCtx,
+                  brand,
+                  fallback: detailAsync.valueOrNull?.announcements ?? const [],
+                ),
+
+                // Digital Waiver & PAR-Q+ Compliance Section
+                _buildWaiverComplianceSection(tabCtx, org, brand),
+
+                // Immutable Audit Log Viewer (Admin only)
+                if (org.isAdmin)
+                  _buildAuditLogViewerSection(tabCtx, org, dash.members, brand),
+              ],
+            ),
+          ),
+        ),
+      ],
+      ),
+    );
+  }
+
+  Widget _buildAnnouncementsManagerSection(
+    BuildContext tabCtx,
+    BrandTheme brand, {
+    required List<ClubAnnouncement> fallback,
+  }) {
+    final annAsync = ref.watch(orgAnnouncementsProvider(widget.orgId));
+    final items = (annAsync.valueOrNull != null && annAsync.valueOrNull!.isNotEmpty)
+        ? annAsync.valueOrNull!
+        : fallback;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          'Avisos y Comunicados v2 (${items.length})',
+          action: '+ Nuevo aviso',
+          onAction: () => _openAnnouncementSheet(brand),
+        ),
+        if (items.isEmpty)
+          const AppCard(
+            child: Text(
+              'Publica comunicados segmentados por departamento o prioridad con seguimiento de lectura.',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+            ),
+          )
+        else
+          for (final ann in items.take(8))
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              glow: ann.isUrgent ? AppTheme.error : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (ann.pinned)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 6, top: 2),
+                          child: Icon(Icons.push_pin_rounded, size: 14, color: AppTheme.warning),
+                        ),
+                      Expanded(
+                        child: Text(
+                          ann.title,
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppTheme.success.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.success.withValues(alpha: 0.45)),
+                        ),
+                        child: Text(
+                          '${ann.readRatePct.toStringAsFixed(0)}% leído (${ann.readCount})',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.success,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    ann.content,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (ann.isUrgent)
+                        _OpsTag(label: 'URGENTE', color: AppTheme.error)
+                      else if (ann.isImportant)
+                        _OpsTag(label: 'IMPORTANTE', color: AppTheme.warning),
+                      _OpsTag(
+                        label: switch (ann.audienceScope.toUpperCase()) {
+                          'DEPARTMENT' => 'Depto: ${ann.targetDepartment ?? ''}',
+                          'COACH_CLIENTS' => 'Clientes coach',
+                          'AT_RISK' => 'Socios en riesgo',
+                          _ => 'Todos',
+                        },
+                        color: brand.secondary,
+                      ),
+                      TextButton.icon(
+                        key: Key('ann_pin_btn_${ann.id}'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        onPressed: _busy ? null : () => _toggleAnnouncementPin(tabCtx, ann),
+                        icon: Icon(
+                          ann.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                          size: 14,
+                        ),
+                        label: Text(ann.pinned ? 'Desfijar' : 'Fijar', style: const TextStyle(fontSize: 11.5)),
+                      ),
+                      TextButton.icon(
+                        key: Key('ann_edit_btn_${ann.id}'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        onPressed: _busy ? null : () => _openAnnouncementSheet(brand, existing: ann),
+                        icon: const Icon(Icons.edit_outlined, size: 14),
+                        label: const Text('Editar', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      TextButton.icon(
+                        key: Key('ann_delete_btn_${ann.id}'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppTheme.error,
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        onPressed: _busy ? null : () => _deleteAnnouncement(tabCtx, ann),
+                        icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                        label: const Text('Eliminar', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+      ],
+    );
+  }
+
+  Widget _buildWaiverComplianceSection(
+    BuildContext tabCtx,
+    OrganizationSummary org,
+    BrandTheme brand,
+  ) {
+    final complianceAsync = ref.watch(waiverComplianceProvider(widget.orgId));
+    return complianceAsync.when(
+      loading: () => const SizedBox.shrink(),
+      error: (e, _) {
+        if (e is UnauthenticatedException) return const SizedBox.shrink();
+        final upgrade = parsePlanUpgradeError(e);
+        if (upgrade != null) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SectionHeader('Cumplimiento Waiver & PAR-Q+'),
+              AppCard(
+                glow: AppTheme.warning,
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    const Icon(Icons.health_and_safety_rounded, color: AppTheme.warning),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        upgrade.message,
+                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+                      child: const Text('Ver planes'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SectionHeader('Cumplimiento Waiver & PAR-Q+'),
+            AppCard(
+              key: const Key('waiver_compliance_error_card'),
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(Icons.cloud_off_rounded, color: AppTheme.warning, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      apiErrorMessage(e),
+                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('waiver_compliance_retry_btn'),
+                    onPressed: () => ref.invalidate(waiverComplianceProvider(widget.orgId)),
+                    child: const Text('Recargar'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+      data: (c) {
+        final filtered = c.members.where((m) {
+          switch (_waiverFilter) {
+            case 'UNSIGNED':
+              return !m.signedCurrentVersion;
+            case 'MEDICAL':
+              return m.clearanceStatus?.toUpperCase() == 'MEDICAL_REVIEW_REQUIRED' ||
+                  m.clearanceStatus?.toUpperCase() == 'RESTRICTED' ||
+                  m.parqFlagged;
+            case 'SIGNED':
+              return m.signedCurrentVersion;
+            default:
+              return true;
+          }
+        }).toList();
+
+        return Column(
+          key: const Key('waiver_compliance_section'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SectionHeader(
+              'Cumplimiento Waiver & PAR-Q+ (v${c.currentVersionNumber})',
+              action: org.isAdmin ? 'Editar plantilla' : null,
+              onAction: org.isAdmin ? () => _openWaiverTemplateEditor(tabCtx, brand) : null,
+            ),
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _kpi('FIRMADOS', c.signedCurrentCount.toDouble(), AppTheme.success),
+                        const SizedBox(width: 6),
+                        _kpi('PENDIENTES', c.pendingSignatureCount.toDouble(),
+                            c.pendingSignatureCount > 0 ? AppTheme.warning : AppTheme.success),
+                        const SizedBox(width: 6),
+                        _kpi('REV. MÉDICA', c.medicalReviewCount.toDouble(),
+                            c.medicalReviewCount > 0 ? AppTheme.error : AppTheme.success),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final f in const [
+                        ('ALL', 'Todos'),
+                        ('UNSIGNED', 'Pendientes'),
+                        ('MEDICAL', 'Revisión médica'),
+                        ('SIGNED', 'Firmados'),
+                      ])
+                        ChoiceChip(
+                          key: Key('waiver_filter_${f.$1}'),
+                          label: Text(f.$2),
+                          selected: _waiverFilter == f.$1,
+                          onSelected: (_) => setState(() => _waiverFilter = f.$1),
+                        ),
+                      if (org.isAdmin)
+                        ActionChip(
+                          key: const Key('edit_waiver_template_btn'),
+                          avatar: Icon(Icons.edit_document, size: 15, color: brand.secondary),
+                          label: const Text('Plantilla Waiver'),
+                          onPressed: () => _openWaiverTemplateEditor(tabCtx, brand),
+                        ),
+                    ],
+                  ),
+                  if (filtered.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    for (final m in filtered.take(10))
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: (_lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error)
-                              .withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(14),
+                          color: AppTheme.surface,
+                          borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                            color: _lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error,
+                            color: m.clearanceStatus == 'MEDICAL_REVIEW_REQUIRED'
+                                ? AppTheme.warning.withValues(alpha: 0.65)
+                                : AppTheme.border,
                           ),
                         ),
                         child: Row(
                           children: [
-                            Icon(
-                              _lastCheckIn!.accessGranted
-                                  ? Icons.check_circle_rounded
-                                  : Icons.block_rounded,
-                              color: _lastCheckIn!.accessGranted ? AppTheme.success : AppTheme.error,
-                            ),
-                            const SizedBox(width: 10),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(_lastCheckIn!.memberName,
-                                      style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  Text(_lastCheckIn!.message, style: const TextStyle(fontSize: 12)),
+                                  Text(
+                                    '${m.displayName} (@${m.username})',
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                  ),
+                                  Text(
+                                    m.signedCurrentVersion
+                                        ? 'v${m.signedVersionNumber ?? c.currentVersionNumber} · ${parqClearanceLabel(m.clearanceStatus)}'
+                                            '${m.emergencyContactPhone != null ? ' · ICE ${m.emergencyContactPhone}' : ''}'
+                                        : 'Sin firmar versión actual (v${c.currentVersionNumber})',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: m.signedCurrentVersion
+                                          ? parqClearanceColor(m.clearanceStatus)
+                                          : AppTheme.warning,
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
+                            if (m.clearanceStatus == 'MEDICAL_REVIEW_REQUIRED' ||
+                                m.clearanceStatus == 'RESTRICTED')
+                              if (org.isAdmin)
+                                ElevatedButton(
+                                  key: Key('clear_medical_hold_${m.userId}'),
+                                  onPressed: _busy ? null : () => _clearMedicalHold(tabCtx, m),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppTheme.success,
+                                    foregroundColor: pickOnColor(AppTheme.success),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  ),
+                                  child: const Text('Aprobar aptitud', style: TextStyle(fontSize: 11.5)),
+                                )
+                              else
+                                const _OpsTag(label: 'REV. ADMIN', color: AppTheme.warning),
                           ],
                         ),
                       ),
-                    ],
                   ],
-                ),
-              ),
-
-              // Compact Quick Actions Row (keeps Active Classes within -500 drag!)
-              Row(
-                children: [
-                  Expanded(
-                    child: AppCard(
-                      padding: const EdgeInsets.all(12),
-                      onTap: () => _openCreateClassSheet(brand),
-                      child: Row(
-                        children: [
-                          Icon(Icons.event_available_rounded, color: brand.primary, size: 22),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: Text(
-                              'Programar clase',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: AppCard(
-                      padding: const EdgeInsets.all(12),
-                      onTap: _openAnnouncementSheet,
-                      child: const Row(
-                        children: [
-                          Icon(Icons.campaign_rounded, color: AppTheme.fire, size: 22),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Publicar aviso',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                 ],
               ),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
-              // Active Classes
-              if (scheduledClasses.isNotEmpty) ...[
-                SectionHeader('Clases activas (${scheduledClasses.length})'),
-                for (final cls in scheduledClasses)
-                  AppCard(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+  static const _kAuditActionFilters = <(String?, String)>[
+    (null, 'Todos'),
+    ('WAIVER_ACCEPTED', 'Waiver firmado'),
+    ('KIOSK_WAIVER_OVERRIDDEN', 'Override quiosco'),
+    ('WAIVER_CLEARANCE_UPDATED', 'Aptitud médica'),
+    ('PT_PACK_CREATED', 'Bono PT creado'),
+    ('PT_CREDIT_CONSUMED', 'Sesión PT'),
+    ('RETENTION_OFFER_SENT', 'Oferta WIN'),
+    ('RETENTION_OFFER_REDEEMED', 'WIN canjeado'),
+    ('MEMBER_UPDATED', 'Socio editado'),
+    ('ANNOUNCEMENT_CREATED', 'Aviso creado'),
+    ('SUBSCRIPTION_UPDATED', 'Plan / Marca'),
+  ];
+
+  Widget _buildAuditLogViewerSection(
+    BuildContext tabCtx,
+    OrganizationSummary org,
+    List<OrganizationMemberItem> members,
+    BrandTheme brand,
+  ) {
+    final pageAsync = ref.watch(
+      auditLogPageProvider(
+        (
+          orgId: widget.orgId,
+          action: _auditActionFilter,
+          actorUserId: _auditActorUserId,
+          days: null,
+          page: _auditPage,
+          size: 15,
+        ),
+      ),
+    );
+    return pageAsync.when(
+      loading: () => const Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SectionHeader('Registro de Auditoría Inmutable'),
+          AppCard(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(child: AppSpinner(size: 24)),
+          ),
+        ],
+      ),
+      error: (e, _) {
+        if (e is UnauthenticatedException) return const SizedBox.shrink();
+        final upgrade = parsePlanUpgradeError(e);
+        if (upgrade != null) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SectionHeader('Registro de Auditoría Inmutable'),
+              AppCard(
+                key: const Key('audit_log_upgrade_card'),
+                glow: AppTheme.warning,
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      if (cls.isRecurring) ...[
-                                        Icon(Icons.repeat_rounded, size: 13, color: brand.primary),
-                                        const SizedBox(width: 4),
-                                      ],
-                                      Expanded(
-                                        child: Text(
-                                          '${DateFormat('EEE d · HH:mm', 'es').format(cls.startTime)} · ${cls.room ?? 'Sala'} · ${SpanishLabels.classCategoryLabel(cls.category)}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: brand.secondary,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  Text(cls.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                                  Text(
-                                    '${cls.coachName} · ${cls.confirmedCount}/${cls.capacity} plazas${cls.waitlistCount > 0 ? ' (+${cls.waitlistCount} espera)' : ''}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Cancelar clase',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: _busy ? null : () => _confirmCancelClass(cls),
-                              icon: const Icon(Icons.event_busy_rounded, color: AppTheme.error, size: 20),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: OutlinedButton.icon(
-                            onPressed: _busy ? null : () => _openClassRosterSheet(cls, brand),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              visualDensity: VisualDensity.compact,
-                              side: BorderSide(color: brand.secondary.withValues(alpha: 0.6)),
-                            ),
-                            icon: Icon(Icons.fact_check_rounded, size: 15, color: brand.secondary),
-                            label: const Text(
-                              'Asistencia',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
+                        const Icon(Icons.workspace_premium_rounded, color: AppTheme.warning),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            upgrade.message,
+                            style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                           ),
                         ),
                       ],
                     ),
-                  ),
-              ],
-
-              // Searchable quick manual check-in / check-out
-              const SectionHeader('Fichaje rápido en recepción'),
-              if (dash.members.length > 5) ...[
-                TextField(
-                  controller: _opsSearchCtrl,
-                  onChanged: (v) => setState(() => _opsSearch = v),
-                  decoration: const InputDecoration(
-                    hintText: 'Filtrar socio para entrada / salida...',
-                    prefixIcon: Icon(Icons.search_rounded, size: 18),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ],
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: filteredMembers.take(20).map((m) {
-                  final inside = activeInsideIds.contains(m.userId);
-                  return ActionChip(
-                    avatar: Icon(
-                      inside ? Icons.logout_rounded : Icons.login_rounded,
-                      size: 15,
-                      color: inside ? AppTheme.accent : AppTheme.success,
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: ElevatedButton.icon(
+                        onPressed: () => DefaultTabController.maybeOf(tabCtx)?.animateTo(3),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.warning,
+                          foregroundColor: pickOnColor(AppTheme.warning),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.upgrade_rounded, size: 15),
+                        label: const Text('Desbloquear auditoría', style: TextStyle(fontSize: 12)),
+                      ),
                     ),
-                    label: Text(inside ? '${m.displayName} (EN SALA)' : m.displayName),
-                    onPressed: _busy
-                        ? null
-                        : () => _validateQrPass(
-                              tabCtx: tabCtx,
-                              memberUserId: m.userId,
-                              isCheckOut: inside,
-                            ),
-                  );
-                }).toList(),
+                  ],
+                ),
               ),
             ],
-          ),
-        ),
-      ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SectionHeader('Registro de Auditoría Inmutable'),
+            AppCard(
+              key: const Key('audit_log_error_card'),
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(Icons.cloud_off_rounded, color: AppTheme.error, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      apiErrorMessage(e),
+                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('audit_log_retry_btn'),
+                    onPressed: () => ref.invalidate(auditLogPageProvider),
+                    child: const Text('Recargar'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+      data: (page) {
+        final actorMap = <int, String>{};
+        for (final m in members) {
+          if (m.role == 'OWNER' || m.role == 'ADMIN' || m.role == 'COACH') {
+            actorMap[m.userId] = m.displayName.isNotEmpty ? m.displayName : '@${m.username}';
+          }
+        }
+        for (final entry in page.items) {
+          final actorId = entry.actorUserId;
+          if (actorId != null && !actorMap.containsKey(actorId)) {
+            actorMap[actorId] =
+                entry.actorName.isNotEmpty ? entry.actorName : 'Usuario #$actorId';
+          }
+        }
+        final actorOptions = actorMap.entries.take(8).toList();
+
+        return Column(
+          key: const Key('audit_log_viewer_section'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SectionHeader('Registro de Auditoría Inmutable (${page.totalElements})'),
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Acción', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final a in _kAuditActionFilters)
+                        ChoiceChip(
+                          key: Key('audit_filter_${a.$1 ?? 'ALL'}'),
+                          label: Text(a.$2),
+                          selected: _auditActionFilter == a.$1,
+                          onSelected: (_) => setState(() {
+                            _auditActionFilter = a.$1;
+                            _auditPage = 0;
+                          }),
+                        ),
+                    ],
+                  ),
+                  if (actorOptions.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    const Text('Actor', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('audit_actor_ALL'),
+                          label: const Text('Todos los actores'),
+                          selected: _auditActorUserId == null,
+                          onSelected: (_) => setState(() {
+                            _auditActorUserId = null;
+                            _auditPage = 0;
+                          }),
+                        ),
+                        for (final actor in actorOptions)
+                          ChoiceChip(
+                            key: Key('audit_actor_${actor.key}'),
+                            label: Text(actor.value),
+                            selected: _auditActorUserId == actor.key,
+                            onSelected: (_) => setState(() {
+                              _auditActorUserId = actor.key;
+                              _auditPage = 0;
+                            }),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('audit_export_csv_btn'),
+                        onPressed: _exportingAudit
+                            ? null
+                            : () => _exportAuditLogs(tabCtx, org, brand, format: 'csv'),
+                        icon: _exportingAudit
+                            ? const AppSpinner(size: 14, strokeWidth: 2)
+                            : const Icon(Icons.table_chart_rounded, size: 15, color: AppTheme.success),
+                        label: const Text('Exportar CSV', style: TextStyle(fontSize: 12)),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('audit_export_json_btn'),
+                        onPressed: _exportingAudit
+                            ? null
+                            : () => _exportAuditLogs(tabCtx, org, brand, format: 'json'),
+                        icon: const Icon(Icons.data_object_rounded, size: 15, color: AppTheme.warning),
+                        label: const Text('Exportar JSON', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (page.items.isEmpty)
+                    const Text(
+                      'No hay eventos de auditoría para este filtro.',
+                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                    )
+                  else
+                    for (final entry in page.items)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: _OpsTag(label: entry.action, color: brand.secondary),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    entry.actorName.isNotEmpty ? entry.actorName : 'Sistema',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                                  ),
+                                ),
+                                if (entry.createdAt != null)
+                                  Text(
+                                    DateFormat('dd/MM HH:mm').format(entry.createdAt!),
+                                    style: const TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+                                  ),
+                              ],
+                            ),
+                            if (entry.targetType != null && entry.targetType!.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Objetivo: ${entry.targetType}'
+                                '${entry.targetId != null ? ' #${entry.targetId}' : ''}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                            ],
+                            if (entry.summary.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                entry.summary,
+                                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                            if (entry.metadataJson != null &&
+                                entry.metadataJson!.trim().isNotEmpty &&
+                                entry.metadataJson!.trim() != '{}') ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                entry.metadataJson!.trim(),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontFamily: 'monospace',
+                                  color: AppTheme.textMuted,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                  if (page.totalPages > 1) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        OutlinedButton(
+                          key: const Key('audit_prev_page_btn'),
+                          onPressed:
+                              page.page > 0 ? () => setState(() => _auditPage = page.page - 1) : null,
+                          child: const Text('Anterior'),
+                        ),
+                        Text(
+                          'Página ${page.page + 1} de ${page.totalPages}',
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        ),
+                        OutlinedButton(
+                          key: const Key('audit_next_page_btn'),
+                          onPressed: page.page + 1 < page.totalPages
+                              ? () => setState(() => _auditPage = page.page + 1)
+                              : null,
+                          child: const Text('Siguiente'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -2014,239 +3295,268 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     final staffSeatsUsed = dash.activeStaffSeats > 0 ? dash.activeStaffSeats : (org.staffCount ?? 1);
     final staffSeatsCap = dash.maxStaffSeats > 0 ? dash.maxStaffSeats : org.maxStaffSeats;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
-      children: [
-        ResponsiveContainer.dashboard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              AppCard(
-                glow: brand.primary,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('LICENCIA ACTIVA CARVIGYM BUSINESS', style: AppTheme.label),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FittedBox(
+    return RefreshIndicator(
+      color: brand.primary,
+      backgroundColor: AppTheme.card,
+      onRefresh: _refresh,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
+        children: [
+        SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.dashboard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AppCard(
+                  glow: brand.primary,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('LICENCIA ACTIVA CARVIGYM BUSINESS', style: AppTheme.label),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'PLAN ${org.subscriptionTier}',
+                                style: AppTheme.display(30, color: brand.secondary),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          FittedBox(
                             fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
                             child: Text(
-                              'PLAN ${org.subscriptionTier}',
-                              style: AppTheme.display(30, color: brand.secondary),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            canEdit ? '${dash.saasPlanMonthlyEur.toStringAsFixed(0)} €/mes' : 'Plan activo',
-                            style: AppTheme.display(26),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Ciclo: ${SpanishLabels.billingCycleLabel(org.billingCycle)} · Plan efectivo: ${SpanishLabels.subscriptionTierLabel(org.effectiveTier)}',
-                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                    ),
-                    if (org.isTrialActive && org.trialEndsAt != null) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: AppTheme.warning.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppTheme.warning),
-                        ),
-                        child: Text(
-                          'Prueba gratuita ${SpanishLabels.subscriptionTierLabel(org.trialTier)} activa hasta ${DateFormat('dd/MM/yyyy').format(org.trialEndsAt!)}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.warning,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    _SeatBar(
-                      label: 'Plazas ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()}',
-                      used: memberSeatsUsed,
-                      max: memberSeatsCap,
-                      color: brand.primary,
-                    ),
-                    const SizedBox(height: 8),
-                    _SeatBar(
-                      label: 'Asientos equipo / staff',
-                      used: staffSeatsUsed,
-                      max: staffSeatsCap,
-                      color: brand.secondary,
-                    ),
-                  ],
-                ),
-              ),
-
-              if (!canEdit)
-                const AppCard(
-                  padding: EdgeInsets.all(14),
-                  child: Row(
-                    children: [
-                      Icon(Icons.lock_outline_rounded, size: 18, color: AppTheme.textSecondary),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'La gestión de licencias, facturación, presupuestos y Marca Blanca corresponde exclusivamente a Dirección (Propietario / Admin).',
-                          style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-              if (canEdit) ...[
-                const SectionHeader('Cambiar o ampliar licencia'),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      ChoiceChip(
-                        label: const Text('Mensual'),
-                        selected: !_annualBilling,
-                        onSelected: (_) => setState(() => _annualBilling = false),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Anual -17%'),
-                        selected: _annualBilling,
-                        onSelected: (_) => setState(() => _annualBilling = true),
-                      ),
-                    ],
-                  ),
-                ),
-                for (final plan in plans)
-                  AppCard(
-                    glow: org.subscriptionTier == plan.tier ? AppTheme.success : null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${SpanishLabels.subscriptionTierLabel(plan.tier)} · ${(_annualBilling ? plan.annualPriceEur / 12 : plan.monthlyPriceEur).toStringAsFixed(0)} €/mes',
-                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    plan.tagline,
-                                    style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            if (org.subscriptionTier == plan.tier)
-                              const Chip(label: Text('Actual'))
-                            else
-                              ElevatedButton(
-                                onPressed: _busy ? null : () => _updateTier(tabCtx, plan.tier),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: brand.primary,
-                                  foregroundColor: brand.onPrimary,
-                                ),
-                                child: const Text('Activar'),
-                              ),
-                          ],
-                        ),
-                        if (_tierRank(plan.tier) > _tierRank(org.subscriptionTier) &&
-                            org.trialEndsAt == null &&
-                            !org.isTrialActive) ...[
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              onPressed: _busy ? null : () => _startTrial(tabCtx, plan.tier),
-                              icon: const Icon(Icons.auto_awesome_rounded, size: 16),
-                              label: Text('Probar ${SpanishLabels.subscriptionTierLabel(plan.tier)} 14 días gratis'),
+                              canEdit ? '${dash.saasPlanMonthlyEur.toStringAsFixed(0)} €/mes' : 'Plan activo',
+                              style: AppTheme.display(26),
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Ciclo: ${SpanishLabels.billingCycleLabel(org.billingCycle)} · Plan efectivo: ${SpanishLabels.subscriptionTierLabel(org.effectiveTier)}',
+                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                      ),
+                      if (org.isTrialActive && org.trialEndsAt != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: AppTheme.warning.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppTheme.warning),
+                          ),
+                          child: Text(
+                            'Prueba gratuita ${SpanishLabels.subscriptionTierLabel(org.trialTier)} activa hasta ${DateFormat('dd/MM/yyyy').format(org.trialEndsAt!)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.warning,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      _SeatBar(
+                        label: 'Plazas ${SpanishLabels.memberPluralLabel(org.orgType).toLowerCase()}',
+                        used: memberSeatsUsed,
+                        max: memberSeatsCap,
+                        color: brand.primary,
+                      ),
+                      const SizedBox(height: 8),
+                      _SeatBar(
+                        label: 'Asientos equipo / staff',
+                        used: staffSeatsUsed,
+                        max: staffSeatsCap,
+                        color: brand.secondary,
+                      ),
+                    ],
+                  ),
+                ),
+
+                if (!canEdit)
+                  const AppCard(
+                    padding: EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Icon(Icons.lock_outline_rounded, size: 18, color: AppTheme.textSecondary),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'La gestión de licencias, facturación, presupuestos y Marca Blanca corresponde exclusivamente a Dirección (Propietario / Admin).',
+                            style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
+                          ),
+                        ),
                       ],
                     ),
                   ),
 
-                const SizedBox(height: 4),
-                OutlinedButton.icon(
-                  onPressed: () => _openOrgQuoteSheet(org),
-                  icon: const Icon(Icons.request_quote_rounded, size: 18),
-                  label: const Text('Solicitar presupuesto Enterprise / Multi-Sede'),
-                ),
-                if (quotesAsync != null)
-                  quotesAsync.when(
-                    loading: () => const SizedBox.shrink(),
-                    error: (_, __) => const SizedBox.shrink(),
-                    data: (quotes) {
-                      if (quotes.isEmpty) return const SizedBox.shrink();
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const SectionHeader('Solicitudes de presupuesto'),
-                          for (final q in quotes.take(3))
-                            AppCard(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
+                if (canEdit) ...[
+                  const SectionHeader('Cambiar o ampliar licencia'),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('billing_cycle_monthly_chip'),
+                          label: const Text('Mensual'),
+                          selected: !_annualBilling,
+                          onSelected: (_) => setState(() => _annualBilling = false),
+                        ),
+                        ChoiceChip(
+                          key: const Key('billing_cycle_annual_chip'),
+                          label: const Text('Anual -17%'),
+                          selected: _annualBilling,
+                          onSelected: (_) => setState(() => _annualBilling = true),
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final plan in plans) ...[
+                    Builder(
+                      builder: (_) {
+                        final isSameTier = org.subscriptionTier == plan.tier;
+                        final desiredCycle = _annualBilling ? 'ANNUAL' : 'MONTHLY';
+                        final cycleChanged = isSameTier &&
+                            desiredCycle != org.billingCycle.toUpperCase();
+                        return AppCard(
+                          glow: isSameTier ? AppTheme.success : null,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
                                 children: [
                                   Expanded(
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Plan ${SpanishLabels.subscriptionTierLabel(q.requestedTier)} · ${q.estimatedSeats} plazas',
-                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                          '${SpanishLabels.subscriptionTierLabel(plan.tier)} · ${(_annualBilling ? plan.annualPriceEur / 12 : plan.monthlyPriceEur).toStringAsFixed(0)} €/mes',
+                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                                         ),
+                                        const SizedBox(height: 2),
                                         Text(
-                                          '${q.estimatedMonthlyEur.toStringAsFixed(0)} €/mes · ${SpanishLabels.quoteStatusLabel(q.status)}',
+                                          plan.tagline,
                                           style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                                         ),
                                       ],
                                     ),
                                   ),
+                                  const SizedBox(width: 8),
+                                  if (isSameTier && !cycleChanged)
+                                    const Chip(label: Text('Actual'))
+                                  else if (cycleChanged)
+                                    ElevatedButton(
+                                      key: Key('switch_billing_cycle_${plan.tier}'),
+                                      onPressed: _busy ? null : () => _updateTier(tabCtx, plan.tier),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: brand.secondary,
+                                        foregroundColor: pickOnColor(brand.secondary),
+                                      ),
+                                      child: Text(_annualBilling ? 'Cambiar a Anual' : 'Cambiar a Mensual'),
+                                    )
+                                  else
+                                    ElevatedButton(
+                                      onPressed: _busy ? null : () => _updateTier(tabCtx, plan.tier),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: brand.primary,
+                                        foregroundColor: brand.onPrimary,
+                                      ),
+                                      child: const Text('Activar'),
+                                    ),
                                 ],
                               ),
-                            ),
-                        ],
-                      );
-                    },
+                              if (_tierRank(plan.tier) > _tierRank(org.subscriptionTier) &&
+                                  org.trialEndsAt == null &&
+                                  !org.isTrialActive) ...[
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                    onPressed: _busy ? null : () => _startTrial(tabCtx, plan.tier),
+                                    icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                                    label: Text('Probar ${SpanishLabels.subscriptionTierLabel(plan.tier)} 14 días gratis'),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+
+                  const SizedBox(height: 4),
+                  OutlinedButton.icon(
+                    onPressed: () => _openOrgQuoteSheet(org, brand),
+                    icon: const Icon(Icons.request_quote_rounded, size: 18),
+                    label: const Text('Solicitar presupuesto Enterprise / Multi-Sede'),
+                  ),
+                  if (quotesAsync != null)
+                    quotesAsync.when(
+                      loading: () => const SizedBox.shrink(),
+                      error: (_, __) => const SizedBox.shrink(),
+                      data: (quotes) {
+                        if (quotes.isEmpty) return const SizedBox.shrink();
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SectionHeader('Solicitudes de presupuesto'),
+                            for (final q in quotes.take(3))
+                              AppCard(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Plan ${SpanishLabels.subscriptionTierLabel(q.requestedTier)} · ${q.estimatedSeats} plazas',
+                                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                                          ),
+                                          Text(
+                                            '${q.estimatedMonthlyEur.toStringAsFixed(0)} €/mes · ${SpanishLabels.quoteStatusLabel(q.status)}',
+                                            style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+
+                  // White-Label Branding Studio
+                  const SectionHeader('White-Label Branding Studio'),
+                  _WhiteLabelStudioCard(
+                    org: org,
+                    onSaved: () => _invalidateAllOrgProviders(),
+                    onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(tabCtx, info),
                   ),
 
-                // White-Label Branding Studio
-                const SectionHeader('White-Label Branding Studio'),
-                _WhiteLabelStudioCard(
-                  org: org,
-                  onSaved: () => _invalidateAllOrgProviders(),
-                  onPlanUpgradeRequired: (info) => showPlanUpgradeDialog(tabCtx, info),
-                ),
-
-                // Multi-Site Manager
-                if (org.isChain || org.effectiveTier == 'ENTERPRISE') ...[
-                  const SizedBox(height: 6),
-                  _buildSitesOverviewSection(tabCtx, org, brand),
+                  // Multi-Site Manager
+                  if (org.isChain || org.effectiveTier == 'ENTERPRISE') ...[
+                    const SizedBox(height: 6),
+                    _buildSitesOverviewSection(tabCtx, org, brand),
+                  ],
                 ],
               ],
-            ],
+            ),
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -2328,6 +3638,28 @@ class _SeatBar extends StatelessWidget {
   }
 }
 
+class _OpsTag extends StatelessWidget {
+  final String label;
+  final Color color;
+  const _OpsTag({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.45)),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color),
+        ),
+      );
+}
+
 // ------------------------------------------------------------------ WHITE-LABEL BRANDING STUDIO
 
 class _WhiteLabelStudioCard extends ConsumerStatefulWidget {
@@ -2348,17 +3680,24 @@ class _WhiteLabelStudioCard extends ConsumerStatefulWidget {
 class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
   late final TextEditingController _taglineCtrl;
   late final TextEditingController _descCtrl;
+  late final TextEditingController _billingEmailCtrl;
   late final TextEditingController _deptsCtrl;
   late final TextEditingController _capCtrl;
   late final TextEditingController _feeCtrl;
+  late final TextEditingController _lateCancelCtrl;
   late String _primaryHex;
   late String _secondaryHex;
+  late bool _isPublicDirectory;
   late bool _requireApproval;
+  late bool _allowSelfCheckIn;
+  late bool _requireWaiverForAccess;
   bool _dirty = false;
   bool _saving = false;
   bool _uploadingLogo = false;
+  String? _emailError;
   String? _capError;
   String? _feeError;
+  String? _lateCancelError;
   String? _error;
 
   static const _swatches = ['#7C5CFF', '#00D9FF', '#22D39B', '#FF4D8D', '#FF8A00', '#FFC53D'];
@@ -2369,12 +3708,17 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
     final o = widget.org;
     _taglineCtrl = TextEditingController(text: o.tagline ?? '');
     _descCtrl = TextEditingController(text: o.description ?? '');
+    _billingEmailCtrl = TextEditingController(text: o.billingEmail ?? '');
     _deptsCtrl = TextEditingController(text: o.defaultDepartments ?? '');
     _capCtrl = TextEditingController(text: '${o.maxCapacity}');
     _feeCtrl = TextEditingController(text: o.monthlyFeeEur.toStringAsFixed(2));
+    _lateCancelCtrl = TextEditingController(text: '${o.lateCancelHours}');
     _primaryHex = o.brandColor;
     _secondaryHex = o.secondaryColor;
+    _isPublicDirectory = o.isPublicDirectory;
     _requireApproval = o.requireJoinApproval;
+    _allowSelfCheckIn = o.allowSelfCheckIn;
+    _requireWaiverForAccess = o.requireWaiverForAccess;
   }
 
   @override
@@ -2383,25 +3727,37 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
     final switchedOrg = oldWidget.org.id != widget.org.id;
     final serverChanged = oldWidget.org.tagline != widget.org.tagline ||
         oldWidget.org.description != widget.org.description ||
+        oldWidget.org.billingEmail != widget.org.billingEmail ||
         oldWidget.org.brandColor != widget.org.brandColor ||
         oldWidget.org.secondaryColor != widget.org.secondaryColor ||
         oldWidget.org.maxCapacity != widget.org.maxCapacity ||
         oldWidget.org.monthlyFeeEur != widget.org.monthlyFeeEur ||
         oldWidget.org.defaultDepartments != widget.org.defaultDepartments ||
-        oldWidget.org.requireJoinApproval != widget.org.requireJoinApproval;
+        oldWidget.org.isPublicDirectory != widget.org.isPublicDirectory ||
+        oldWidget.org.requireJoinApproval != widget.org.requireJoinApproval ||
+        oldWidget.org.allowSelfCheckIn != widget.org.allowSelfCheckIn ||
+        oldWidget.org.requireWaiverForAccess != widget.org.requireWaiverForAccess ||
+        oldWidget.org.lateCancelHours != widget.org.lateCancelHours;
     if (switchedOrg || (serverChanged && !_dirty)) {
       final o = widget.org;
       _taglineCtrl.text = o.tagline ?? '';
       _descCtrl.text = o.description ?? '';
+      _billingEmailCtrl.text = o.billingEmail ?? '';
       _deptsCtrl.text = o.defaultDepartments ?? '';
       _capCtrl.text = '${o.maxCapacity}';
       _feeCtrl.text = o.monthlyFeeEur.toStringAsFixed(2);
+      _lateCancelCtrl.text = '${o.lateCancelHours}';
       _primaryHex = o.brandColor;
       _secondaryHex = o.secondaryColor;
+      _isPublicDirectory = o.isPublicDirectory;
       _requireApproval = o.requireJoinApproval;
+      _allowSelfCheckIn = o.allowSelfCheckIn;
+      _requireWaiverForAccess = o.requireWaiverForAccess;
       _dirty = false;
+      _emailError = null;
       _capError = null;
       _feeError = null;
+      _lateCancelError = null;
       _error = null;
     }
   }
@@ -2410,9 +3766,11 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
   void dispose() {
     _taglineCtrl.dispose();
     _descCtrl.dispose();
+    _billingEmailCtrl.dispose();
     _deptsCtrl.dispose();
     _capCtrl.dispose();
     _feeCtrl.dispose();
+    _lateCancelCtrl.dispose();
     super.dispose();
   }
 
@@ -2444,27 +3802,46 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
     }
   }
 
+  static final _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
   Future<void> _saveBrand() async {
+    final email = _billingEmailCtrl.text.trim();
     final cap = int.tryParse(_capCtrl.text.trim());
     final fee = double.tryParse(_feeCtrl.text.trim().replaceAll(',', '.'));
+    final lateCancel = int.tryParse(_lateCancelCtrl.text.trim());
     setState(() {
+      _emailError = (email.isNotEmpty && !_emailRegex.hasMatch(email))
+          ? 'Introduce un email de facturación válido'
+          : null;
       _capError = (cap == null || cap < 5 || cap > 2000) ? 'Entre 5 y 2000' : null;
       _feeError = (fee == null || fee < 0 || fee > 5000) ? 'Entre 0 y 5000 €' : null;
+      _lateCancelError = (lateCancel == null || lateCancel < 0 || lateCancel > 72)
+          ? 'Entre 0 y 72 h'
+          : null;
       _error = null;
     });
-    if (_capError != null || _feeError != null) return;
+    if (_emailError != null || _capError != null || _feeError != null || _lateCancelError != null) {
+      return;
+    }
     setState(() => _saving = true);
     try {
+      final depts = _deptsCtrl.text.trim();
+      final hadDepts = (widget.org.defaultDepartments ?? '').trim().isNotEmpty;
       await ref.read(organizationRepositoryProvider).updateSubscription(
             widget.org.id,
             brandColor: _primaryHex,
             secondaryColor: _secondaryHex,
             tagline: _taglineCtrl.text.trim(),
             description: _descCtrl.text.trim(),
-            defaultDepartments: widget.org.isCorporate ? _deptsCtrl.text.trim() : null,
+            billingEmail: email.isEmpty ? null : email,
+            defaultDepartments: (depts.isNotEmpty || hadDepts) ? depts : null,
             maxCapacity: cap,
             monthlyFeeEur: fee,
+            isPublicDirectory: _isPublicDirectory,
             requireJoinApproval: _requireApproval,
+            allowSelfCheckIn: _allowSelfCheckIn,
+            requireWaiverForAccess: _requireWaiverForAccess,
+            lateCancelHours: lateCancel,
           );
       if (!mounted) return;
       _dirty = false;
@@ -2553,11 +3930,7 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
           OutlinedButton.icon(
             onPressed: _uploadingLogo ? null : _uploadLogo,
             icon: _uploadingLogo
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const AppSpinner(size: 16, strokeWidth: 2)
                 : const Icon(Icons.upload_file_rounded, size: 18),
             label: Text(_uploadingLogo ? 'Subiendo logo...' : 'Subir logo del club (PNG/JPG)'),
           ),
@@ -2593,17 +3966,31 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
             onChanged: (_) => _dirty = true,
             decoration: const InputDecoration(labelText: 'Descripción pública'),
           ),
-          if (widget.org.isCorporate) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _deptsCtrl,
-              onChanged: (_) => _dirty = true,
-              decoration: const InputDecoration(
-                labelText: 'Departamentos por defecto (separados por coma)',
-                hintText: 'Ingeniería, Producto, Ventas, RRHH',
-              ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('wl_billing_email_field'),
+            controller: _billingEmailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            onChanged: (_) {
+              _dirty = true;
+              if (_emailError != null) setState(() => _emailError = null);
+            },
+            decoration: InputDecoration(
+              labelText: 'Email de facturación',
+              hintText: 'facturacion@tuclub.com',
+              errorText: _emailError,
             ),
-          ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('wl_default_depts_field'),
+            controller: _deptsCtrl,
+            onChanged: (_) => _dirty = true,
+            decoration: const InputDecoration(
+              labelText: 'Departamentos / Áreas por defecto (separados por coma)',
+              hintText: 'Ingeniería, Producto, Ventas, RRHH',
+            ),
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -2630,18 +4017,68 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
                   decoration: InputDecoration(labelText: 'Cuota base €/mes', errorText: _feeError),
                 ),
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  key: const Key('wl_late_cancel_field'),
+                  controller: _lateCancelCtrl,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) {
+                    _dirty = true;
+                    if (_lateCancelError != null) setState(() => _lateCancelError = null);
+                  },
+                  decoration: InputDecoration(
+                    labelText: 'Cancel. (h)',
+                    errorText: _lateCancelError,
+                  ),
+                ),
+              ),
             ],
           ),
           Material(
             type: MaterialType.transparency,
-            child: SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _requireApproval,
-              onChanged: (v) => setState(() {
-                _requireApproval = v;
-                _dirty = true;
-              }),
-              title: const Text('Aprobar manualmente nuevos miembros', style: TextStyle(fontSize: 13)),
+            child: Column(
+              children: [
+                SwitchListTile(
+                  key: const Key('wl_public_directory_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _isPublicDirectory,
+                  onChanged: (v) => setState(() {
+                    _isPublicDirectory = v;
+                    _dirty = true;
+                  }),
+                  title: const Text('Visible en el directorio público', style: TextStyle(fontSize: 13)),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _requireApproval,
+                  onChanged: (v) => setState(() {
+                    _requireApproval = v;
+                    _dirty = true;
+                  }),
+                  title: const Text('Aprobar manualmente nuevos miembros', style: TextStyle(fontSize: 13)),
+                ),
+                SwitchListTile(
+                  key: const Key('wl_allow_self_checkin_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _allowSelfCheckIn,
+                  onChanged: (v) => setState(() {
+                    _allowSelfCheckIn = v;
+                    _dirty = true;
+                  }),
+                  title: const Text('Permitir auto check-in desde la app', style: TextStyle(fontSize: 13)),
+                ),
+                SwitchListTile(
+                  key: const Key('wl_require_waiver_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _requireWaiverForAccess,
+                  onChanged: (v) => setState(() {
+                    _requireWaiverForAccess = v;
+                    _dirty = true;
+                  }),
+                  title: const Text('Exigir Waiver & PAR-Q+ para entrar', style: TextStyle(fontSize: 13)),
+                ),
+              ],
             ),
           ),
           if (_error != null) ...[
@@ -2650,6 +4087,7 @@ class _WhiteLabelStudioCardState extends ConsumerState<_WhiteLabelStudioCard> {
           ],
           const SizedBox(height: 10),
           GradientButton(
+            key: const Key('wl_save_btn'),
             label: 'Guardar identidad Marca Blanca',
             icon: Icons.palette_rounded,
             loading: _saving,
@@ -2694,6 +4132,8 @@ class _CorporateHrTab extends ConsumerStatefulWidget {
   final BrandTheme brand;
   final ValueChanged<PlanUpgradeInfo> onPlanUpgrade;
   final VoidCallback onExport;
+  final ValueChanged<OrganizationMemberItem> onManageMember;
+  final ValueChanged<OrganizationMemberItem> onApproveMember;
 
   const _CorporateHrTab({
     required this.orgId,
@@ -2701,6 +4141,8 @@ class _CorporateHrTab extends ConsumerStatefulWidget {
     required this.brand,
     required this.onPlanUpgrade,
     required this.onExport,
+    required this.onManageMember,
+    required this.onApproveMember,
   });
 
   @override
@@ -2708,9 +4150,19 @@ class _CorporateHrTab extends ConsumerStatefulWidget {
 }
 
 class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
+  final _dirSearchCtrl = TextEditingController();
   double? _dailyCostOverride;
   double? _baselineDaysOverride;
   bool _savingRoi = false;
+  bool _showDirectory = false;
+  String _dirSearch = '';
+  String _dirFilter = 'ALL'; // ALL | PENDING | ACTIVE | STAFF
+
+  @override
+  void dispose() {
+    _dirSearchCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _saveHrAssumptions(HrDashboard hr) async {
     if (_savingRoi) return;
@@ -2722,8 +4174,8 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
             hrBaselineAbsenteeismDays:
                 _baselineDaysOverride ?? hr.roi?.baselineAbsenteeismDaysPerEmployee ?? 9.5,
           );
-      ref.invalidate(hrDashboardProvider(widget.orgId));
       if (!mounted) return;
+      ref.invalidate(hrDashboardProvider(widget.orgId));
       AppTheme.celebrate();
       showBrandedSnackBar(context, 'Supuestos ROI RRHH guardados', backgroundColor: AppTheme.success);
     } catch (e) {
@@ -2740,10 +4192,9 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
   }
 
   Future<void> _openCreateChallengeSheet() async {
-    final created = await showModalBottomSheet<bool>(
+    final created = await showObsidianSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: widget.brand,
       builder: (_) => _CreateOrgChallengeSheet(
         orgId: widget.orgId,
         onPlanUpgradeRequired: widget.onPlanUpgrade,
@@ -2756,96 +4207,353 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
     }
   }
 
+  Widget _buildSubViewToggleBar() {
+    final pendingCount =
+        widget.dash.members.where((m) => m.membershipStatus == 'PENDING').length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
+      child: SizedBox(
+        width: double.infinity,
+        child: ResponsiveContainer.dashboard(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const Key('hr_analytics_subview_chip'),
+                avatar: const Icon(Icons.health_and_safety_rounded, size: 15),
+                label: const Text('Analítica RRHH'),
+                selected: !_showDirectory,
+                onSelected: (_) => setState(() => _showDirectory = false),
+              ),
+              ChoiceChip(
+                key: const Key('hr_directory_subview_chip'),
+                avatar: const Icon(Icons.groups_rounded, size: 15),
+                label: Text(
+                  pendingCount > 0
+                      ? 'Directorio y Roles (${widget.dash.members.length} · $pendingCount pend.)'
+                      : 'Directorio y Roles (${widget.dash.members.length})',
+                ),
+                selected: _showDirectory,
+                onSelected: (_) => setState(() => _showDirectory = true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDirectoryView() {
+    final org = widget.dash.organization;
+    final myUserId = ref.watch(currentUserIdProvider);
+    final q = _dirSearch.trim().toLowerCase();
+    final pendingCount =
+        widget.dash.members.where((m) => m.membershipStatus == 'PENDING').length;
+
+    final filtered = widget.dash.members.where((m) {
+      if (_dirFilter == 'PENDING' && m.membershipStatus != 'PENDING') return false;
+      if (_dirFilter == 'ACTIVE' && m.membershipStatus != 'ACTIVE') return false;
+      if (_dirFilter == 'STAFF' &&
+          m.role != 'OWNER' &&
+          m.role != 'ADMIN' &&
+          m.role != 'COACH') {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      return m.displayName.toLowerCase().contains(q) ||
+          m.username.toLowerCase().contains(q) ||
+          (m.department?.toLowerCase().contains(q) ?? false);
+    }).toList();
+
+    return RefreshIndicator(
+      color: widget.brand.primary,
+      backgroundColor: AppTheme.card,
+      onRefresh: () async {
+        try {
+          ref.invalidate(b2bDashboardProvider(widget.orgId));
+          ref.invalidate(hrDashboardProvider(widget.orgId));
+          await ref
+              .read(b2bDashboardProvider(widget.orgId).future)
+              .then<void>((_) {}, onError: (_) {});
+        } catch (_) {}
+      },
+      child: ListView(
+        key: const Key('hr_directory_list'),
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 48),
+        children: [
+        SizedBox(
+          width: double.infinity,
+          child: ResponsiveContainer.dashboard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _dirSearchCtrl,
+                  onChanged: (v) => setState(() => _dirSearch = v),
+                  decoration: InputDecoration(
+                    hintText: 'Buscar empleado por nombre, @usuario o departamento...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                    suffixIcon: _dirSearch.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Limpiar búsqueda',
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () {
+                              _dirSearchCtrl.clear();
+                              setState(() => _dirSearch = '');
+                            },
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final f in [
+                      ('ALL', 'Todos (${widget.dash.members.length})'),
+                      ('PENDING', 'Pendientes ($pendingCount)'),
+                      ('ACTIVE', 'Activos'),
+                      ('STAFF', 'Equipo / RRHH'),
+                    ])
+                      ChoiceChip(
+                        key: Key('hr_dir_filter_${f.$1}'),
+                        label: Text(f.$2),
+                        selected: _dirFilter == f.$1,
+                        onSelected: (_) => setState(() => _dirFilter = f.$1),
+                      ),
+                  ],
+                ),
+                SectionHeader('Empleados y Roles (${filtered.length})'),
+                if (filtered.isEmpty)
+                  const AppCard(
+                    child: Text(
+                      'No hay empleados que coincidan con este filtro.',
+                      style: TextStyle(color: AppTheme.textSecondary),
+                    ),
+                  )
+                else
+                  for (final m in filtered) ...[
+                    Builder(
+                      builder: (ctx) {
+                        final isSelf = myUserId == m.userId;
+                        final canManage = _canEditMember(org, m, isSelf);
+                        return AppCard(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${m.displayName} (@${m.username})',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${SpanishLabels.roleLabel(m.role, orgType: org.orgType)} · '
+                                          '${SpanishLabels.membershipStatusLabel(m.membershipStatus)}'
+                                          '${m.department?.isNotEmpty == true ? ' · ${m.department}' : ' · Sin departamento'}',
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            color: AppTheme.textSecondary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  _OpsTag(
+                                    label: SpanishLabels.membershipStatusLabel(m.membershipStatus),
+                                    color: SpanishLabels.membershipStatusColor(m.membershipStatus),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  if (m.membershipStatus == 'PENDING' && org.isAdmin)
+                                    ElevatedButton.icon(
+                                      key: Key('hr_approve_member_${m.userId}'),
+                                      onPressed: () => widget.onApproveMember(m),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppTheme.success,
+                                        foregroundColor: pickOnColor(AppTheme.success),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                      ),
+                                      icon: const Icon(Icons.check_circle_rounded, size: 15),
+                                      label: const Text('Aprobar', style: TextStyle(fontSize: 12)),
+                                    ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        context.push('/club/${org.id}/coaching/client/${m.userId}'),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      Icons.person_search_rounded,
+                                      size: 15,
+                                      color: widget.brand.secondary,
+                                    ),
+                                    label: const Text('Dossier 360°', style: TextStyle(fontSize: 12)),
+                                  ),
+                                  if (canManage)
+                                    OutlinedButton.icon(
+                                      key: Key('hr_manage_member_${m.userId}'),
+                                      onPressed: () => widget.onManageMember(m),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                      ),
+                                      icon: const Icon(Icons.manage_accounts_rounded, size: 15),
+                                      label: const Text(
+                                        'Rol / Depto',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+              ],
+            ),
+          ),
+        ),
+      ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final challengesAsync = ref.watch(orgChallengesProvider(widget.orgId));
 
+    if (_showDirectory) {
+      return Column(
+        children: [
+          _buildSubViewToggleBar(),
+          Expanded(child: _buildDirectoryView()),
+        ],
+      );
+    }
+
     // RBAC: Corporate COACHes cannot call admin-only /hr-dashboard; show clean department & challenges view.
     if (!widget.dash.organization.isAdmin) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
+      return Column(
         children: [
-          ResponsiveContainer.dashboard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+          _buildSubViewToggleBar(),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 48),
               children: [
-                const AppCard(
-                  glow: AppTheme.success,
-                  padding: EdgeInsets.all(14),
-                  child: Row(
-                    children: [
-                      Icon(Icons.verified_user_rounded, color: AppTheme.success, size: 22),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'RGPD RRHH: las métricas agregadas de sueño, estrés y ROI económico están reservadas a Dirección / RRHH. Como entrenador puedes gestionar retos corporativos y participación.',
-                          style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.dash.departments.isNotEmpty) ...[
-                  SectionHeader('Participación por Departamentos (${widget.dash.departments.length})'),
-                  for (final d in widget.dash.departments)
-                    AppCard(
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(d.department, style: const TextStyle(fontWeight: FontWeight.w700)),
-                          ),
-                          Text(
-                            '${d.activeMembers}/${d.members} activos (${d.participationPct.toStringAsFixed(0)}%)',
-                            style: const TextStyle(fontSize: 12, color: AppTheme.success, fontWeight: FontWeight.w700),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                SectionHeader(
-                  'Retos Corporativos',
-                  action: '+ Crear reto',
-                  onAction: _openCreateChallengeSheet,
-                ),
-                challengesAsync.when(
-                  loading: () => const SizedBox.shrink(),
-                  error: (_, __) => const SizedBox.shrink(),
-                  data: (challenges) => challenges.isEmpty
-                      ? const AppCard(
-                          child: Text(
-                            'Lanza un reto por departamentos de pasos, check-ins o entrenamientos.',
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
-                          ),
-                        )
-                      : Column(
-                          children: [
-                            for (final c in challenges)
-                              AppCard(
-                                padding: const EdgeInsets.all(14),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(c.title, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                          Text(
-                                            '${c.isDepartmentTeamMode ? 'Equipos por departamento' : 'Individual'} · ${c.participantCount} participantes',
-                                            style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    if (c.rewardXp != null)
-                                      Text('+${c.rewardXp} XP',
-                                          style: TextStyle(
-                                              fontWeight: FontWeight.w700, color: widget.brand.secondary)),
-                                  ],
+                SizedBox(
+                  width: double.infinity,
+                  child: ResponsiveContainer.dashboard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const AppCard(
+                          glow: AppTheme.success,
+                          padding: EdgeInsets.all(14),
+                          child: Row(
+                            children: [
+                              Icon(Icons.verified_user_rounded, color: AppTheme.success, size: 22),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'RGPD RRHH: las métricas agregadas de sueño, estrés y ROI económico están reservadas a Dirección / RRHH. Como entrenador puedes gestionar retos corporativos y participación.',
+                                  style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
                                 ),
                               ),
-                          ],
+                            ],
+                          ),
                         ),
+                        if (widget.dash.departments.isNotEmpty) ...[
+                          SectionHeader('Participación por Departamentos (${widget.dash.departments.length})'),
+                          for (final d in widget.dash.departments)
+                            AppCard(
+                              padding: const EdgeInsets.all(14),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(d.department, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  ),
+                                  Text(
+                                    '${d.activeMembers}/${d.members} activos (${d.participationPct.toStringAsFixed(0)}%)',
+                                    style: const TextStyle(fontSize: 12, color: AppTheme.success, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                        SectionHeader(
+                          'Retos Corporativos',
+                          action: '+ Crear reto',
+                          onAction: _openCreateChallengeSheet,
+                        ),
+                        challengesAsync.when(
+                          loading: () => const SizedBox.shrink(),
+                          error: (_, __) => const SizedBox.shrink(),
+                          data: (challenges) => challenges.isEmpty
+                              ? const AppCard(
+                                  child: Text(
+                                    'Lanza un reto por departamentos de pasos, check-ins o entrenamientos.',
+                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+                                  ),
+                                )
+                              : Column(
+                                  children: [
+                                    for (final c in challenges)
+                                      AppCard(
+                                        padding: const EdgeInsets.all(14),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(c.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                                  Text(
+                                                    '${c.isDepartmentTeamMode ? 'Equipos por departamento' : 'Individual'} · ${c.participantCount} participantes',
+                                                    style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (c.rewardXp != null)
+                                              Text('+${c.rewardXp} XP',
+                                                  style: TextStyle(
+                                                      fontWeight: FontWeight.w700, color: widget.brand.secondary)),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -2856,73 +4564,86 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
 
     final hrAsync = ref.watch(hrDashboardProvider(widget.orgId));
 
-    return hrAsync.when(
-      loading: () => const ClubSkeleton(),
-      error: (e, _) {
-        final upgrade = parsePlanUpgradeError(e);
-        if (upgrade != null) {
-          return PlanUpgradeGateCard(
-            info: upgrade,
-            title: 'Analítica RRHH Enterprise',
-            onUpgradeTap: () => widget.onPlanUpgrade(upgrade),
-          );
-        }
-        return ErrorState(
-          apiErrorMessage(e),
-          onRetry: () => ref.invalidate(hrDashboardProvider(widget.orgId)),
-        );
-      },
-      data: (hr) {
-        final covered = hr.roi?.coveredEmployees ?? hr.totalEmployees;
-        final dailyCost = _dailyCostOverride ?? hr.roi?.dailyAbsenteeismCostEur ?? 180.0;
-        final baselineDays = _baselineDaysOverride ?? hr.roi?.baselineAbsenteeismDaysPerEmployee ?? 9.5;
-        final reductionPct = hr.roi?.estimatedAbsenteeismReductionPct ?? 18.0;
-        final annualDaysSaved = covered * baselineDays * (reductionPct / 100.0);
-        final annualSavings = annualDaysSaved * dailyCost;
-        final platformCost = hr.roi?.annualPlatformCostEur ?? (widget.dash.saasPlanMonthlyEur * 12);
-        final netAnnualValue = annualSavings - platformCost;
-        final roiMult = platformCost > 0 ? (annualSavings / platformCost) : 0.0;
+    return Column(
+      children: [
+        _buildSubViewToggleBar(),
+        Expanded(
+          child: hrAsync.when(
+            loading: () => const ClubSkeleton(),
+            error: (e, _) {
+              final upgrade = parsePlanUpgradeError(e);
+              if (upgrade != null) {
+                return PlanUpgradeGateCard(
+                  info: upgrade,
+                  title: 'Analítica RRHH Enterprise',
+                  onUpgradeTap: () => widget.onPlanUpgrade(upgrade),
+                );
+              }
+              return ErrorState(
+                apiErrorMessage(e),
+                onRetry: () => ref.invalidate(hrDashboardProvider(widget.orgId)),
+              );
+            },
+            data: (hr) {
+              final covered = hr.roi?.coveredEmployees ?? hr.totalEmployees;
+              final dailyCost = _dailyCostOverride ?? hr.roi?.dailyAbsenteeismCostEur ?? 180.0;
+              final baselineDays = _baselineDaysOverride ?? hr.roi?.baselineAbsenteeismDaysPerEmployee ?? 9.5;
+              final reductionPct = hr.roi?.estimatedAbsenteeismReductionPct ?? 18.0;
+              final annualDaysSaved = covered * baselineDays * (reductionPct / 100.0);
+              final annualSavings = annualDaysSaved * dailyCost;
+              final platformCost = hr.roi?.annualPlatformCostEur ?? (widget.dash.saasPlanMonthlyEur * 12);
+              final netAnnualValue = annualSavings - platformCost;
+              final roiMult = platformCost > 0 ? (annualSavings / platformCost) : 0.0;
 
-        return RefreshIndicator(
-          color: widget.brand.primary,
-          backgroundColor: AppTheme.card,
-          onRefresh: () async => ref.invalidate(hrDashboardProvider(widget.orgId)),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
-            children: [
-              ResponsiveContainer.dashboard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+              return RefreshIndicator(
+                color: widget.brand.primary,
+                backgroundColor: AppTheme.card,
+                onRefresh: () async {
+                  try {
+                    ref.invalidate(hrDashboardProvider(widget.orgId));
+                    await ref
+                        .read(hrDashboardProvider(widget.orgId).future)
+                        .then<void>((_) {}, onError: (_) {});
+                  } catch (_) {}
+                },
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 48),
                   children: [
-                    // GDPR k-Anonymity Compliance Banner
-                    AppCard(
-                      glow: AppTheme.success,
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.verified_user_rounded, color: AppTheme.success, size: 24),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'PRIVACIDAD RGPD · k ≥ ${hr.kAnonymityThreshold} ANONIMATO',
-                                  style: AppTheme.label.copyWith(color: AppTheme.success),
-                                ),
-                                Text(
-                                  hr.orgWellbeingSuppressed
-                                      ? (hr.orgSuppressionReason ??
-                                          'Se requieren al menos ${hr.kAnonymityThreshold} empleados con consentimiento activo para mostrar promedios de bienestar.')
-                                      : '${hr.optedInEmployees}/${hr.totalEmployees} empleados con consentimiento activo (${hr.optInRatePct.toStringAsFixed(0)}%)',
-                                  style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                                ),
-                              ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: ResponsiveContainer.dashboard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // GDPR k-Anonymity Compliance Banner
+                            AppCard(
+                              glow: AppTheme.success,
+                              padding: const EdgeInsets.all(14),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.verified_user_rounded, color: AppTheme.success, size: 24),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'PRIVACIDAD RGPD · k ≥ ${hr.kAnonymityThreshold} ANONIMATO',
+                                          style: AppTheme.label.copyWith(color: AppTheme.success),
+                                        ),
+                                        Text(
+                                          hr.orgWellbeingSuppressed
+                                              ? (hr.orgSuppressionReason ??
+                                                  'Se requieren al menos ${hr.kAnonymityThreshold} empleados con consentimiento activo para mostrar promedios de bienestar.')
+                                              : '${hr.optedInEmployees}/${hr.totalEmployees} empleados con consentimiento activo (${hr.optInRatePct.toStringAsFixed(0)}%)',
+                                          style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
 
                     // Executive HR Wellbeing KPIs
                     IntrinsicHeight(
@@ -3185,10 +4906,14 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
                   ],
                 ),
               ),
+                    ),
             ],
           ),
         );
       },
+    ),
+        ),
+      ],
     );
   }
 }
@@ -3232,12 +4957,14 @@ class _HrStatBox extends StatelessWidget {
 class _CoachingCrmTab extends ConsumerStatefulWidget {
   final int orgId;
   final OrganizationSummary org;
+  final List<OrganizationMemberItem> members;
   final BrandTheme brand;
   final ValueChanged<PlanUpgradeInfo> onPlanUpgrade;
 
   const _CoachingCrmTab({
     required this.orgId,
     required this.org,
+    required this.members,
     required this.brand,
     required this.onPlanUpgrade,
   });
@@ -3267,19 +4994,21 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
   }
 
   void _refreshCrm() {
+    if (!mounted) return;
     ref.invalidate(coachingRosterProvider);
     if (widget.org.isAdmin) {
       ref.invalidate(coachingAnalyticsProvider(widget.orgId));
+      ref.invalidate(ptRevenueForecastProvider(widget.orgId));
     }
     ref.invalidate(coachingTemplatesProvider(widget.orgId));
+    ref.invalidate(ptPacksProvider);
     ref.invalidate(b2bDashboardProvider(widget.orgId));
   }
 
   Future<void> _openCreateTemplateSheet() async {
-    final created = await showModalBottomSheet<Routine>(
+    final created = await showObsidianSheet<Routine>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: widget.brand,
       builder: (_) => _CreateTemplateSheet(
         orgId: widget.orgId,
         onPlanUpgradeRequired: widget.onPlanUpgrade,
@@ -3293,10 +5022,9 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
   }
 
   Future<void> _openQuickNudge(ClientRosterCard client) async {
-    final sent = await showModalBottomSheet<bool>(
+    final sent = await showObsidianSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: widget.brand,
       builder: (_) => _CrmQuickNudgeSheet(
         orgId: widget.orgId,
         clientUserId: client.userId,
@@ -3311,10 +5039,9 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
   }
 
   Future<void> _openAssignRoutine(ClientRosterCard client) async {
-    final assigned = await showModalBottomSheet<Routine>(
+    final assigned = await showObsidianSheet<Routine>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
+      scopedBrand: widget.brand,
       builder: (_) => _AssignRoutineSheet(
         orgId: widget.orgId,
         memberUserId: client.userId,
@@ -3340,11 +5067,12 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
       return c.userId == myUid && (client.assignedCoachUserId == null || client.assignedCoachUserId == myUid);
     }).toList();
 
-    final selectedCoachId = await showModalBottomSheet<int?>(
+    final selectedCoachId = await showObsidianSheet<int?>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+      scopedBrand: widget.brand,
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3385,8 +5113,8 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
             client.userId,
             coachUserId: selectedCoachId == -1 ? null : selectedCoachId,
           );
-      _refreshCrm();
       if (!mounted) return;
+      _refreshCrm();
       showBrandedSnackBar(context, 'Entrenador actualizado para ${client.name}',
           backgroundColor: AppTheme.success);
     } catch (e) {
@@ -3408,9 +5136,10 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
     String? specialty,
     required int capacity,
   }) async {
-    final saved = await showDialog<bool>(
+    final saved = await showObsidianSheet<bool>(
       context: context,
-      builder: (_) => _EditCoachProfileDialog(
+      scopedBrand: widget.brand,
+      builder: (_) => _EditCoachProfileSheet(
         orgId: widget.orgId,
         coachUserId: coachUserId,
         coachName: coachName,
@@ -3421,6 +5150,69 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
     if (saved == true && mounted) {
       _refreshCrm();
       showBrandedSnackBar(context, 'Perfil de entrenador actualizado', backgroundColor: AppTheme.success);
+    }
+  }
+
+  Future<void> _openCreatePtPackSheet() async {
+    final created = await showObsidianSheet<PtSessionPack>(
+      context: context,
+      scopedBrand: widget.brand,
+      builder: (_) => _CreatePtPackSheet(
+        orgId: widget.orgId,
+        members: widget.members,
+      ),
+    );
+    if (created != null && mounted) {
+      _refreshCrm();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Bono "${created.packName}" (${created.totalCredits} sesiones) creado para ${created.memberName}',
+        backgroundColor: AppTheme.success,
+      );
+    }
+  }
+
+  Future<void> _consumePtCredit(PtSessionPack pack) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await ref.read(organizationRepositoryProvider).consumePtCredits(
+            widget.orgId,
+            pack.id,
+            credits: 1,
+            reason: 'Sesión PT impartida',
+          );
+      if (!mounted) return;
+      _refreshCrm();
+      AppTheme.impact();
+      showBrandedSnackBar(
+        context,
+        'Sesión consumida · Restan ${updated.remainingCredits}/${updated.totalCredits} en ${updated.packName}',
+        backgroundColor: updated.isLowBalance ? AppTheme.warning : AppTheme.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showBrandedSnackBar(context, apiErrorMessage(e), backgroundColor: AppTheme.error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openAdjustPtPackSheet(PtSessionPack pack) async {
+    final updated = await showObsidianSheet<PtSessionPack>(
+      context: context,
+      scopedBrand: widget.brand,
+      builder: (_) => _AdjustPtPackSheet(orgId: widget.orgId, pack: pack),
+    );
+    if (updated != null && mounted) {
+      _refreshCrm();
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Bono "${updated.packName}" ajustado · Saldo: ${updated.remainingCredits} sesiones',
+        backgroundColor: AppTheme.success,
+      );
     }
   }
 
@@ -3446,14 +5238,23 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
     return RefreshIndicator(
       color: widget.brand.primary,
       backgroundColor: AppTheme.card,
-      onRefresh: () async => _refreshCrm(),
+      onRefresh: () async {
+        try {
+          _refreshCrm();
+          await ref
+              .read(coachingRosterProvider(_rosterParams).future)
+              .then<void>((_) {}, onError: (_) {});
+        } catch (_) {}
+      },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
         children: [
-          ResponsiveContainer.dashboard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+          SizedBox(
+            width: double.infinity,
+            child: ResponsiveContainer.dashboard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                 // Coaching Retention Lift Analytics Hero (Admin/Owner only — backend enforces requireAdmin)
                 if (analyticsAsync != null)
                   analyticsAsync.when(
@@ -3768,11 +5569,210 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
                     );
                   },
                 ),
+
+                // PT Session Packs Ledger & Revenue Forecast
+                _buildPtPacksLedgerSection(),
+              ],
+            ),
+          ),
+        ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPtPacksLedgerSection() {
+    final packsAsync = ref.watch(
+      ptPacksProvider((orgId: widget.orgId, userId: null)),
+    );
+    final forecastAsync =
+        widget.org.isAdmin ? ref.watch(ptRevenueForecastProvider(widget.orgId)) : null;
+    final forecast = forecastAsync?.valueOrNull;
+    final packs = packsAsync.valueOrNull ?? const <PtSessionPack>[];
+
+    return Column(
+      key: const Key('pt_packs_ledger_section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          'Bonos de Sesiones PT (${packs.length})',
+          action: '+ Nuevo bono PT',
+          onAction: _openCreatePtPackSheet,
+        ),
+        if (forecast != null) ...[
+          AppCard(
+            glow: widget.brand.secondary,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'PREVISIÓN DE INGRESOS PT',
+                  style: AppTheme.label.copyWith(color: widget.brand.secondary),
+                ),
+                const SizedBox(height: 8),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _HrStatBox(
+                          label: 'DIFERIDO',
+                          value: '${forecast.deferredRevenueEur.toStringAsFixed(0)} €',
+                          sub: '${forecast.totalRemainingCredits} ses. pend.',
+                          color: widget.brand.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _HrStatBox(
+                          label: 'RECONOCIDO 30D',
+                          value: '${forecast.recognizedRevenue30dEur.toStringAsFixed(0)} €',
+                          sub: '${forecast.sessionsConsumed30d} impartidas',
+                          color: AppTheme.success,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (forecast.lowBalanceUpsellCandidates.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const Key('pt_low_balance_upsell_banner'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.warning.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.warning.withValues(alpha: 0.55)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.trending_up_rounded, size: 16, color: AppTheme.warning),
+                            SizedBox(width: 6),
+                            Text(
+                              'ALERTAS DE RENOVACIÓN (≤ 2 SESIONES)',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.warning,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        for (final u in forecast.lowBalanceUpsellCandidates.take(4))
+                          Text(
+                            '• ${u.memberName} — ${u.packName} (${u.remainingCredits}/${u.totalCredits} ses.)',
+                            style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ],
-      ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: OutlinedButton.icon(
+              key: const Key('new_pt_pack_btn'),
+              onPressed: _busy ? null : _openCreatePtPackSheet,
+              icon: Icon(Icons.add_card_rounded, size: 16, color: widget.brand.secondary),
+              label: const Text('+ Nuevo bono PT', style: TextStyle(fontSize: 12.5)),
+            ),
+          ),
+        ),
+        if (packs.isEmpty)
+          const AppCard(
+            child: Text(
+              'Aún no hay bonos PT activos. Crea el primer bono de 5, 10 o 20 sesiones para controlar créditos e ingresos diferidos.',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 12.5),
+            ),
+          )
+        else
+          for (final pack in packs.take(12))
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              glow: pack.isLowBalance ? AppTheme.warning : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${pack.memberName} · ${pack.packName}',
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                            ),
+                            Text(
+                              '${pack.remainingCredits}/${pack.totalCredits} sesiones restantes'
+                              '${widget.org.isAdmin ? ' · ${pack.priceEur.toStringAsFixed(0)} €' : ''}'
+                              '${pack.coachName != null ? ' · Coach ${pack.coachName}' : ''}',
+                              style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (pack.isLowBalance)
+                        const _OpsTag(label: 'SALDO BAJO', color: AppTheme.warning)
+                      else
+                        _OpsTag(
+                          label: pack.status,
+                          color: pack.isActive ? AppTheme.success : AppTheme.textSecondary,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  AnimatedProgressBar(
+                    value: pack.totalCredits <= 0
+                        ? 0.0
+                        : (pack.remainingCredits / pack.totalCredits).clamp(0.0, 1.0),
+                    height: 6,
+                    color: pack.isLowBalance ? AppTheme.warning : widget.brand.primary,
+                    trackColor: AppTheme.surface,
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (pack.isActive && pack.remainingCredits > 0)
+                        ElevatedButton.icon(
+                          key: Key('consume_pt_pack_${pack.id}'),
+                          onPressed: _busy ? null : () => _consumePtCredit(pack),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: widget.brand.primary,
+                            foregroundColor: widget.brand.onPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          ),
+                          icon: const Icon(Icons.remove_circle_outline_rounded, size: 15),
+                          label: const Text('-1 Sesión', style: TextStyle(fontSize: 12)),
+                        ),
+                      if (widget.org.isAdmin)
+                        OutlinedButton.icon(
+                          key: Key('adjust_pt_pack_${pack.id}'),
+                          onPressed: _busy ? null : () => _openAdjustPtPackSheet(pack),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          ),
+                          icon: const Icon(Icons.tune_rounded, size: 15),
+                          label: const Text('+ Ajustar', style: TextStyle(fontSize: 12)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+      ],
     );
   }
 
@@ -4003,29 +6003,36 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
     final repo = ref.read(organizationRepositoryProvider);
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Exportar Informe Ejecutivo',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 4),
-              Text(
-                org.isAdmin
-                    ? 'Descarga datos listos para Excel, Dirección, Póster QR A4 o PDF imprimible.'
-                    : 'Descarga el Póster QR A4 del club o copia un resumen operativo para tu equipo.',
-                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-              ),
-              const SizedBox(height: 14),
-              if (_exporting)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 10),
-                  child: LinearProgressIndicator(minHeight: 3),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Exportar Informe Ejecutivo',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              org.isAdmin
+                  ? 'Descarga datos listos para Excel, Dirección, Póster QR A4 o PDF imprimible.'
+                  : 'Descarga el Póster QR A4 del club o copia un resumen operativo para tu equipo.',
+              style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            if (_exporting)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    AppSpinner(size: 16, strokeWidth: 2),
+                    SizedBox(width: 8),
+                    Text(
+                      'Generando informe...',
+                      style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                    ),
+                  ],
                 ),
+              ),
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -4124,21 +6131,20 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
-class _OutreachDialog extends ConsumerStatefulWidget {
+class _OutreachSheet extends ConsumerStatefulWidget {
   final int orgId;
   final OrganizationMemberItem member;
-  const _OutreachDialog({required this.orgId, required this.member});
+  const _OutreachSheet({required this.orgId, required this.member});
 
   @override
-  ConsumerState<_OutreachDialog> createState() => _OutreachDialogState();
+  ConsumerState<_OutreachSheet> createState() => _OutreachSheetState();
 }
 
-class _OutreachDialogState extends ConsumerState<_OutreachDialog> {
+class _OutreachSheetState extends ConsumerState<_OutreachSheet> {
   late final TextEditingController _msgCtrl;
   bool _sending = false;
   String? _error;
@@ -4184,13 +6190,18 @@ class _OutreachDialogState extends ConsumerState<_OutreachDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text('Rescatar a ${widget.member.displayName}'),
-        content: SingleChildScrollView(
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                'Rescatar a ${widget.member.displayName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
               if (widget.member.churnReason.isNotEmpty) ...[
                 Text(
                   'Motivo detectado: ${widget.member.churnReason}',
@@ -4206,20 +6217,28 @@ class _OutreachDialogState extends ConsumerState<_OutreachDialog> {
                   errorText: _error,
                 ),
               ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _sending ? null : () => Navigator.pop(context),
+                      child: const Text('Cancelar'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.send_rounded, size: 16),
+                      label: Text(_sending ? 'Enviando...' : 'Enviar mensaje'),
+                      onPressed: _sending ? null : _send,
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: _sending ? null : () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton.icon(
-            icon: const Icon(Icons.send_rounded, size: 16),
-            label: Text(_sending ? 'Enviando...' : 'Enviar mensaje'),
-            onPressed: _sending ? null : _send,
-          ),
-        ],
       );
 }
 
@@ -4291,16 +6310,14 @@ class _AssignRoutineSheetState extends ConsumerState<_AssignRoutineSheet> {
     ];
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Asignar rutina a ${widget.memberName}',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Asignar rutina a ${widget.memberName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               TextField(
                 controller: _noteCtrl,
@@ -4357,16 +6374,15 @@ class _AssignRoutineSheetState extends ConsumerState<_AssignRoutineSheet> {
                         subtitle: Text(
                           '${r.exercises.length} ejercicios${r.isClubTemplate ? ' · Plantilla club' : ''}',
                         ),
-                        trailing: ElevatedButton(
-                          onPressed: _submitting ? null : () => _assign(r),
-                          child: const Text('Asignar'),
-                        ),
-                      );
-                    },
-                  ),
+                      trailing: ElevatedButton(
+                        onPressed: _submitting ? null : () => _assign(r),
+                        child: const Text('Asignar'),
+                      ),
+                    );
+                  },
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -4443,23 +6459,14 @@ class _MemberManageSheetState extends ConsumerState<_MemberManageSheet> {
   }
 
   Future<void> _removeMember() async {
-    final ok = await showDialog<bool>(
+    final ok = await showObsidianConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('¿Dar de baja a ${widget.member.displayName}?'),
-        content: const Text('Perderá el acceso QR al club y su plaza quedará liberada.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.error,
-              foregroundColor: pickOnColor(AppTheme.error),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Dar de baja'),
-          ),
-        ],
-      ),
+      title: '¿Dar de baja a ${widget.member.displayName}?',
+      message: 'Perderá el acceso QR al club y su plaza quedará liberada.',
+      confirmLabel: 'Dar de baja',
+      cancelLabel: 'Cancelar',
+      icon: Icons.person_remove_rounded,
+      destructive: true,
     );
     if (ok != true || !mounted) return;
     setState(() => _submitting = true);
@@ -4477,21 +6484,15 @@ class _MemberManageSheetState extends ConsumerState<_MemberManageSheet> {
   }
 
   Future<void> _transferOwnership() async {
-    final ok = await showDialog<bool>(
+    final ok = await showObsidianConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('¿Transferir propiedad a ${widget.member.displayName}?'),
-        content: const Text(
+      title: '¿Transferir propiedad a ${widget.member.displayName}?',
+      message:
           'Pasará a ser el Propietario principal de la organización y tu rol cambiará a Administrador.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Transferir propiedad'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Transferir propiedad',
+      cancelLabel: 'Cancelar',
+      icon: Icons.workspace_premium_rounded,
+      accentColor: AppTheme.warning,
     );
     if (ok != true || !mounted) return;
     setState(() => _submitting = true);
@@ -4515,18 +6516,16 @@ class _MemberManageSheetState extends ConsumerState<_MemberManageSheet> {
     final assignableRoles = widget.org.isOwner ? const ['MEMBER', 'COACH', 'ADMIN'] : const ['MEMBER', 'COACH'];
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Gestionar ${SpanishLabels.memberSingularLabel(widget.org.orgType).toLowerCase()} · ${widget.member.displayName}',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Gestionar ${SpanishLabels.memberSingularLabel(widget.org.orgType).toLowerCase()} · ${widget.member.displayName}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
               const SizedBox(height: 12),
               const Text('Estado de cuota / acceso QR',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
@@ -4627,8 +6626,7 @@ class _MemberManageSheetState extends ConsumerState<_MemberManageSheet> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -4972,16 +6970,14 @@ class _CreateClassSheetState extends ConsumerState<_CreateClassSheet> {
     final hasPastSlot = plannedSlots.isNotEmpty && plannedSlots.any((s) => !s.isAfter(DateTime.now()));
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Programar clase dirigida',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Programar clase dirigida',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 10),
               _buildModeToggle(brand),
               const SizedBox(height: 12),
@@ -5234,8 +7230,7 @@ class _CreateClassSheetState extends ConsumerState<_CreateClassSheet> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -5828,45 +7823,96 @@ class _RosterStatBox extends StatelessWidget {
 
 class _AnnouncementSheet extends ConsumerStatefulWidget {
   final int orgId;
-  const _AnnouncementSheet({required this.orgId});
+  final ClubAnnouncement? existing;
+  const _AnnouncementSheet({required this.orgId, this.existing});
 
   @override
   ConsumerState<_AnnouncementSheet> createState() => _AnnouncementSheetState();
 }
 
 class _AnnouncementSheetState extends ConsumerState<_AnnouncementSheet> {
-  final _titleCtrl = TextEditingController();
-  final _contentCtrl = TextEditingController();
-  bool _pinned = true;
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _contentCtrl;
+  late final TextEditingController _deptCtrl;
+  late String _category;
+  late String _audienceScope;
+  late String _priority;
+  late bool _pinned;
+  late int _expiresInDays; // -1 = keep existing, 0 = no expiry, >0 = days from now
   bool _submitting = false;
   String? _titleError;
   String? _contentError;
+  String? _deptError;
   String? _submitError;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _titleCtrl = TextEditingController(text: e?.title ?? '');
+    _contentCtrl = TextEditingController(text: e?.content ?? '');
+    _deptCtrl = TextEditingController(text: e?.targetDepartment ?? '');
+    _category = (e?.category ?? 'GENERAL').toUpperCase();
+    _audienceScope = (e?.audienceScope ?? 'ALL').toUpperCase();
+    _priority = (e?.priority ?? 'NORMAL').toUpperCase();
+    _pinned = e?.pinned ?? true;
+    _expiresInDays = (e?.expiresAt != null) ? -1 : 0;
+  }
 
   @override
   void dispose() {
     _titleCtrl.dispose();
     _contentCtrl.dispose();
+    _deptCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     final title = _titleCtrl.text.trim();
     final content = _contentCtrl.text.trim();
+    final rawDept = _deptCtrl.text.trim();
     setState(() {
       _titleError = title.length < 2 ? 'Escribe un titular' : null;
       _contentError = content.length < 2 ? 'Escribe el mensaje del anuncio' : null;
+      _deptError = (_audienceScope == 'DEPARTMENT' && rawDept.isEmpty)
+          ? 'Indica el departamento destino'
+          : null;
       _submitError = null;
     });
-    if (_titleError != null || _contentError != null) return;
+    if (_titleError != null || _contentError != null || _deptError != null) return;
     setState(() => _submitting = true);
     try {
-      await ref.read(organizationRepositoryProvider).createAnnouncement(
-            widget.orgId,
-            title: title,
-            content: content,
-            pinned: _pinned,
-          );
+      final expiresAt = _expiresInDays > 0
+          ? DateTime.now().add(Duration(days: _expiresInDays))
+          : null;
+      final dept = _audienceScope == 'DEPARTMENT' ? rawDept : null;
+      if (widget.existing != null) {
+        await ref.read(organizationRepositoryProvider).updateAnnouncement(
+              widget.orgId,
+              widget.existing!.id,
+              title: title,
+              content: content,
+              category: _category,
+              pinned: _pinned,
+              audienceScope: _audienceScope,
+              targetDepartment: dept,
+              priority: _priority,
+              expiresAt: expiresAt,
+              clearExpiresAt: _expiresInDays == 0 && widget.existing!.expiresAt != null,
+            );
+      } else {
+        await ref.read(organizationRepositoryProvider).createAnnouncement(
+              widget.orgId,
+              title: title,
+              content: content,
+              category: _category,
+              pinned: _pinned,
+              audienceScope: _audienceScope,
+              targetDepartment: dept,
+              priority: _priority,
+              expiresAt: expiresAt,
+            );
+      }
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
@@ -5880,50 +7926,155 @@ class _AnnouncementSheetState extends ConsumerState<_AnnouncementSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('Publicar aviso del club',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _titleCtrl,
-                  decoration: InputDecoration(labelText: 'Titular', errorText: _titleError),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                widget.existing != null ? 'Editar aviso del club' : 'Publicar aviso del club',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('ann_title_field'),
+                controller: _titleCtrl,
+                decoration: InputDecoration(labelText: 'Titular', errorText: _titleError),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('ann_content_field'),
+                controller: _contentCtrl,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: 'Mensaje para los destinatarios',
+                  errorText: _contentError,
                 ),
-                const SizedBox(height: 10),
+              ),
+              const SizedBox(height: 10),
+              const Text('Prioridad', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final p in const [
+                    ('NORMAL', 'Normal'),
+                    ('IMPORTANT', 'Importante'),
+                    ('URGENT', 'Urgente'),
+                  ])
+                    ChoiceChip(
+                      key: Key('ann_priority_${p.$1}'),
+                      label: Text(p.$2),
+                      selected: _priority == p.$1,
+                      onSelected: (_) => setState(() => _priority = p.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text('Audiencia', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final s in const [
+                    ('ALL', 'Todos'),
+                    ('DEPARTMENT', 'Departamento'),
+                    ('COACH_CLIENTS', 'Clientes coach'),
+                    ('AT_RISK', 'En riesgo'),
+                  ])
+                    ChoiceChip(
+                      key: Key('ann_audience_${s.$1}'),
+                      label: Text(s.$2),
+                      selected: _audienceScope == s.$1,
+                      onSelected: (_) => setState(() => _audienceScope = s.$1),
+                    ),
+                ],
+              ),
+              if (_audienceScope == 'DEPARTMENT') ...[
+                const SizedBox(height: 8),
                 TextField(
-                  controller: _contentCtrl,
-                  maxLines: 3,
+                  key: const Key('ann_dept_field'),
+                  controller: _deptCtrl,
+                  onChanged: (_) {
+                    if (_deptError != null) setState(() => _deptError = null);
+                  },
                   decoration: InputDecoration(
-                    labelText: 'Mensaje para todos los socios',
-                    errorText: _contentError,
+                    labelText: 'Departamento destino',
+                    hintText: 'Ej: Ingeniería, Ventas',
+                    errorText: _deptError,
                   ),
                 ),
-                SwitchListTile(
+              ],
+              const SizedBox(height: 10),
+              const Text('Categoría', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final c in const [
+                    ('GENERAL', 'General'),
+                    ('SCHEDULE', 'Horarios'),
+                    ('EVENT', 'Eventos'),
+                    ('MAINTENANCE', 'Mantenimiento'),
+                    ('PROMO', 'Promociones'),
+                  ])
+                    ChoiceChip(
+                      label: Text(c.$2),
+                      selected: _category == c.$1,
+                      onSelected: (_) => setState(() => _category = c.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text('Caducidad', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (widget.existing?.expiresAt != null)
+                    ChoiceChip(
+                      key: const Key('ann_expiry_keep'),
+                      label: const Text('Mantener actual'),
+                      selected: _expiresInDays == -1,
+                      onSelected: (_) => setState(() => _expiresInDays = -1),
+                    ),
+                  for (final d in const [(0, 'Sin caducidad'), (1, '24h'), (7, '7 días'), (30, '30 días')])
+                    ChoiceChip(
+                      key: Key('ann_expiry_${d.$1}'),
+                      label: Text(d.$2),
+                      selected: _expiresInDays == d.$1,
+                      onSelected: (_) => setState(() => _expiresInDays = d.$1),
+                    ),
+                ],
+              ),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   value: _pinned,
                   title: const Text('Fijar en portada y TV Wallboard'),
                   onChanged: (v) => setState(() => _pinned = v),
                 ),
-                if (_submitError != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(_submitError!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
-                  ),
-                const SizedBox(height: 10),
-                GradientButton(
-                  label: 'Publicar anuncio',
-                  icon: Icons.campaign_rounded,
-                  loading: _submitting,
-                  onPressed: _submitting ? null : _submit,
+              ),
+              if (_submitError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(_submitError!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
                 ),
-              ],
-            ),
+              const SizedBox(height: 10),
+              GradientButton(
+                key: const Key('ann_submit_btn'),
+                label: widget.existing != null ? 'Guardar cambios' : 'Publicar anuncio',
+                icon: Icons.campaign_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
           ),
         ),
       );
@@ -5997,16 +8148,14 @@ class _CreateSiteSheetState extends ConsumerState<_CreateSiteSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Nueva sede · ${widget.parentOrg.name}',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Nueva sede · ${widget.parentOrg.name}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _nameCtrl,
@@ -6064,8 +8213,7 @@ class _CreateSiteSheetState extends ConsumerState<_CreateSiteSheet> {
               ],
             ),
           ),
-        ),
-      );
+        );
 }
 
 class _OrgQuoteSheet extends ConsumerStatefulWidget {
@@ -6141,16 +8289,14 @@ class _OrgQuoteSheetState extends ConsumerState<_OrgQuoteSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Presupuesto Enterprise · ${widget.org.name}',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Presupuesto Enterprise · ${widget.org.name}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _contactCtrl,
@@ -6205,8 +8351,7 @@ class _OrgQuoteSheetState extends ConsumerState<_OrgQuoteSheet> {
               ],
             ),
           ),
-        ),
-      );
+        );
 }
 
 class _CreateOrgChallengeSheet extends ConsumerStatefulWidget {
@@ -6274,16 +8419,14 @@ class _CreateOrgChallengeSheetState extends ConsumerState<_CreateOrgChallengeShe
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('Lanzar Reto Corporativo',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Lanzar Reto Corporativo',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _titleCtrl,
@@ -6352,8 +8495,7 @@ class _CreateOrgChallengeSheetState extends ConsumerState<_CreateOrgChallengeShe
               ],
             ),
           ),
-        ),
-      );
+        );
 }
 
 class _CreateTemplateSheet extends ConsumerStatefulWidget {
@@ -6454,16 +8596,14 @@ class _CreateTemplateSheetState extends ConsumerState<_CreateTemplateSheet> {
     final selectedIds = _selectedExercises.map((e) => e.id).toSet();
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Nueva Plantilla de Rutina del Club',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Nueva Plantilla de Rutina del Club',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 12),
               TextField(
                 controller: _nameCtrl,
@@ -6577,8 +8717,7 @@ class _CreateTemplateSheetState extends ConsumerState<_CreateTemplateSheet> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -6646,58 +8785,55 @@ class _CrmQuickNudgeSheetState extends ConsumerState<_CrmQuickNudgeSheet> {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 8, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Enviar Nudge a ${widget.clientName}',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: const ['CHECKIN', 'PRAISE', 'RETENTION', 'TECHNIQUE', 'GOAL_REVIEW']
-                      .map(
-                        (t) => ChoiceChip(
-                          label: Text(SpanishLabels.nudgeTypeLabel(t)),
-                          selected: _type == t,
-                          onSelected: (_) => setState(() => _type = t),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _msgCtrl,
-                  maxLines: 3,
-                  decoration: InputDecoration(labelText: 'Mensaje', errorText: _error),
-                ),
-                const SizedBox(height: 14),
-                GradientButton(
-                  label: 'Enviar ahora',
-                  icon: Icons.send_rounded,
-                  loading: _submitting,
-                  onPressed: _submitting ? null : _submit,
-                ),
-              ],
-            ),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Enviar Nudge a ${widget.clientName}',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: const ['CHECKIN', 'PRAISE', 'RETENTION', 'TECHNIQUE', 'GOAL_REVIEW']
+                    .map(
+                      (t) => ChoiceChip(
+                        label: Text(SpanishLabels.nudgeTypeLabel(t)),
+                        selected: _type == t,
+                        onSelected: (_) => setState(() => _type = t),
+                      ),
+                    )
+                    .toList(),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _msgCtrl,
+                maxLines: 3,
+                decoration: InputDecoration(labelText: 'Mensaje', errorText: _error),
+              ),
+              const SizedBox(height: 14),
+              GradientButton(
+                label: 'Enviar ahora',
+                icon: Icons.send_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
           ),
         ),
       );
 }
 
-class _EditCoachProfileDialog extends ConsumerStatefulWidget {
+class _EditCoachProfileSheet extends ConsumerStatefulWidget {
   final int orgId;
   final int coachUserId;
   final String coachName;
   final String? initialSpecialty;
   final int initialCapacity;
 
-  const _EditCoachProfileDialog({
+  const _EditCoachProfileSheet({
     required this.orgId,
     required this.coachUserId,
     required this.coachName,
@@ -6706,10 +8842,10 @@ class _EditCoachProfileDialog extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<_EditCoachProfileDialog> createState() => _EditCoachProfileDialogState();
+  ConsumerState<_EditCoachProfileSheet> createState() => _EditCoachProfileSheetState();
 }
 
-class _EditCoachProfileDialogState extends ConsumerState<_EditCoachProfileDialog> {
+class _EditCoachProfileSheetState extends ConsumerState<_EditCoachProfileSheet> {
   late final TextEditingController _specCtrl;
   late final TextEditingController _capCtrl;
   bool _saving = false;
@@ -6758,12 +8894,18 @@ class _EditCoachProfileDialogState extends ConsumerState<_EditCoachProfileDialog
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text('Perfil Coach · ${widget.coachName}'),
-        content: SingleChildScrollView(
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text(
+                'Perfil Coach · ${widget.coachName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _specCtrl,
                 decoration: const InputDecoration(
@@ -6780,12 +8922,1259 @@ class _EditCoachProfileDialogState extends ConsumerState<_EditCoachProfileDialog
                   errorText: _error,
                 ),
               ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _saving ? null : () => Navigator.pop(context),
+                      child: const Text('Cancelar'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: _saving ? null : _save,
+                      child: const Text('Guardar'),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
-        actions: [
-          TextButton(onPressed: _saving ? null : () => Navigator.pop(context), child: const Text('Cancelar')),
-          ElevatedButton(onPressed: _saving ? null : _save, child: const Text('Guardar')),
-        ],
+      );
+}
+
+// ------------------------------------------------------------------ WAVE 9D ENTERPRISE v4.0 SHEETS
+
+const _kWinBackOfferTypes = <(String, String)>[
+  ('DISCOUNT_20', '20% Dto. cuota'),
+  ('FREE_PT_SESSION', '1 Sesión PT gratis'),
+  ('EXTENSION_7D', '+7 días gratis'),
+  ('GUEST_PASS', 'Pase invitado'),
+  ('CUSTOM', 'Personalizada'),
+];
+
+class _SendWinBackOfferSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final OrganizationMemberItem member;
+  final ValueChanged<PlanUpgradeInfo> onPlanUpgradeRequired;
+
+  const _SendWinBackOfferSheet({
+    required this.orgId,
+    required this.member,
+    required this.onPlanUpgradeRequired,
+  });
+
+  @override
+  ConsumerState<_SendWinBackOfferSheet> createState() => _SendWinBackOfferSheetState();
+}
+
+class _SendWinBackOfferSheetState extends ConsumerState<_SendWinBackOfferSheet> {
+  late final TextEditingController _msgCtrl;
+  final _validDaysCtrl = TextEditingController(text: '14');
+  String _offerType = 'DISCOUNT_20';
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _msgCtrl = TextEditingController(
+      text: '¡Hola ${widget.member.displayName}! Queremos verte de vuelta esta semana. '
+          'Enseña este código WIN en recepción para activar tu ventaja exclusiva.',
+    );
+  }
+
+  @override
+  void dispose() {
+    _msgCtrl.dispose();
+    _validDaysCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final msg = _msgCtrl.text.trim();
+    final days = int.tryParse(_validDaysCtrl.text.trim()) ?? 14;
+    if (msg.length < 4 || msg.length > 320) {
+      setState(() => _error = 'El mensaje debe tener entre 4 y 320 caracteres.');
+      return;
+    }
+    if (days < 1 || days > 60) {
+      setState(() => _error = 'La validez debe estar entre 1 y 60 días.');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final res = await ref.read(organizationRepositoryProvider).sendRetentionOffer(
+            widget.orgId,
+            widget.member.userId,
+            offerType: _offerType,
+            message: msg,
+            validDays: days,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(res);
+    } catch (e) {
+      if (!mounted) return;
+      final upgrade = parsePlanUpgradeError(e);
+      if (upgrade != null) {
+        Navigator.of(context).pop();
+        widget.onPlanUpgradeRequired(upgrade);
+      } else {
+        setState(() {
+          _error = apiErrorMessage(e);
+          _submitting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Oferta Win-Back · ${widget.member.displayName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Genera un código único WIN-XXXXX rastreable y canjeable en el Quiosco de Recepción.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in _kWinBackOfferTypes)
+                    ChoiceChip(
+                      key: Key('winback_type_${t.$1}'),
+                      label: Text(t.$2),
+                      selected: _offerType == t.$1,
+                      onSelected: (_) => setState(() => _offerType = t.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('winback_message_field'),
+                controller: _msgCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Mensaje para el socio'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _validDaysCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Validez (días · 1–60)'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 14),
+              GradientButton(
+                key: const Key('winback_send_btn'),
+                label: 'Enviar oferta WIN-XXXXX',
+                icon: Icons.local_offer_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _BatchOutreachSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final List<OrganizationMemberItem> members;
+  final ValueChanged<PlanUpgradeInfo> onPlanUpgradeRequired;
+
+  const _BatchOutreachSheet({
+    required this.orgId,
+    required this.members,
+    required this.onPlanUpgradeRequired,
+  });
+
+  @override
+  ConsumerState<_BatchOutreachSheet> createState() => _BatchOutreachSheetState();
+}
+
+class _BatchOutreachSheetState extends ConsumerState<_BatchOutreachSheet> {
+  final _msgCtrl = TextEditingController(
+    text: '¡Te echamos de menos! Usa tu código WIN esta semana en recepción para retomar tu plan con ventaja.',
+  );
+  int _minRiskScore = 60;
+  String _offerType = 'DISCOUNT_20';
+  bool _submitting = false;
+  String? _error;
+
+  List<int> _eligibleMemberIds() => widget.members
+      .where((m) =>
+          m.role == 'MEMBER' &&
+          m.membershipStatus != 'PENDING' &&
+          m.membershipStatus != 'LEFT' &&
+          m.churnRiskScore >= _minRiskScore)
+      .map((m) => m.userId)
+      .toList();
+
+  @override
+  void dispose() {
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final msg = _msgCtrl.text.trim();
+    if (msg.length < 4 || msg.length > 320) {
+      setState(() => _error = 'El mensaje debe tener entre 4 y 320 caracteres.');
+      return;
+    }
+    final matchingIds = _eligibleMemberIds();
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final res = await ref.read(organizationRepositoryProvider).sendBatchOutreach(
+            widget.orgId,
+            userIds: matchingIds.isEmpty ? null : matchingIds,
+            offerType: _offerType,
+            message: msg,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(res);
+    } catch (e) {
+      if (!mounted) return;
+      final upgrade = parsePlanUpgradeError(e);
+      if (upgrade != null) {
+        Navigator.of(context).pop();
+        widget.onPlanUpgradeRequired(upgrade);
+      } else {
+        setState(() {
+          _error = apiErrorMessage(e);
+          _submitting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Campaña de Retención en Lote',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Envía ofertas WIN-XXXXX a la cohorte en riesgo de abandono (con enfriamiento automático para evitar spam).',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Umbral de riesgo mínimo (${_eligibleMemberIds().length} socios elegibles)',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final r in const [(50, 'Riesgo ≥ 50'), (60, 'Alto ≥ 60'), (75, 'Crítico ≥ 75')])
+                    ChoiceChip(
+                      label: Text(r.$2),
+                      selected: _minRiskScore == r.$1,
+                      onSelected: (_) => setState(() => _minRiskScore = r.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text('Tipo de oferta', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in _kWinBackOfferTypes)
+                    ChoiceChip(
+                      label: Text(t.$2),
+                      selected: _offerType == t.$1,
+                      onSelected: (_) => setState(() => _offerType = t.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _msgCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Mensaje de campaña'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 14),
+              GradientButton(
+                key: const Key('batch_outreach_submit_btn'),
+                label: 'Lanzar campaña en lote',
+                icon: Icons.campaign_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _RetentionPlaybooksSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final bool canEdit;
+  final ValueChanged<PlanUpgradeInfo> onPlanUpgradeRequired;
+
+  const _RetentionPlaybooksSheet({
+    required this.orgId,
+    this.canEdit = true,
+    required this.onPlanUpgradeRequired,
+  });
+
+  @override
+  ConsumerState<_RetentionPlaybooksSheet> createState() => _RetentionPlaybooksSheetState();
+}
+
+class _RetentionPlaybooksSheetState extends ConsumerState<_RetentionPlaybooksSheet> {
+  static const _kDefaultTriggers = <(String, String, int, String, String)>[
+    (
+      'INACTIVE_7D',
+      'Nudge Inactividad 7 días',
+      7,
+      'CHAT_NUDGE',
+      '¡Hola! Llevas 7 días sin pasar por el club. ¿Te reservamos tu próxima sesión?',
+    ),
+    (
+      'INACTIVE_14D',
+      'Rescate Oferta 14 días',
+      14,
+      'WINBACK_OFFER',
+      'Te echamos de menos: usa tu código WIN esta semana para retomar tu rutina con ventaja.',
+    ),
+    (
+      'INACTIVE_21D',
+      'Alerta Crítica 21 días',
+      21,
+      'WINBACK_OFFER',
+      'Queremos verte de vuelta: tienes una sesión PT de reactivación disponible en recepción.',
+    ),
+    (
+      'EXPIRING_SOON',
+      'Renovación próxima a vencer',
+      7,
+      'WINBACK_OFFER',
+      'Tu cuota está próxima a renovarse. Renueva esta semana y mantén tus beneficios.',
+    ),
+    (
+      'TRIAL_ENDING',
+      'Conversión fin de prueba',
+      3,
+      'CHAT_NUDGE',
+      'Tu periodo de prueba termina pronto. Pregunta en recepción por tu tarifa de bienvenida.',
+    ),
+  ];
+
+  final Set<String> _busyTriggers = <String>{};
+  String? _error;
+
+  Future<void> _togglePlaybook(RetentionPlaybook pb, bool active) async {
+    if (!widget.canEdit || _busyTriggers.contains(pb.triggerType)) return;
+    setState(() {
+      _busyTriggers.add(pb.triggerType);
+      _error = null;
+    });
+    try {
+      await ref.read(organizationRepositoryProvider).upsertRetentionPlaybook(
+            widget.orgId,
+            pb.triggerType,
+            name: pb.name,
+            inactivityDays: pb.inactivityDays,
+            channel: pb.channel,
+            messageTemplate: pb.messageTemplate,
+            active: active,
+          );
+      if (!mounted) return;
+      ref.invalidate(retentionPlaybooksProvider(widget.orgId));
+    } catch (e) {
+      if (!mounted) return;
+      final upgrade = parsePlanUpgradeError(e);
+      if (upgrade != null) {
+        Navigator.of(context).pop();
+        widget.onPlanUpgradeRequired(upgrade);
+      } else {
+        setState(() => _error = apiErrorMessage(e));
+      }
+    } finally {
+      if (mounted) setState(() => _busyTriggers.remove(pb.triggerType));
+    }
+  }
+
+  Future<void> _openPlaybookEditor(RetentionPlaybook initial) async {
+    if (!widget.canEdit) return;
+    final saved = await showObsidianSheet<RetentionPlaybook>(
+      context: context,
+      builder: (_) => _EditRetentionPlaybookSheet(
+        orgId: widget.orgId,
+        initial: initial,
+        onPlanUpgradeRequired: widget.onPlanUpgradeRequired,
+      ),
+    );
+    if (saved != null && mounted) {
+      ref.invalidate(retentionPlaybooksProvider(widget.orgId));
+      ref.invalidate(retentionSummaryProvider(widget.orgId));
+      AppTheme.celebrate();
+      showBrandedSnackBar(
+        context,
+        'Playbook "${saved.name}" guardado',
+        backgroundColor: AppTheme.success,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final playbooksAsync = ref.watch(retentionPlaybooksProvider(widget.orgId));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('PLAYBOOKS DE RETENCIÓN IA', style: AppTheme.label),
+                      SizedBox(height: 2),
+                      Text(
+                        'Automatizaciones anti-abandono',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Cerrar playbooks',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            if (!widget.canEdit)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Vista de solo lectura: la activación y edición de playbooks está reservada a Dirección / Admin.',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                ),
+              ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ),
+            const SizedBox(height: 8),
+            playbooksAsync.when(
+              loading: () => const Center(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: AppSpinner(size: 26),
+                ),
+              ),
+              error: (e, _) => ErrorState(
+                apiErrorMessage(e),
+                onRetry: () => ref.invalidate(retentionPlaybooksProvider(widget.orgId)),
+              ),
+              data: (playbooks) {
+                final existingTriggers = playbooks.map((p) => p.triggerType.toUpperCase()).toSet();
+                final missingDefaults = _kDefaultTriggers
+                    .where((t) => !existingTriggers.contains(t.$1))
+                    .toList();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (playbooks.isEmpty)
+                      const AppCard(
+                        child: Text(
+                          'Aún no hay playbooks configurados en esta organización.',
+                          style: TextStyle(color: AppTheme.textSecondary),
+                        ),
+                      )
+                    else
+                      for (final pb in playbooks)
+                        AppCard(
+                          padding: const EdgeInsets.all(12),
+                          glow: pb.active ? AppTheme.success : null,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Material(
+                                type: MaterialType.transparency,
+                                child: SwitchListTile(
+                                  key: Key('playbook_toggle_${pb.triggerType}'),
+                                  contentPadding: EdgeInsets.zero,
+                                  value: pb.active,
+                                  onChanged: (!widget.canEdit || _busyTriggers.contains(pb.triggerType))
+                                      ? null
+                                      : (v) => _togglePlaybook(pb, v),
+                                  title: Text(
+                                    pb.name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    '${pb.triggerType} · ${pb.inactivityDays}d · ${pb.channel}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                pb.messageTemplate,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.textSecondary,
+                                ),
+                              ),
+                              if (widget.canEdit) ...[
+                                const SizedBox(height: 6),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                    key: Key('playbook_edit_${pb.triggerType}'),
+                                    onPressed: _busyTriggers.contains(pb.triggerType)
+                                        ? null
+                                        : () => _openPlaybookEditor(pb),
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    ),
+                                    icon: const Icon(Icons.edit_rounded, size: 14),
+                                    label: const Text('Editar regla', style: TextStyle(fontSize: 12)),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                    if (widget.canEdit && missingDefaults.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Configurar nuevos disparadores',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final t in missingDefaults)
+                            ActionChip(
+                              key: Key('playbook_add_${t.$1}'),
+                              avatar: const Icon(Icons.add_rounded, size: 15),
+                              label: Text(t.$1),
+                              onPressed: () => _openPlaybookEditor(
+                                RetentionPlaybook(
+                                  id: 0,
+                                  organizationId: widget.orgId,
+                                  triggerType: t.$1,
+                                  name: t.$2,
+                                  inactivityDays: t.$3,
+                                  channel: t.$4,
+                                  messageTemplate: t.$5,
+                                  active: true,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EditRetentionPlaybookSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final RetentionPlaybook initial;
+  final ValueChanged<PlanUpgradeInfo> onPlanUpgradeRequired;
+
+  const _EditRetentionPlaybookSheet({
+    required this.orgId,
+    required this.initial,
+    required this.onPlanUpgradeRequired,
+  });
+
+  @override
+  ConsumerState<_EditRetentionPlaybookSheet> createState() => _EditRetentionPlaybookSheetState();
+}
+
+class _EditRetentionPlaybookSheetState extends ConsumerState<_EditRetentionPlaybookSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _daysCtrl;
+  late final TextEditingController _msgCtrl;
+  late String _channel;
+  late bool _active;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initial.name);
+    _daysCtrl = TextEditingController(text: '${widget.initial.inactivityDays}');
+    _msgCtrl = TextEditingController(text: widget.initial.messageTemplate);
+    _channel = widget.initial.channel.toUpperCase() == 'WINBACK_OFFER'
+        ? 'WINBACK_OFFER'
+        : 'CHAT_NUDGE';
+    _active = widget.initial.active;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _daysCtrl.dispose();
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    final days = int.tryParse(_daysCtrl.text.trim());
+    final msg = _msgCtrl.text.trim();
+    if (name.length < 2) {
+      setState(() => _error = 'Indica un nombre de playbook (mín. 2 caracteres).');
+      return;
+    }
+    if (days == null || days < 1 || days > 90) {
+      setState(() => _error = 'Los días de inactividad deben estar entre 1 y 90.');
+      return;
+    }
+    if (msg.length < 4 || msg.length > 360) {
+      setState(() => _error = 'La plantilla de mensaje debe tener entre 4 y 360 caracteres.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final saved = await ref.read(organizationRepositoryProvider).upsertRetentionPlaybook(
+            widget.orgId,
+            widget.initial.triggerType,
+            name: name,
+            inactivityDays: days,
+            channel: _channel,
+            messageTemplate: msg,
+            active: _active,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(saved);
+    } catch (e) {
+      if (!mounted) return;
+      final upgrade = parsePlanUpgradeError(e);
+      if (upgrade != null) {
+        Navigator.of(context).pop();
+        widget.onPlanUpgradeRequired(upgrade);
+      } else {
+        setState(() {
+          _error = apiErrorMessage(e);
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Editar Playbook · ${widget.initial.triggerType}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('playbook_name_field'),
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nombre del playbook'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('playbook_days_field'),
+                controller: _daysCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Días umbral (1 - 90)'),
+              ),
+              const SizedBox(height: 10),
+              const Text('Canal de automatización',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final c in const [
+                    ('CHAT_NUDGE', 'Nudge Chat'),
+                    ('WINBACK_OFFER', 'Oferta WIN-XXXXX'),
+                  ])
+                    ChoiceChip(
+                      key: Key('playbook_channel_${c.$1}'),
+                      label: Text(c.$2),
+                      selected: _channel == c.$1,
+                      onSelected: (_) => setState(() => _channel = c.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('playbook_msg_field'),
+                controller: _msgCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Plantilla del mensaje'),
+              ),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _active,
+                  onChanged: (v) => setState(() => _active = v),
+                  title: const Text('Playbook activo', style: TextStyle(fontSize: 13)),
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 6),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 12),
+              GradientButton(
+                key: const Key('playbook_save_btn'),
+                label: 'Guardar playbook',
+                icon: Icons.auto_mode_rounded,
+                loading: _saving,
+                onPressed: _saving ? null : _save,
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _WaiverTemplateEditorSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final WaiverTemplate? initial;
+
+  const _WaiverTemplateEditorSheet({
+    required this.orgId,
+    this.initial,
+  });
+
+  @override
+  ConsumerState<_WaiverTemplateEditorSheet> createState() => _WaiverTemplateEditorSheetState();
+}
+
+class _WaiverTemplateEditorSheetState extends ConsumerState<_WaiverTemplateEditorSheet> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _bodyCtrl;
+  late bool _requireParq;
+  late bool _requireIce;
+  late bool _requireForAccess;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final w = widget.initial;
+    _titleCtrl = TextEditingController(
+      text: w?.title ?? 'Consentimiento Informado, Normas del Club y PAR-Q+',
+    );
+    _bodyCtrl = TextEditingController(
+      text: w?.legalBody ??
+          'Declaro voluntariamente que me encuentro en condiciones físicas aptas para la práctica deportiva en las instalaciones del club y acepto las normas de seguridad e higiene vigentes.',
+    );
+    _requireParq = w?.requireParq ?? true;
+    _requireIce = w?.requireEmergencyContact ?? true;
+    _requireForAccess = w?.requireWaiverForAccess ?? false;
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _bodyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final title = _titleCtrl.text.trim();
+    final body = _bodyCtrl.text.trim();
+    if (title.length < 3) {
+      setState(() => _error = 'El título debe tener al menos 3 caracteres.');
+      return;
+    }
+    if (body.length < 20) {
+      setState(() => _error = 'El texto legal debe tener al menos 20 caracteres.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final updated = await ref.read(organizationRepositoryProvider).updateWaiverTemplate(
+            widget.orgId,
+            title: title,
+            legalBody: body,
+            requireParq: _requireParq,
+            requireEmergencyContact: _requireIce,
+            requireWaiverForAccess: _requireForAccess,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(updated);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = apiErrorMessage(e);
+        _saving = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Editor de Plantilla Waiver & PAR-Q+',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Al guardar cambios en el texto legal se publica una nueva versión y se solicitará firma actualizada.',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('waiver_tpl_title_field'),
+                controller: _titleCtrl,
+                decoration: const InputDecoration(labelText: 'Título del documento'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('waiver_tpl_body_field'),
+                controller: _bodyCtrl,
+                maxLines: 5,
+                decoration: const InputDecoration(labelText: 'Texto legal del Waiver'),
+              ),
+              Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _requireParq,
+                      onChanged: (v) => setState(() => _requireParq = v),
+                      title: const Text('Incluir cuestionario de salud PAR-Q+ (7 ítems)',
+                          style: TextStyle(fontSize: 13)),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _requireIce,
+                      onChanged: (v) => setState(() => _requireIce = v),
+                      title: const Text('Exigir contacto de emergencia (ICE)',
+                          style: TextStyle(fontSize: 13)),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _requireForAccess,
+                      onChanged: (v) => setState(() => _requireForAccess = v),
+                      title: const Text('Bloquear check-in sin Waiver firmado',
+                          style: TextStyle(fontSize: 13)),
+                    ),
+                  ],
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 6),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 12),
+              GradientButton(
+                key: const Key('waiver_tpl_save_btn'),
+                label: 'Publicar versión de Waiver',
+                icon: Icons.verified_user_rounded,
+                loading: _saving,
+                onPressed: _saving ? null : _save,
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _CreatePtPackSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final List<OrganizationMemberItem> members;
+
+  const _CreatePtPackSheet({
+    required this.orgId,
+    required this.members,
+  });
+
+  @override
+  ConsumerState<_CreatePtPackSheet> createState() => _CreatePtPackSheetState();
+}
+
+class _CreatePtPackSheetState extends ConsumerState<_CreatePtPackSheet> {
+  final _searchCtrl = TextEditingController();
+  final _nameCtrl = TextEditingController(text: 'Bono 10 Sesiones PT');
+  final _creditsCtrl = TextEditingController(text: '10');
+  final _priceCtrl = TextEditingController(text: '450.00');
+  final _notesCtrl = TextEditingController();
+  String _search = '';
+  int? _selectedUserId;
+  bool _submitting = false;
+  String? _error;
+
+  List<OrganizationMemberItem> get _eligibleMembers => widget.members
+      .where((m) =>
+          m.role == 'MEMBER' &&
+          (m.membershipStatus == 'ACTIVE' || m.membershipStatus == 'TRIAL'))
+      .toList();
+
+  @override
+  void initState() {
+    super.initState();
+    final eligible = _eligibleMembers;
+    if (eligible.isNotEmpty) {
+      _selectedUserId = eligible.first.userId;
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _nameCtrl.dispose();
+    _creditsCtrl.dispose();
+    _priceCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final userId = _selectedUserId;
+    final packName = _nameCtrl.text.trim();
+    final credits = int.tryParse(_creditsCtrl.text.trim());
+    final price = double.tryParse(_priceCtrl.text.trim().replaceAll(',', '.'));
+
+    if (userId == null) {
+      setState(() => _error = 'Selecciona un socio.');
+      return;
+    }
+    if (packName.length < 2) {
+      setState(() => _error = 'Indica un nombre para el bono.');
+      return;
+    }
+    if (credits == null || credits < 1 || credits > 200) {
+      setState(() => _error = 'Sesiones entre 1 y 200.');
+      return;
+    }
+    if (price == null || price < 0 || price > 50000) {
+      setState(() => _error = 'Importe entre 0 y 50.000 €.');
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final created = await ref.read(organizationRepositoryProvider).createPtPack(
+            widget.orgId,
+            userId: userId,
+            packName: packName,
+            totalCredits: credits,
+            priceEur: price,
+            notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(created);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = apiErrorMessage(e);
+        _submitting = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Nuevo Bono de Sesiones PT',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              Builder(
+                builder: (_) {
+                  final eligible = _eligibleMembers;
+                  if (eligible.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.only(bottom: 10),
+                      child: Text(
+                        'No hay socios activos o en prueba elegibles para asignar bonos PT.',
+                        style: TextStyle(color: AppTheme.warning, fontSize: 12.5),
+                      ),
+                    );
+                  }
+                  final q = _search.trim().toLowerCase();
+                  final filtered = q.isEmpty
+                      ? eligible
+                      : eligible
+                          .where((m) =>
+                              m.displayName.toLowerCase().contains(q) ||
+                              m.username.toLowerCase().contains(q))
+                          .toList();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text('Socio / Cliente activo',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      if (eligible.length > 6) ...[
+                        const SizedBox(height: 6),
+                        TextField(
+                          key: const Key('pt_pack_member_search_field'),
+                          controller: _searchCtrl,
+                          onChanged: (v) => setState(() => _search = v),
+                          decoration: const InputDecoration(
+                            hintText: 'Filtrar socio por nombre o @usuario...',
+                            prefixIcon: Icon(Icons.search_rounded, size: 18),
+                            isDense: true,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final m in filtered.take(15))
+                            ChoiceChip(
+                              key: Key('pt_pack_member_chip_${m.userId}'),
+                              label: Text(m.displayName),
+                              selected: _selectedUserId == m.userId,
+                              onSelected: (_) => setState(() => _selectedUserId = m.userId),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                  );
+                },
+              ),
+              TextField(
+                key: const Key('pt_pack_name_field'),
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nombre del bono'),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('pt_pack_credits_field'),
+                      controller: _creditsCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Nº sesiones'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('pt_pack_price_field'),
+                      controller: _priceCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'Importe (€)'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                decoration: const InputDecoration(labelText: 'Notas (opcional)'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 14),
+              GradientButton(
+                key: const Key('pt_pack_create_submit_btn'),
+                label: 'Crear bono PT',
+                icon: Icons.add_card_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _AdjustPtPackSheet extends ConsumerStatefulWidget {
+  final int orgId;
+  final PtSessionPack pack;
+
+  const _AdjustPtPackSheet({required this.orgId, required this.pack});
+
+  @override
+  ConsumerState<_AdjustPtPackSheet> createState() => _AdjustPtPackSheetState();
+}
+
+class _AdjustPtPackSheetState extends ConsumerState<_AdjustPtPackSheet> {
+  final _deltaCtrl = TextEditingController(text: '2');
+  final _reasonCtrl = TextEditingController(text: 'Bonificación de sesiones');
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _deltaCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final delta = int.tryParse(_deltaCtrl.text.trim());
+    final reason = _reasonCtrl.text.trim();
+    if (delta == null || delta == 0 || delta < -100 || delta > 100) {
+      setState(() => _error = 'Introduce un ajuste no nulo entre -100 y +100.');
+      return;
+    }
+    if (reason.length < 2) {
+      setState(() => _error = 'Indica un motivo para el ajuste auditado.');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final updated = await ref.read(organizationRepositoryProvider).adjustPtCredits(
+            widget.orgId,
+            widget.pack.id,
+            deltaCredits: delta,
+            reason: reason,
+          );
+      if (!mounted) return;
+      Navigator.of(context).pop(updated);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = apiErrorMessage(e);
+        _submitting = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Ajustar créditos · ${widget.pack.packName}',
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${widget.pack.memberName} · Saldo actual: ${widget.pack.remainingCredits}/${widget.pack.totalCredits}',
+                style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pt_adjust_delta_field'),
+                controller: _deltaCtrl,
+                keyboardType: const TextInputType.numberWithOptions(signed: true),
+                decoration: const InputDecoration(
+                  labelText: 'Ajuste de sesiones (ej. +2 o -1)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('pt_adjust_reason_field'),
+                controller: _reasonCtrl,
+                decoration: const InputDecoration(labelText: 'Motivo (auditado)'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: const TextStyle(color: AppTheme.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 14),
+              GradientButton(
+                key: const Key('pt_adjust_submit_btn'),
+                label: 'Aplicar ajuste',
+                icon: Icons.tune_rounded,
+                loading: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
       );
 }

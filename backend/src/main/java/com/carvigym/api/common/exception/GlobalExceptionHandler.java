@@ -2,12 +2,14 @@ package com.carvigym.api.common.exception;
 
 import com.carvigym.api.coach.CoachUnavailableException;
 import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.PessimisticLockException;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -35,6 +37,18 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<Map<String, Object>> handleTooManyRequests(TooManyRequestsException ex) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", HttpStatus.TOO_MANY_REQUESTS.value());
+        body.put("error", ex.getMessage());
+        body.put("retryAfterSeconds", ex.getRetryAfterSeconds());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(body);
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> handleUnreadable(HttpMessageNotReadableException ex) {
         return buildResponse(HttpStatus.BAD_REQUEST, "Cuerpo de la petición inválido");
@@ -53,6 +67,17 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(BadRequestException ex) {
         return buildResponse(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleConflict(ConflictException ex) {
+        return buildResponse(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex) {
+        log.debug("Argumento inválido en petición: {}", ex.getMessage());
+        return buildResponse(HttpStatus.BAD_REQUEST, "Parámetro de petición inválido");
     }
 
     @ExceptionHandler({
@@ -130,13 +155,14 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({
+            PessimisticLockException.class,
             LockTimeoutException.class,
             PessimisticLockingFailureException.class,
             CannotAcquireLockException.class
     })
     public ResponseEntity<Map<String, Object>> handleLockTimeout(Exception ex) {
-        log.warn("Tiempo de espera agotado al adquirir bloqueo: {}", ex.getMessage());
-        return buildResponse(HttpStatus.SERVICE_UNAVAILABLE, "El recurso está temporalmente ocupado. Reintenta en unos segundos.");
+        log.warn("Conflicto de bloqueo al actualizar recurso: {}", ex.getMessage());
+        return buildResponse(HttpStatus.CONFLICT, "El recurso está temporalmente ocupado. Reintenta en unos segundos.");
     }
 
     @ExceptionHandler(ConcurrencyFailureException.class)

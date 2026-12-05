@@ -35,9 +35,11 @@ public interface RoutineRepository extends JpaRepository<Routine, Long> {
     List<Routine> findByCreatorIdAndAssignedByOrgIsNotNullOrderByAssignedAtDesc(Long creatorId);
 
     @Query("SELECT r FROM Routine r WHERE r.isPublic = true AND r.isClubTemplate = false AND " +
-            "(LOWER(r.name) LIKE LOWER(CONCAT('%', :search, '%')) OR :search IS NULL) " +
+            "(:searchPattern IS NULL OR LOWER(r.name) LIKE :searchPattern ESCAPE '!') " +
             "ORDER BY r.timesImported DESC")
-    Page<Routine> findPublicRoutines(@Param("search") String search, Pageable pageable);
+    Page<Routine> findPublicRoutines(@Param("searchPattern") String searchPattern, Pageable pageable);
+
+    long countBySourceRoutineId(Long sourceRoutineId);
 
     @Modifying
     @Query("UPDATE Routine r SET r.timesImported = r.timesImported + 1 WHERE r.id = :id")

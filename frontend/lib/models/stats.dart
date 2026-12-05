@@ -52,11 +52,33 @@ class MuscleDistribution {
       );
 }
 
+class PrSparklinePoint {
+  final String date;
+  final double estimated1RM;
+
+  const PrSparklinePoint({
+    required this.date,
+    required this.estimated1RM,
+  });
+
+  DateTime? get parsedDate => DateTime.tryParse(date);
+
+  factory PrSparklinePoint.fromJson(Map<String, dynamic> json) => PrSparklinePoint(
+        date: json['date']?.toString() ?? '',
+        estimated1RM: (json['estimated1RM'] as num?)?.toDouble() ?? 0.0,
+      );
+}
+
 class PersonalRecord {
   final int exerciseId;
   final String exerciseName;
   final String muscleGroup;
   final double best1RM;
+  final double? previousBest1RM;
+  final double? delta1RM;
+  final double? deltaPercent;
+  final int prCount;
+  final List<PrSparklinePoint> sparkline;
   final double maxWeight;
   final int maxReps;
   final bool verified;
@@ -67,6 +89,11 @@ class PersonalRecord {
     required this.exerciseName,
     required this.muscleGroup,
     required this.best1RM,
+    this.previousBest1RM,
+    this.delta1RM,
+    this.deltaPercent,
+    this.prCount = 1,
+    this.sparkline = const [],
     required this.maxWeight,
     required this.maxReps,
     this.verified = false,
@@ -78,11 +105,34 @@ class PersonalRecord {
         exerciseName: json['exerciseName']?.toString() ?? '',
         muscleGroup: json['muscleGroup']?.toString() ?? '',
         best1RM: (json['best1RM'] as num?)?.toDouble() ?? 0.0,
+        previousBest1RM: (json['previousBest1RM'] as num?)?.toDouble(),
+        delta1RM: (json['delta1RM'] as num?)?.toDouble(),
+        deltaPercent: (json['deltaPercent'] as num?)?.toDouble(),
+        prCount: (json['prCount'] as num?)?.toInt() ?? 1,
+        sparkline: ((json['sparkline'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => PrSparklinePoint.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
         maxWeight: (json['maxWeight'] as num?)?.toDouble() ?? 0.0,
         maxReps: (json['maxReps'] as num?)?.toInt() ?? 0,
         verified: json['verified'] as bool? ?? false,
         bestFormScore: (json['bestFormScore'] as num?)?.toInt(),
       );
+}
+
+/// [HeatmapDayItem] subclass that preserves the day's Wellness `readinessScore`
+/// through `HeatmapDay.toHeatmapDayItem()` without breaking pure-UI chart widgets.
+class ReadinessHeatmapDayItem extends HeatmapDayItem {
+  final int? readinessScore;
+
+  const ReadinessHeatmapDayItem({
+    required super.date,
+    super.workoutCount = 0,
+    super.volumeKg = 0.0,
+    super.totalSets = 0,
+    super.intensity,
+    this.readinessScore,
+  });
 }
 
 class HeatmapDay {
@@ -104,12 +154,13 @@ class HeatmapDay {
 
   DateTime? get parsedDate => DateTime.tryParse(date);
 
-  HeatmapDayItem toHeatmapDayItem() => HeatmapDayItem(
+  ReadinessHeatmapDayItem toHeatmapDayItem() => ReadinessHeatmapDayItem(
         date: parsedDate ?? DateTime.now(),
         workoutCount: workouts,
         volumeKg: volumeKg,
         totalSets: sets,
         intensity: intensityLevel,
+        readinessScore: readinessScore,
       );
 
   factory HeatmapDay.fromJson(Map<String, dynamic> j) => HeatmapDay(
@@ -148,10 +199,16 @@ class TrainingHeatmap {
   DateTime? get parsedEndDate =>
       endDate == null ? null : DateTime.tryParse(endDate!);
 
-  List<HeatmapDayItem> toHeatmapDayItems() => days
+  List<ReadinessHeatmapDayItem> toHeatmapDayItems() => days
       .where((d) => d.parsedDate != null)
       .map((d) => d.toHeatmapDayItem())
       .toList();
+
+  Map<String, int> get readinessByDateKey => {
+        for (final d in days)
+          if (d.parsedDate != null && d.readinessScore != null)
+            formatHeatmapDateKey(d.parsedDate!): d.readinessScore!,
+      };
 
   factory TrainingHeatmap.fromJson(Map<String, dynamic> j) => TrainingHeatmap(
         weeks: (j['weeks'] as num?)?.toInt() ?? 16,

@@ -18,6 +18,8 @@ public class WorkoutSummaryDTO {
     private Integer durationMinutes;
     private Double totalVolume;
     private int totalSets;
+    private int workingSetsCount;
+    private int warmupSetsCount;
     private int exerciseCount;
     private Long routineId;
     private String routineName;

@@ -2,20 +2,32 @@
 #   dist\CarviGym-Windows\CarviGym.exe  (+ bundled server, Java runtime & VC++ DLLs)
 #   dist\CarviGym-Windows.zip
 #   dist\CarviGym.apk                   (points to this PC's LAN IP by default)
+#   dist\debug-symbols\android          (obfuscated Flutter/Dart debug symbol maps)
 #
-# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 [-ApiHost 192.168.1.50:8080]
+# Usage:  powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 [-ApiHost 192.168.1.50:8080] [-SkipWindowsBuild] [-SkipTests]
 # Windows plugin builds need symlinks: enable Developer Mode, or run this script as administrator.
-param([string]$ApiHost, [switch]$SkipWindowsBuild)
+param(
+    [string]$ApiHost,
+    [switch]$SkipWindowsBuild,
+    [switch]$SkipTests
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
+$androidSymbols = Join-Path $dist 'debug-symbols\android'
 $flutter = if (Get-Command flutter -ErrorAction SilentlyContinue) {
     'flutter'
 } elseif (Test-Path (Join-Path $env:USERPROFILE 'flutter\bin\flutter.bat')) {
     Join-Path $env:USERPROFILE 'flutter\bin\flutter.bat'
 } else {
     'C:\src\flutter\bin\flutter.bat'
+}
+
+# Verify Android release keystore configuration before running long builds
+$keyPropsPath = Join-Path $root 'frontend\android\key.properties'
+if (-not (Test-Path $keyPropsPath)) {
+    throw "Falta $keyPropsPath. Configura la firma de release (frontend\android\key.properties) antes de compilar la APK de producción."
 }
 
 if (-not $ApiHost) {
@@ -49,7 +61,12 @@ Write-Host "==> Servidor por defecto de la APK: $ApiHost"
 Write-Host '==> Compilando backend'
 Push-Location (Join-Path $root 'backend')
 try {
-    & .\mvnw.cmd -q clean package -DskipTests
+    $mvnArgs = @('-q', 'clean', 'package')
+    if ($SkipTests) {
+        Write-Host '    (-SkipTests activo: omitiendo tests de Maven)'
+        $mvnArgs += '-DskipTests'
+    }
+    & .\mvnw.cmd @mvnArgs
     if ($LASTEXITCODE -ne 0) { throw 'Fallo al compilar el backend' }
 } finally {
     Pop-Location
@@ -60,6 +77,10 @@ $jar = Get-ChildItem (Join-Path $root 'backend\target') -Filter 'carvigym-api-*.
        Select-Object -First 1
 if (-not $jar) { throw 'No se encontró el JAR compilado en backend\target' }
 
+# Prepare clean dist + debug symbol output directory BEFORE Flutter builds so symbols are preserved
+if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+New-Item -ItemType Directory -Path $androidSymbols -Force | Out-Null
+
 # 2. Flutter Windows + Android
 Push-Location (Join-Path $root 'frontend')
 try {
@@ -68,16 +89,15 @@ try {
         & $flutter build windows --release
         if ($LASTEXITCODE -ne 0) { throw 'Fallo al compilar la app de Windows (activa el Modo de desarrollador o ejecuta como administrador)' }
     }
-    Write-Host '==> Compilando APK de Android (arm64 + armv7)'
-    & $flutter build apk --release --target-platform android-arm64,android-arm "--dart-define=API_HOST=$ApiHost"
+    Write-Host '==> Compilando APK de Android (arm64 + armv7, obfuscated)'
+    & $flutter build apk --release --target-platform android-arm64,android-arm --obfuscate --split-debug-info=..\dist\debug-symbols\android "--dart-define=API_HOST=$ApiHost"
     if ($LASTEXITCODE -ne 0) { throw 'Fallo al compilar la APK' }
 } finally {
     Pop-Location
 }
 
-# 3. Assemble dist
+# 3. Assemble dist (preserving dist\debug-symbols\android)
 Write-Host '==> Empaquetando'
-if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 $win = Join-Path $dist 'CarviGym-Windows'
 $winRelease = Join-Path $root 'frontend\build\windows\x64\runner\Release'
 if (-not (Test-Path (Join-Path $winRelease 'flutter_windows.dll'))) {
@@ -109,7 +129,11 @@ if ($jlink -and (Test-Path $jlink)) {
         & $jlink --add-modules $modules --include-locales=en,es --strip-debug --no-man-pages `
                  --no-header-files --output $jreTmp
         if ($LASTEXITCODE -ne 0) { throw 'Fallo al generar el Java runtime' }
-        Copy-Item $jreTmp (Join-Path $server 'jre') -Recurse
+        $bundledJre = Join-Path $server 'jre'
+        Copy-Item $jreTmp $bundledJre -Recurse
+        # Strip unneeded static import library (~1 MB) from bundled runtime
+        $jvmLib = Join-Path $bundledJre 'lib\jvm.lib'
+        if (Test-Path $jvmLib) { Remove-Item $jvmLib -Force }
     } finally {
         if (Test-Path $jreTmp) { Remove-Item $jreTmp -Recurse -Force }
     }
@@ -117,9 +141,41 @@ if ($jlink -and (Test-Path $jlink)) {
     Write-Warning 'jlink no encontrado: el exe usará el Java instalado en el PC.'
 }
 
-# Bundle VC++ Runtime DLLs alongside CarviGym.exe so clean Windows PCs launch cleanly
-$vcSearchDirs = @((Join-Path $server 'jre\bin'))
-if ($javaHome) { $vcSearchDirs += (Join-Path $javaHome 'bin') }
+# Bundle VC++ Runtime DLLs alongside CarviGym.exe so clean Windows PCs launch cleanly.
+# CRITICAL MSVC ABI FIX: Always source from VS 2022 Redistributable (VC143 CRT) or System32 FIRST —
+# NEVER from server\jre\bin, which ships an older msvcp140.dll incompatible with newer MSVC builds.
+$vcSearchDirs = @()
+$sortByVersionDesc = {
+    $v = $null
+    if ([version]::TryParse($_.Name, [ref]$v)) { return $v }
+    return [version]'0.0.0.0'
+}
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if ($vswhere -and (Test-Path $vswhere)) {
+    $vsInstalls = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+    foreach ($vsPath in @($vsInstalls)) {
+        if (-not $vsPath) { continue }
+        $redistRoot = Join-Path $vsPath 'VC\Redist\MSVC'
+        if (Test-Path $redistRoot) {
+            $crtDirs = Get-ChildItem $redistRoot -Directory -ErrorAction SilentlyContinue |
+                Sort-Object $sortByVersionDesc -Descending |
+                ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' } |
+                Where-Object { Test-Path $_ }
+            $vcSearchDirs += $crtDirs
+        }
+    }
+}
+$standardVsRedist = Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022'
+if (Test-Path $standardVsRedist) {
+    $fallbackCrts = Get-ChildItem $standardVsRedist -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'VC\Redist\MSVC' } |
+        Where-Object { Test-Path $_ } |
+        ForEach-Object { Get-ChildItem $_ -Directory -ErrorAction SilentlyContinue } |
+        Sort-Object $sortByVersionDesc -Descending |
+        ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' } |
+        Where-Object { (Test-Path $_) -and ($vcSearchDirs -notcontains $_) }
+    $vcSearchDirs += $fallbackCrts
+}
 $vcSearchDirs += (Join-Path $env:SystemRoot 'System32')
 
 foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
@@ -150,3 +206,4 @@ Write-Host "Listo:"
 Write-Host "  $win\CarviGym.exe"
 Write-Host "  $dist\CarviGym-Windows.zip"
 Write-Host "  $dist\CarviGym.apk  (servidor: $ApiHost)"
+Write-Host "  $androidSymbols"

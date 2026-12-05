@@ -3,9 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../config/theme.dart';
+import '../../models/user.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/boss_provider.dart';
 import '../../providers/organization_provider.dart';
+import '../../providers/progress_provider.dart';
+import '../../providers/ranking_provider.dart';
+import '../../providers/social_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/user_repository.dart';
@@ -27,7 +31,27 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   bool _uploadingAvatar = false;
 
   @override
-  void dispose() { _displayNameCtrl.dispose(); _bioCtrl.dispose(); super.dispose(); }
+  void initState() {
+    super.initState();
+    final initial = ref.read(myProfileProvider).valueOrNull;
+    if (initial != null) {
+      _populateFromUser(initial);
+    }
+  }
+
+  void _populateFromUser(UserProfile user) {
+    if (_loaded) return;
+    _displayNameCtrl.text = user.displayName ?? '';
+    _bioCtrl.text = user.bio ?? '';
+    _loaded = true;
+  }
+
+  @override
+  void dispose() {
+    _displayNameCtrl.dispose();
+    _bioCtrl.dispose();
+    super.dispose();
+  }
 
   void _invalidateProfileDependents() {
     final myId = ref.read(currentUserIdProvider) ??
@@ -39,11 +63,22 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     ref
       ..invalidate(organizationDetailProvider)
       ..invalidate(b2bDashboardProvider)
-      ..invalidate(currentBossProvider);
+      ..invalidate(currentBossProvider)
+      ..invalidate(feedProvider(0))
+      ..invalidate(paginatedFeedProvider('friends'))
+      ..invalidate(leagueProvider)
+      ..invalidate(leaderboardProvider);
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<UserProfile>>(myProfileProvider, (_, next) {
+      final user = next.valueOrNull;
+      if (user != null && !_loaded) {
+        _populateFromUser(user);
+      }
+    });
+
     final brand = BrandTheme.of(context);
     final profile = ref.watch(myProfileProvider);
     final canSave = !_saving && !_uploadingAvatar && profile.hasValue;
@@ -55,82 +90,99 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           TextButton(
             onPressed: canSave ? _save : null,
             child: _saving
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                ? AppSpinner(size: 18, strokeWidth: 2.2, color: brand.primary)
                 : const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
-      body: profile.when(
-        loading: () => const ListCardsSkeleton(count: 3),
-        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myProfileProvider)),
-        data: (user) {
-          if (!_loaded) {
-            _displayNameCtrl.text = user.displayName ?? '';
-            _bioCtrl.text = user.bio ?? '';
-            _loaded = true;
-          }
-          return ResponsiveContainer(
+      body: HeroAtmosphere(
+        child: profile.when(
+          loading: () => const ResponsiveContainer(
             maxWidth: 680,
-            child: SingleChildScrollView(
+            child: ListCardsSkeleton(count: 3),
+          ),
+          error: (e, _) => ResponsiveContainer(
+            maxWidth: 680,
+            child: ErrorState(
+              apiErrorMessage(e),
+              onRetry: () => ref.invalidate(myProfileProvider),
+            ),
+          ),
+          data: (user) {
+            return SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
-              child: Column(children: [
-                Semantics(
-                  button: true,
-                  enabled: !_uploadingAvatar,
-                  label: 'Cambiar foto de perfil',
-                  child: MouseRegion(
-                    cursor: _uploadingAvatar
-                        ? SystemMouseCursors.basic
-                        : SystemMouseCursors.click,
-                    child: GestureDetector(
+              child: ResponsiveContainer(
+                maxWidth: 680,
+                child: Column(
+                  children: [
+                    Pressable(
                       key: const Key('edit_profile_avatar_tap'),
+                      shape: BoxShape.circle,
+                      semanticLabel: 'Cambiar foto de perfil',
                       onTap: _uploadingAvatar ? null : _pickAvatar,
-                      child: Stack(alignment: Alignment.center, children: [
-                        AvatarWidget(imageUrl: user.profileImageUrl,
-                          name: user.name, radius: 50),
-                        if (_uploadingAvatar)
-                          Container(
-                            key: const Key('avatar_upload_scrim'),
-                            width: 100,
-                            height: 100,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Colors.black.withValues(alpha: 0.58),
-                            ),
-                            alignment: Alignment.center,
-                            child: const SizedBox(
-                              width: 28,
-                              height: 28,
-                              child: CircularProgressIndicator(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          AvatarWidget(
+                            imageUrl: user.profileImageUrl,
+                            name: user.name,
+                            radius: 50,
+                          ),
+                          if (_uploadingAvatar)
+                            Container(
+                              key: const Key('avatar_upload_scrim'),
+                              width: 100,
+                              height: 100,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Colors.black.withValues(alpha: 0.58),
+                              ),
+                              alignment: Alignment.center,
+                              child: const AppSpinner(
+                                size: 28,
                                 strokeWidth: 3,
                                 color: Colors.white,
                               ),
                             ),
+                          Positioned(
+                            bottom: 0,
+                            right: 0,
+                            child: CircleAvatar(
+                              radius: 16,
+                              backgroundColor: brand.primary,
+                              child: Icon(
+                                Icons.camera_alt_rounded,
+                                size: 16,
+                                color: brand.onPrimary,
+                              ),
+                            ),
                           ),
-                        Positioned(bottom: 0, right: 0,
-                          child: CircleAvatar(radius: 16, backgroundColor: brand.primary,
-                            child: Icon(Icons.camera_alt_rounded, size: 16, color: brand.onPrimary))),
-                      ]),
+                        ],
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 24),
+                    TextFormField(
+                      controller: _displayNameCtrl,
+                      maxLength: 50,
+                      decoration: const InputDecoration(
+                        labelText: 'Nombre visible',
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _bioCtrl,
+                      maxLines: 3,
+                      maxLength: 300,
+                      decoration: const InputDecoration(labelText: 'Biografía'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 24),
-                TextFormField(
-                  controller: _displayNameCtrl,
-                  maxLength: 50,
-                  decoration: const InputDecoration(labelText: 'Nombre visible', counterText: ''),
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _bioCtrl,
-                  maxLines: 3,
-                  maxLength: 300,
-                  decoration: const InputDecoration(labelText: 'Biografía'),
-                ),
-              ]),
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -177,7 +229,9 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
         Navigator.pop(context);
       }
     } catch (e) {
-      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      if (mounted) {
+        messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      }
     }
     if (mounted) setState(() => _saving = false);
   }

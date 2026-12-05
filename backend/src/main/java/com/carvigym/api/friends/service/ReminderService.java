@@ -8,6 +8,7 @@ import com.carvigym.api.friends.dto.ReminderDTO;
 import com.carvigym.api.friends.entity.Reminder;
 import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.friends.repository.ReminderRepository;
+import com.carvigym.api.social.service.BlockService;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -24,9 +26,12 @@ public class ReminderService {
     private final ReminderRepository reminderRepository;
     private final FriendshipRepository friendshipRepository;
     private final UserRepository userRepository;
+    private final BlockService blockService;
 
     @Transactional
     public ReminderDTO sendReminder(ReminderCreateRequest request, User sender) {
+        blockService.assertNotBlocked(sender.getId(), request.getReceiverId(),
+                "No puedes enviar recordatorios a este usuario");
         if (!friendshipRepository.areFriends(sender.getId(), request.getReceiverId()))
             throw new BadRequestException("Solo puedes enviar recordatorios a amigos");
 
@@ -41,8 +46,12 @@ public class ReminderService {
 
     @Transactional(readOnly = true)
     public List<ReminderDTO> getReminders(Long userId) {
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(userId);
         return reminderRepository.findByReceiverIdOrderByCreatedAtDesc(userId)
-                .stream().map(this::toDTO).collect(Collectors.toList());
+                .stream()
+                .filter(r -> !blockedIds.contains(r.getSender().getId()))
+                .map(this::toDTO)
+                .collect(Collectors.toList());
     }
 
     @Transactional

@@ -4,6 +4,7 @@ import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.common.util.PaginationUtils;
 import com.carvigym.api.social.repository.FollowRepository;
+import com.carvigym.api.social.service.BlockService;
 import com.carvigym.api.upload.service.FileStorageService;
 import com.carvigym.api.user.dto.UpdateProfileRequest;
 import com.carvigym.api.user.dto.UserProfileDTO;
@@ -29,6 +30,7 @@ public class UserService {
     private final FileStorageService fileStorageService;
     private final FollowRepository followRepository;
     private final WellnessService wellnessService;
+    private final BlockService blockService;
 
     @Transactional(readOnly = true)
     public UserProfileDTO getProfile(Long userId) {
@@ -37,6 +39,9 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public UserProfileDTO getProfile(Long userId, Long viewerId) {
+        if (viewerId != null && !viewerId.equals(userId)) {
+            blockService.assertNotBlocked(viewerId, userId, "No puedes ver este perfil");
+        }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
         return toProfileDTO(user, viewerId);
@@ -66,6 +71,39 @@ public class UserService {
         }
         if (request.getOnboardingCompleted() != null) {
             user.setOnboardingCompleted(request.getOnboardingCompleted());
+        }
+        if (request.getProfileVisibility() != null) {
+            user.setProfileVisibility(request.getProfileVisibility());
+        }
+        if (request.getAllowDmsFrom() != null) {
+            user.setAllowDmsFrom(request.getAllowDmsFrom());
+        }
+        if (request.getAvatarMorphology() != null) {
+            user.setAvatarMorphology(request.getAvatarMorphology());
+        }
+        if (request.getCustomCaloriesTarget() != null) {
+            user.setCustomCaloriesTarget(request.getCustomCaloriesTarget());
+        }
+        if (request.getCustomProteinTargetG() != null) {
+            user.setCustomProteinTargetG(request.getCustomProteinTargetG());
+        }
+        if (request.getCustomCarbsTargetG() != null) {
+            user.setCustomCarbsTargetG(request.getCustomCarbsTargetG());
+        }
+        if (request.getCustomFatTargetG() != null) {
+            user.setCustomFatTargetG(request.getCustomFatTargetG());
+        }
+        if (request.getCustomWaterTargetMl() != null) {
+            user.setCustomWaterTargetMl(request.getCustomWaterTargetMl());
+        }
+        if (request.getBiologicalSex() != null) {
+            user.setBiologicalSex(request.getBiologicalSex());
+        }
+        if (request.getBirthYear() != null) {
+            user.setBirthYear(request.getBirthYear());
+        }
+        if (request.getActivityLevel() != null) {
+            user.setActivityLevel(request.getActivityLevel());
         }
 
         user = userRepository.save(user);
@@ -110,6 +148,11 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public PagedResponse<UserSummaryDTO> searchUsers(String query, int page, int size) {
+        return searchUsers(query, page, size, null);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<UserSummaryDTO> searchUsers(String query, int page, int size, Long viewerId) {
         var pageable = PaginationUtils.of(page, size);
         if (query == null || query.isBlank()) {
             return new PagedResponse<>(java.util.List.of(), pageable.getPageNumber(), pageable.getPageSize(), 0, 0, true);
@@ -118,7 +161,10 @@ public class UserService {
                 .replace("\\", "\\\\")
                 .replace("%", "\\%")
                 .replace("_", "\\_");
-        Page<User> users = userRepository.searchUsers(escaped, pageable);
+        java.util.Set<Long> blockedIds = viewerId != null ? blockService.getAllBlockedPeerIds(viewerId) : java.util.Set.of();
+        Page<User> users = blockedIds.isEmpty()
+                ? userRepository.searchUsers(escaped, pageable)
+                : userRepository.searchUsersExcluding(escaped, blockedIds, pageable);
         return new PagedResponse<>(
                 users.map(this::toSummaryDTO).getContent(),
                 users.getNumber(),
@@ -131,7 +177,8 @@ public class UserService {
 
     public UserProfileDTO toProfileDTO(User user, Long viewerId) {
         long totalWorkouts = workoutRepository.countCompletedByUserId(user.getId());
-        boolean followedByMe = viewerId != null && !viewerId.equals(user.getId())
+        boolean isSelf = viewerId != null && viewerId.equals(user.getId());
+        boolean followedByMe = viewerId != null && !isSelf
                 && followRepository.existsByFollowerIdAndFollowedId(viewerId, user.getId());
 
         return UserProfileDTO.builder()
@@ -152,6 +199,17 @@ public class UserService {
                 .weeklyGoal(user.getWeeklyGoal())
                 .onboardingCompleted(user.getOnboardingCompleted())
                 .deloadShieldUntil(user.getDeloadShieldUntil())
+                .profileVisibility(user.getProfileVisibility())
+                .allowDmsFrom(user.getAllowDmsFrom())
+                .avatarMorphology(user.getAvatarMorphology())
+                .customCaloriesTarget(isSelf ? user.getCustomCaloriesTarget() : null)
+                .customProteinTargetG(isSelf ? user.getCustomProteinTargetG() : null)
+                .customCarbsTargetG(isSelf ? user.getCustomCarbsTargetG() : null)
+                .customFatTargetG(isSelf ? user.getCustomFatTargetG() : null)
+                .customWaterTargetMl(isSelf ? user.getCustomWaterTargetMl() : null)
+                .biologicalSex(isSelf ? user.getBiologicalSex() : null)
+                .birthYear(isSelf ? user.getBirthYear() : null)
+                .activityLevel(isSelf ? user.getActivityLevel() : null)
                 .build();
     }
 

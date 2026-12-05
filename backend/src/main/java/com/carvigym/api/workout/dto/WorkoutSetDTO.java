@@ -1,5 +1,6 @@
 package com.carvigym.api.workout.dto;
 
+import com.carvigym.api.workout.entity.SetType;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -19,7 +20,10 @@ public class WorkoutSetDTO {
     private Integer setNumber;
     private Double weight;
     private Integer reps;
-    private Integer rpe;
+    private Double rpe;
+    private SetType setType;
+    private String supersetGroup;
+    private String notes;
     private Double estimated1RM;
     private Integer formScore;
     private Boolean verified;

@@ -5,7 +5,7 @@ import 'pose_geometry.dart';
 
 export 'pose_geometry.dart';
 
-/// Supported biomechanical exercise profiles for real-time form analysis.
+/// Supported biomechanical exercise profiles for real-time form analysis (v4.0 — 11 profiles).
 enum FormProfile {
   squat(
     label: 'Sentadilla / Pierna',
@@ -36,6 +36,31 @@ enum FormProfile {
     label: 'Dominadas / Remo / Jalón',
     shortLabel: 'Tirón',
     cameraTip: 'Enfoca espalda y brazos de lado o en diagonal para medir tracción.',
+  ),
+  legExtension(
+    label: 'Extensión de Cuádriceps',
+    shortLabel: 'Ext. cuádriceps',
+    cameraTip: 'Coloca el móvil de perfil a la máquina para ver cadera, rodilla y tobillo.',
+  ),
+  legCurl(
+    label: 'Curl Femoral',
+    shortLabel: 'Curl femoral',
+    cameraTip: 'Grábate de perfil mostrando cadera, rodilla y recorrido completo del tobillo.',
+  ),
+  hipThrust(
+    label: 'Hip Thrust / Glúteo',
+    shortLabel: 'Hip thrust',
+    cameraTip: 'Enfoca de lado para ver hombro, cadera, rodilla y bloqueo pélvico arriba.',
+  ),
+  lateralRaise(
+    label: 'Elevaciones Laterales',
+    shortLabel: 'Elev. laterales',
+    cameraTip: 'Coloca el móvil de frente a ~2 m para medir abducción y simetría de brazos.',
+  ),
+  plankCore(
+    label: 'Plancha / Core',
+    shortLabel: 'Plancha',
+    cameraTip: 'Coloca el móvil bajo y de perfil para controlar alineación hombro-cadera-tobillo.',
   );
 
   final String label;
@@ -49,11 +74,21 @@ enum FormProfile {
   });
 
   /// True for pulling/flexion movements where the active concentric lift
-  /// *decreases* the primary joint angle (`curl` and `pull`), as opposed to
-  /// squat/deadlift/press/pushupDip where decreasing the angle is the eccentric
-  /// lowering phase.
+  /// *decreases* the primary joint angle (`curl`, `pull`, `legCurl`).
   bool get concentricDecreasesAngle =>
-      this == FormProfile.curl || this == FormProfile.pull;
+      this == FormProfile.curl ||
+      this == FormProfile.pull ||
+      this == FormProfile.legCurl;
+
+  /// True for movements that start flexed/lowered and whose active concentric
+  /// phase *increases* the primary joint angle (`legExtension`, `hipThrust`, `lateralRaise`).
+  bool get concentricIncreasesAngle =>
+      this == FormProfile.legExtension ||
+      this == FormProfile.hipThrust ||
+      this == FormProfile.lateralRaise;
+
+  /// True for static isometric holds (`plankCore`).
+  bool get isIsometric => this == FormProfile.plankCore;
 
   /// True for predominantly sagittal-plane exercises where a straight-on
   /// front-facing camera view cannot accurately measure joint flexion angles.
@@ -61,7 +96,37 @@ enum FormProfile {
       this == FormProfile.squat ||
       this == FormProfile.deadlift ||
       this == FormProfile.curl ||
-      this == FormProfile.pushupDip;
+      this == FormProfile.pushupDip ||
+      this == FormProfile.legExtension ||
+      this == FormProfile.legCurl ||
+      this == FormProfile.hipThrust ||
+      this == FormProfile.plankCore;
+
+  /// True for hinge/arc/non-vertical profiles where 2D isotropic displacement
+  /// `hypot(dx, dy)` represents true bar/limb travel better than Y-only.
+  bool get uses2DVelocityDisplacement =>
+      this == FormProfile.deadlift ||
+      this == FormProfile.curl ||
+      this == FormProfile.pull ||
+      this == FormProfile.legExtension ||
+      this == FormProfile.legCurl ||
+      this == FormProfile.hipThrust ||
+      this == FormProfile.lateralRaise;
+
+  /// Profile-specific Minimum Velocity Threshold (MVT, m/s) at 1RM / RIR 0.
+  double get mvt => switch (this) {
+        FormProfile.squat => 0.30,
+        FormProfile.deadlift => 0.20,
+        FormProfile.press => 0.20,
+        FormProfile.curl => 0.25,
+        FormProfile.pushupDip => 0.22,
+        FormProfile.pull => 0.26,
+        FormProfile.legExtension => 0.25,
+        FormProfile.legCurl => 0.25,
+        FormProfile.hipThrust => 0.24,
+        FormProfile.lateralRaise => 0.26,
+        FormProfile.plankCore => 0.0,
+      };
 
   static String _stripAccents(String input) => input
       .toLowerCase()
@@ -75,25 +140,72 @@ enum FormProfile {
   static FormProfile detect(String exerciseName, {String? muscleGroup}) {
     final n = _stripAccents(exerciseName);
 
-    // Route lower-body machines BEFORE curl/press/extension so "Leg Curl",
-    // "Curl femoral", "Leg Extension", "Extensión de cuádriceps", and
-    // "Leg Press" / "Prensa" never misroute to upper-body profiles.
+    // 1. Specific lower-body isolation & posterior-chain profiles FIRST
+    if (n.contains('leg extension') ||
+        n.contains('quad extension') ||
+        n.contains('extensiones de cuadriceps') ||
+        n.contains('extension de cuadriceps') ||
+        n.contains('extensiones cuadriceps') ||
+        n.contains('extension cuadriceps') ||
+        n.contains('extensiones de pierna') ||
+        n.contains('extension de pierna') ||
+        n.contains('extension pierna')) {
+      return FormProfile.legExtension;
+    }
+
     if (n.contains('leg curl') ||
         n.contains('curl femoral') ||
         n.contains('curl de femoral') ||
+        n.contains('curl isquiotibial') ||
+        n.contains('curl de isquiotibial') ||
         n.contains('femoral tumbado') ||
         n.contains('femoral sentado') ||
-        n.contains('leg extension') ||
-        n.contains('extension de cuadriceps') ||
-        n.contains('extension cuadriceps') ||
-        n.contains('extension de pierna') ||
-        n.contains('extension pierna') ||
-        n.contains('leg press') ||
-        n.contains('prensa')) {
-      return FormProfile.squat;
+        n.contains('maquina femoral') ||
+        n.contains('maquina de femoral')) {
+      return FormProfile.legCurl;
     }
 
-    if (n.contains('sentadilla') ||
+    if (n.contains('hip thrust') ||
+        n.contains('hip-thrust') ||
+        n.contains('hipthrust') ||
+        n.contains('puente de gluteo') ||
+        n.contains('puente gluteo') ||
+        n.contains('puente de cadera') ||
+        n.contains('puente pelvico') ||
+        n.contains('glute bridge') ||
+        n.contains('elevacion de cadera') ||
+        n == 'puente' ||
+        n.startsWith('puente ')) {
+      return FormProfile.hipThrust;
+    }
+
+    // 2. Shoulder abduction / rear-delt raises BEFORE generic hombro/press
+    if (n.contains('elevaciones laterales') ||
+        n.contains('elevacion lateral') ||
+        n.contains('lateral raise') ||
+        n.contains('vuelos laterales') ||
+        n.contains('vuelo lateral') ||
+        n.contains('pajaros') ||
+        n.contains('pajaro') ||
+        n.contains('rear delt') ||
+        n.contains('reverse fly')) {
+      return FormProfile.lateralRaise;
+    }
+
+    // 3. Isometric core holds
+    if (n.contains('plancha') ||
+        n.contains('plank') ||
+        n.contains('hollow') ||
+        n.contains('ab wheel') ||
+        n.contains('rueda abdominal') ||
+        n.contains('dead bug')) {
+      return FormProfile.plankCore;
+    }
+
+    // 4. Lower-body compound (Leg Press / Squat / Lunge)
+    if (n.contains('leg press') ||
+        n.contains('prensa') ||
+        n.contains('sentadilla') ||
         n.contains('squat') ||
         n.contains('zancada') ||
         n.contains('lunge') ||
@@ -101,15 +213,17 @@ enum FormProfile {
         n.contains('bulgara')) {
       return FormProfile.squat;
     }
+
+    // 5. Hip hinge / Deadlift
     if (n.contains('peso muerto') ||
         n.contains('deadlift') ||
         n.contains('rumano') ||
         n.contains('buenos dias') ||
-        n.contains('good morning') ||
-        n.contains('hip thrust') ||
-        n.contains('puente')) {
+        n.contains('good morning')) {
       return FormProfile.deadlift;
     }
+
+    // 6. Pushups & Dips
     if (n.contains('flexion') ||
         n.contains('pushup') ||
         n.contains('push-up') ||
@@ -118,6 +232,8 @@ enum FormProfile {
         n.contains('dip')) {
       return FormProfile.pushupDip;
     }
+
+    // 7. Upper-body Curl
     if (n.contains('curl') ||
         n.contains('bicep') ||
         n.contains('martillo') ||
@@ -125,6 +241,8 @@ enum FormProfile {
         n.contains('predicador')) {
       return FormProfile.curl;
     }
+
+    // 8. Pulls & Rows
     if (n.contains('dominada') ||
         n.contains('pullup') ||
         n.contains('pull-up') ||
@@ -139,6 +257,8 @@ enum FormProfile {
         n.contains('face pull')) {
       return FormProfile.pull;
     }
+
+    // 9. Presses & Triceps extensions
     if (n.contains('press') ||
         n.contains('banca') ||
         n.contains('bench') ||
@@ -150,10 +270,12 @@ enum FormProfile {
         n.contains('extension')) {
       return FormProfile.press;
     }
+
     switch (muscleGroup?.toUpperCase()) {
       case 'QUADRICEPS':
-      case 'GLUTES':
         return FormProfile.squat;
+      case 'GLUTES':
+        return FormProfile.hipThrust;
       case 'HAMSTRINGS':
         return FormProfile.deadlift;
       case 'BICEPS':
@@ -162,6 +284,10 @@ enum FormProfile {
       case 'LATS':
       case 'TRAPS':
         return FormProfile.pull;
+      case 'ABS':
+      case 'CORE':
+      case 'OBLIQUES':
+        return FormProfile.plankCore;
       default:
         return FormProfile.press;
     }
@@ -215,6 +341,48 @@ class FormCue {
 
 enum RepPhase { ready, eccentric, bottom, concentric }
 
+/// Velocity-annotated normalized sample along the bar/limb trajectory.
+class PathSample {
+  final Offset normPos;
+
+  /// Normalized instantaneous movement speed (`0.0` grinding .. `1.0` explosive).
+  final double speedNorm;
+  final RepPhase phase;
+  final int repIndex;
+
+  const PathSample({
+    required this.normPos,
+    required this.speedNorm,
+    required this.phase,
+    required this.repIndex,
+  });
+}
+
+/// Complete biomechanical telemetry record for a single completed repetition (or isometric hold block).
+class RepReport {
+  final int repNumber;
+  final int score;
+  final double minAngle;
+  final double eccentricSec;
+  final double pauseSec;
+  final double concentricSec;
+  final double velocityMs;
+  final double? symmetryPct;
+  final List<String> flags;
+
+  const RepReport({
+    required this.repNumber,
+    required this.score,
+    required this.minAngle,
+    required this.eccentricSec,
+    required this.pauseSec,
+    required this.concentricSec,
+    required this.velocityMs,
+    this.symmetryPct,
+    this.flags = const [],
+  });
+}
+
 class FormAnalysisSnapshot {
   final int reps;
   final int formScore;
@@ -237,14 +405,43 @@ class FormAnalysisSnapshot {
   /// Which body side (`left` vs `right`) is currently tracked for angle math & UI callout.
   final bool activeSideIsLeft;
 
-  /// Minimum primary angle reached during the most recently completed rep.
+  /// Minimum (or peak for rising profiles) primary angle reached during the most recently completed rep.
   final double? lastRepMinAngle;
 
-  /// Average minimum angle across the last 3 completed reps.
+  /// Average target extreme angle across the last 3 completed reps.
   final double? recent3RepAvgMinAngle;
 
   /// True when the athlete appears straight-on to the camera during a sagittal exercise.
   final bool isFrontViewWarning;
+
+  /// Smoothed landmark coordinates in lockstep with angle math & bar-path rendering.
+  final Map<JointId, PosePoint> smoothedJoints;
+
+  /// Velocity-colored bar-path samples for the active ribbon.
+  final List<PathSample> pathSamples;
+
+  /// Frozen trajectory from Rep 1 used as a subtle ghost reference overlay on Reps 2..N.
+  final List<PathSample> rep1GhostPath;
+
+  /// Normalized X anchor where the current rep started (for vertical plumb reference line).
+  final double? repStartAnchorNormX;
+
+  /// Live tempo telemetry (seconds).
+  final double currentPhaseElapsedSec;
+  final double? lastEccentricSec;
+  final double? lastPauseSec;
+  final double? lastConcentricSec;
+  final double? avgEccentricSec;
+  final double? avgConcentricSec;
+
+  /// Real-time bilateral L/R symmetry when both sides have likelihood >= 0.65 (`0..100`).
+  final double? liveSymmetryPct;
+
+  /// Signed L/R balance bias (`-1.0` left bias .. `0.0` balanced .. `+1.0` right bias).
+  final double symmetryBias;
+
+  /// Per-rep biomechanical breakdown recorded so far in the current set.
+  final List<RepReport> repHistory;
 
   const FormAnalysisSnapshot({
     required this.reps,
@@ -266,6 +463,19 @@ class FormAnalysisSnapshot {
     this.lastRepMinAngle,
     this.recent3RepAvgMinAngle,
     this.isFrontViewWarning = false,
+    this.smoothedJoints = const {},
+    this.pathSamples = const [],
+    this.rep1GhostPath = const [],
+    this.repStartAnchorNormX,
+    this.currentPhaseElapsedSec = 0.0,
+    this.lastEccentricSec,
+    this.lastPauseSec,
+    this.lastConcentricSec,
+    this.avgEccentricSec,
+    this.avgConcentricSec,
+    this.liveSymmetryPct,
+    this.symmetryBias = 0.0,
+    this.repHistory = const [],
   });
 
   bool get verified => reps >= 1 && formScore >= 85;
@@ -281,16 +491,25 @@ class FormScanResult {
   final String feedback;
   final FormProfile profile;
 
+  /// Anti-cheat flag: true whenever synthetic/demo frames contributed to this set.
+  /// Simulated sets NEVER qualify as verified (`verified == false`).
+  final bool isSimulated;
+
+  /// Per-rep biomechanical breakdown for the Post-Set Pro Form Report Card.
+  final List<RepReport> repHistory;
+
   const FormScanResult({
     required this.reps,
     required this.formScore,
     required this.avgVelocity,
     required this.velocityLossPct,
     required this.estimatedRir,
-    required this.verified,
+    required bool verified,
     required this.feedback,
     required this.profile,
-  });
+    this.isSimulated = false,
+    this.repHistory = const [],
+  }) : verified = verified && !isSimulated;
 }
 
 /// Per-category shuffle bag guaranteeing zero consecutive repeats and full
@@ -311,7 +530,6 @@ class _PhraseShuffleBag {
       _remaining.addAll(_pool);
       _remaining.shuffle(_rng);
       if (_lastPicked != null && _remaining.last == _lastPicked) {
-        // Swap top (popped from end) with an earlier element so we never repeat across refills
         final swapIdx = _rng.nextInt(_remaining.length - 1);
         final tmp = _remaining.last;
         _remaining[_remaining.length - 1] = _remaining[swapIdx];
@@ -357,15 +575,19 @@ class _SpokenCommitment {
   });
 }
 
-/// Real-time biomechanical engine: computes isotropic smoothed joint angles,
-/// debounced posture diagnostics, rep phases with hysteresis, bar-path
-/// trajectory, outlier-resistant Velocity-Based Training (VBT) speed-loss & RIR,
-/// and anti-repetition athletic Spanish voice coaching events.
+/// Real-time biomechanical engine (v4.0): computes isotropic smoothed joint
+/// angles across 11 kinematic profiles, debounced posture diagnostics,
+/// mid-rep side-switch lock, spatial ROM unracking gates, velocity-colored bar
+/// paths with Rep 1 ghost, bilateral L/R symmetry, MVT-calibrated VBT & live
+/// tempo telemetry, pause compensation, and anti-repetition Spanish coaching.
 class FormAnalyzer {
   static const int _minRepDurationMs = 550;
   static const int _maxActiveRepDurationMs = 12000;
-  static const int _restAutoResetMs = 12000;
+  static const int _restAutoResetMs = 25000;
   static const int _phaseBoundaryFrames = 2;
+  static const int _plankBlockMs = 2500;
+  static const double _minSpatialRomRatio = 0.14;
+  static const double _bilateralMinLikelihood = 0.65;
 
   final FormProfile profile;
   final String? exerciseName;
@@ -379,12 +601,14 @@ class FormAnalyzer {
   bool _hasSmoothed = false;
   int _lastAngleDir = 0; // -1 decreasing, +1 increasing, 0 neutral
 
-  // Profile-aware side selection with 4-frame / 0.25 hysteresis
+  // Profile-aware side selection with mid-rep lock & 4-frame / 0.25 hysteresis
   bool _activeSideIsLeft = true;
   int _sideSwitchStreak = 0;
+  int _activeSideMissingFrames = 0;
 
   // Phase boundary confirmation streaks (>= 2 consecutive frames)
   int _startCrossFrames = 0;
+  double? _startCrossFirstAngle;
   int _bottomCrossFrames = 0;
   int _turnaroundCrossFrames = 0;
   int _topCrossFrames = 0;
@@ -393,9 +617,13 @@ class FormAnalyzer {
   // Per-rep tracking (all geometric trackers stored in isotropic units)
   int _lastFrameTsMs = 0;
   int _lastRepCompletedMs = 0;
+  int _phaseEnteredMs = 0;
   bool _waitingForNewSet = false;
+  bool _repStartedFromFloor = false;
   double _repMinAngle = 180.0;
-  double _sessionMinAngle = 180.0;
+  double _repMaxAngle = 0.0;
+  double _sessionExtremeAngle = 180.0;
+  bool _hasSessionExtreme = false;
   double? _lastRepMinAngle;
   final List<double> _recentRepMinAngles = [];
   double _repMaxSecondary = 0.0;
@@ -407,13 +635,41 @@ class FormAnalyzer {
   double _repStartYIso = 0.5;
   double _repBottomXIso = 0.5;
   double _repBottomYIso = 0.5;
+  double _repMaxDisplacementIso = 0.0;
+  double? _repStartAnchorNormX;
   int _repStartTimeMs = 0;
   int _repBottomTimeMs = 0;
+  int _repPauseStartMs = 0;
+  int _repLastBottomHoldMs = 0;
+  int _repConcentricStartMs = 0;
+  int _plankBlockStartMs = 0;
+  PosePoint? _lastReadyTrackedIso;
   bool _repHadDepthWarning = false;
   bool _repHadPostureError = false;
   bool _repHadFastEccentric = false;
   bool _repIsHorizontalPress = false;
   bool _repIsVerticalDip = false;
+
+  // Instantaneous path speed & Rep 1 ghost tracking
+  PosePoint? _prevTrackedIso;
+  int _prevTrackedTsMs = 0;
+  double _smoothPathSpeedNorm = 0.6;
+  final List<PathSample> _pathSamples = [];
+  final List<PathSample> _rep1ActivePath = [];
+  List<PathSample> _rep1GhostPath = const [];
+
+  // Live & average tempo telemetry
+  double? _lastEccentricSec;
+  double? _lastPauseSec;
+  double? _lastConcentricSec;
+  final List<double> _repEccentricSecs = [];
+  final List<double> _repConcentricSecs = [];
+
+  // Bilateral L/R symmetry telemetry
+  double? _liveSymmetryPct;
+  double _symmetryBias = 0.0;
+  double _repSymmetrySum = 0.0;
+  int _repSymmetryCount = 0;
 
   // Previous rep flaw state for explicit issue-resolution praise
   bool _prevRepHadDepthFlaw = false;
@@ -433,7 +689,8 @@ class FormAnalyzer {
   final List<int> _repScores = [];
   final List<double> _repVelocities = [];
   final List<String> _sessionIssues = [];
-  final List<Offset> _barPath = [];
+  final List<RepReport> _repHistory = [];
+  Map<JointId, PosePoint> _lastSmoothedJoints = const {};
 
   double _currentVelocity = 0.0;
   double _velocityLossPct = 0.0;
@@ -458,21 +715,52 @@ class FormAnalyzer {
         n.contains('chest');
   }
 
+  bool get _exerciseLooksLikeDip {
+    final n = FormProfile._stripAccents(exerciseName ?? '');
+    return n.contains('fondo') || n.contains('dip');
+  }
+
+  /// Shifts internal timing anchors forward by [pauseDurationMs] when the user
+  /// pauses & resumes the scanner so pauses >25s never silently wipe reps or
+  /// trigger false active-rep timeouts.
+  void adjustForPause(int pauseDurationMs) {
+    if (pauseDurationMs <= 0) return;
+    if (_lastFrameTsMs > 0) _lastFrameTsMs += pauseDurationMs;
+    if (_lastRepCompletedMs > 0) _lastRepCompletedMs += pauseDurationMs;
+    if (_repStartTimeMs > 0) _repStartTimeMs += pauseDurationMs;
+    if (_repBottomTimeMs > 0) _repBottomTimeMs += pauseDurationMs;
+    if (_repPauseStartMs > 0) _repPauseStartMs += pauseDurationMs;
+    if (_repLastBottomHoldMs > 0) _repLastBottomHoldMs += pauseDurationMs;
+    if (_repConcentricStartMs > 0) _repConcentricStartMs += pauseDurationMs;
+    if (_phaseEnteredMs > 0) _phaseEnteredMs += pauseDurationMs;
+    if (_plankBlockStartMs > 0) _plankBlockStartMs += pauseDurationMs;
+    if (_prevTrackedTsMs > 0) _prevTrackedTsMs += pauseDurationMs;
+    if (_cueLastSpokenMs.isNotEmpty) {
+      for (final k in List<String>.from(_cueLastSpokenMs.keys)) {
+        _cueLastSpokenMs[k] = _cueLastSpokenMs[k]! + pauseDurationMs;
+      }
+    }
+    _waitingForNewSet = false;
+  }
+
   /// Fully resets session & set state (reps, scores, cues, smoothers, bar path).
   void reset() {
     _smoother.reset();
     _reps = 0;
     _phase = RepPhase.ready;
-    _smoothPrimary = 170.0;
+    _smoothPrimary = profile.concentricIncreasesAngle ? 85.0 : 170.0;
     _smoothSecondary = 10.0;
     _hasSmoothed = false;
     _lastAngleDir = 0;
     _activeSideIsLeft = true;
     _sideSwitchStreak = 0;
+    _activeSideMissingFrames = 0;
     _lastFrameTsMs = 0;
     _lastRepCompletedMs = 0;
+    _phaseEnteredMs = 0;
     _waitingForNewSet = false;
-    _sessionMinAngle = 180.0;
+    _sessionExtremeAngle = profile.concentricIncreasesAngle ? 0.0 : 180.0;
+    _hasSessionExtreme = false;
     _lastRepMinAngle = null;
     _recentRepMinAngles.clear();
     _resetRepTrackers();
@@ -491,7 +779,21 @@ class FormAnalyzer {
     _repScores.clear();
     _repVelocities.clear();
     _sessionIssues.clear();
-    _barPath.clear();
+    _repHistory.clear();
+    _pathSamples.clear();
+    _rep1ActivePath.clear();
+    _rep1GhostPath = const [];
+    _prevTrackedIso = null;
+    _prevTrackedTsMs = 0;
+    _smoothPathSpeedNorm = 0.6;
+    _lastEccentricSec = null;
+    _lastPauseSec = null;
+    _lastConcentricSec = null;
+    _repEccentricSecs.clear();
+    _repConcentricSecs.clear();
+    _liveSymmetryPct = null;
+    _symmetryBias = 0.0;
+    _lastSmoothedJoints = const {};
     _currentVelocity = 0.0;
     _velocityLossPct = 0.0;
     _estimatedRir = null;
@@ -507,9 +809,19 @@ class FormAnalyzer {
     _hasSmoothed = false;
     _lastAngleDir = 0;
     _postureStreakFrames = 0;
+    _activeSideMissingFrames = 0;
+    _prevTrackedIso = null;
+    _prevTrackedTsMs = 0;
+    _lastReadyTrackedIso = null;
+    _liveSymmetryPct = null;
+    _symmetryBias = 0.0;
+    _lastSmoothedJoints = const {};
     _resetRepTrackers();
     _resetBoundaryCounters();
-    _barPath.clear();
+    _pathSamples.clear();
+    if (_reps == 0) {
+      _rep1ActivePath.clear();
+    }
   }
 
   /// Rolls back phrase-bag cursor, cooldown timestamp, and spoken count when
@@ -542,13 +854,22 @@ class FormAnalyzer {
     _reps = 0;
     _waitingForNewSet = false;
     _lastRepCompletedMs = 0;
-    _sessionMinAngle = 180.0;
+    _sessionExtremeAngle = profile.concentricIncreasesAngle ? 0.0 : 180.0;
+    _hasSessionExtreme = false;
     _lastRepMinAngle = null;
     _recentRepMinAngles.clear();
     _repScores.clear();
     _repVelocities.clear();
     _sessionIssues.clear();
-    _barPath.clear();
+    _repHistory.clear();
+    _pathSamples.clear();
+    _rep1ActivePath.clear();
+    _rep1GhostPath = const [];
+    _repEccentricSecs.clear();
+    _repConcentricSecs.clear();
+    _lastEccentricSec = null;
+    _lastPauseSec = null;
+    _lastConcentricSec = null;
     _currentVelocity = 0.0;
     _velocityLossPct = 0.0;
     _estimatedRir = null;
@@ -563,6 +884,7 @@ class FormAnalyzer {
 
   void _resetBoundaryCounters() {
     _startCrossFrames = 0;
+    _startCrossFirstAngle = null;
     _bottomCrossFrames = 0;
     _turnaroundCrossFrames = 0;
     _topCrossFrames = 0;
@@ -570,7 +892,12 @@ class FormAnalyzer {
   }
 
   void _resetRepTrackers() {
+    if (_reps == 0) {
+      _rep1ActivePath.clear();
+    }
+    _repStartedFromFloor = false;
     _repMinAngle = 180.0;
+    _repMaxAngle = 0.0;
     _repMaxSecondary = 0.0;
     _repMinTorsoLean = 180.0;
     _repMaxTorsoLean = 0.0;
@@ -580,15 +907,23 @@ class FormAnalyzer {
     _repStartYIso = 0.5;
     _repBottomXIso = 0.5;
     _repBottomYIso = 0.5;
+    _repMaxDisplacementIso = 0.0;
+    _repStartAnchorNormX = null;
     _repStartTimeMs = 0;
     _repBottomTimeMs = 0;
+    _repPauseStartMs = 0;
+    _repLastBottomHoldMs = 0;
+    _repConcentricStartMs = 0;
+    _plankBlockStartMs = 0;
     _repHadDepthWarning = false;
     _repHadPostureError = false;
     _repHadFastEccentric = false;
     _repIsHorizontalPress = _exerciseLooksLikeBenchPress;
-    _repIsVerticalDip = false;
+    _repIsVerticalDip = _exerciseLooksLikeDip;
     _postureSpokenThisRep = false;
     _shallowSpokenThisRep = false;
+    _repSymmetrySum = 0.0;
+    _repSymmetryCount = 0;
   }
 
   /// Angle ABC in degrees (0..180).
@@ -612,6 +947,80 @@ class FormAnalyzer {
     return math.atan2(dx, math.max(dy, 1e-6)) * 180.0 / math.pi;
   }
 
+  /// Computes real-time bilateral L/R symmetry when both sides are cleanly visible
+  /// (`likelihood >= 0.65`). Returns `(symmetryPct, bias)` or `(null, 0.0)`.
+  (double?, double) _computeBilateralSymmetry(
+    Map<JointId, PosePoint> smoothed,
+    PosePoint Function(PosePoint) iso,
+  ) {
+    bool ok(PosePoint? p) => p != null && p.likelihood >= _bilateralMinLikelihood;
+
+    double? leftAngle;
+    double? rightAngle;
+
+    switch (profile) {
+      case FormProfile.squat:
+      case FormProfile.legExtension:
+      case FormProfile.legCurl:
+        final lH = smoothed[JointId.leftHip];
+        final lK = smoothed[JointId.leftKnee];
+        final lA = smoothed[JointId.leftAnkle];
+        final rH = smoothed[JointId.rightHip];
+        final rK = smoothed[JointId.rightKnee];
+        final rA = smoothed[JointId.rightAnkle];
+        if (ok(lH) && ok(lK) && ok(lA) && ok(rH) && ok(rK) && ok(rA)) {
+          leftAngle = angleDegrees(iso(lH!), iso(lK!), iso(lA!));
+          rightAngle = angleDegrees(iso(rH!), iso(rK!), iso(rA!));
+        }
+      case FormProfile.deadlift:
+      case FormProfile.hipThrust:
+      case FormProfile.plankCore:
+        final lS = smoothed[JointId.leftShoulder];
+        final lH = smoothed[JointId.leftHip];
+        final lK = smoothed[JointId.leftKnee];
+        final rS = smoothed[JointId.rightShoulder];
+        final rH = smoothed[JointId.rightHip];
+        final rK = smoothed[JointId.rightKnee];
+        if (ok(lS) && ok(lH) && ok(lK) && ok(rS) && ok(rH) && ok(rK)) {
+          leftAngle = angleDegrees(iso(lS!), iso(lH!), iso(lK!));
+          rightAngle = angleDegrees(iso(rS!), iso(rH!), iso(rK!));
+        }
+      case FormProfile.press:
+      case FormProfile.curl:
+      case FormProfile.pushupDip:
+      case FormProfile.pull:
+        final lS = smoothed[JointId.leftShoulder];
+        final lE = smoothed[JointId.leftElbow];
+        final lW = smoothed[JointId.leftWrist];
+        final rS = smoothed[JointId.rightShoulder];
+        final rE = smoothed[JointId.rightElbow];
+        final rW = smoothed[JointId.rightWrist];
+        if (ok(lS) && ok(lE) && ok(lW) && ok(rS) && ok(rE) && ok(rW)) {
+          leftAngle = angleDegrees(iso(lS!), iso(lE!), iso(lW!));
+          rightAngle = angleDegrees(iso(rS!), iso(rE!), iso(rW!));
+        }
+      case FormProfile.lateralRaise:
+        final lH = smoothed[JointId.leftHip];
+        final lS = smoothed[JointId.leftShoulder];
+        final lE = smoothed[JointId.leftElbow];
+        final rH = smoothed[JointId.rightHip];
+        final rS = smoothed[JointId.rightShoulder];
+        final rE = smoothed[JointId.rightElbow];
+        if (ok(lH) && ok(lS) && ok(lE) && ok(rH) && ok(rS) && ok(rE)) {
+          leftAngle = angleDegrees(iso(lH!), iso(lS!), iso(lE!));
+          rightAngle = angleDegrees(iso(rH!), iso(rS!), iso(rE!));
+        }
+    }
+
+    if (leftAngle == null || rightAngle == null) {
+      return (null, 0.0);
+    }
+    final diffDeg = rightAngle - leftAngle;
+    final symPct = (100.0 - diffDeg.abs() * 1.8).clamp(0.0, 100.0);
+    final bias = (diffDeg / 30.0).clamp(-1.0, 1.0);
+    return (double.parse(symPct.toStringAsFixed(1)), double.parse(bias.toStringAsFixed(2)));
+  }
+
   FormAnalysisSnapshot processFrame(PoseFrame frame) {
     // 1. Velocity-adaptive landmark smoothing (resets joints missing > 300ms)
     final smoothedJoints = _smoother.smooth(
@@ -620,9 +1029,12 @@ class FormAnalyzer {
       imageWidth: frame.imageWidth,
       imageHeight: frame.imageHeight,
     );
+    _lastSmoothedJoints = Map<JointId, PosePoint>.unmodifiable(smoothedJoints);
 
-    // 2. Profile-aware side selection with completeness bonus & 4-frame hysteresis
+    // 2. Profile-aware side selection with mid-rep side-switch lock & hysteresis
+    final prevSide = _activeSideIsLeft;
     final useLeft = _preferLeftSide(smoothedJoints);
+    final switchedMidRep = prevSide != useLeft && _phase != RepPhase.ready;
 
     final shoulderRaw =
         smoothedJoints[useLeft ? JointId.leftShoulder : JointId.rightShoulder];
@@ -639,6 +1051,8 @@ class FormAnalyzer {
 
     if (shoulderRaw == null || hipRaw == null) {
       _postureStreakFrames = 0;
+      _liveSymmetryPct = null;
+      _symmetryBias = 0.0;
       const framingCue = FormCue(
         'Aléjate un paso para encuadrar el cuerpo completo',
         CueSeverity.warn,
@@ -648,11 +1062,11 @@ class FormAnalyzer {
         cue: framingCue,
         spokenEvent: null,
         jointStates: const {},
+        timestampMs: frame.timestampMs,
       );
     }
 
     // 3. Project all landmarks into orientation-invariant isotropic space
-    //    (xScale = imgW / maxDim, yScale = imgH / maxDim) for accurate portrait geometry!
     PosePoint iso(PosePoint p) =>
         PoseProjection.toIsotropic(p, frame.imageWidth, frame.imageHeight);
 
@@ -670,6 +1084,11 @@ class FormAnalyzer {
       ),
     );
     final torsoLeanIso = torsoLeanDegrees(shoulder, hip);
+
+    // Compute bilateral L/R symmetry
+    final sym = _computeBilateralSymmetry(smoothedJoints, iso);
+    _liveSymmetryPct = sym.$1;
+    _symmetryBias = sym.$2;
 
     // 4. Straight-on front-view detection for sagittal exercises
     bool isFrontView = false;
@@ -694,7 +1113,7 @@ class FormAnalyzer {
     PosePoint trackedIso;
     double driftXIso;
     bool isHorizontalPressFrame = _exerciseLooksLikeBenchPress;
-    bool isVerticalDipFrame = false;
+    bool isVerticalDipFrame = _exerciseLooksLikeDip;
     final jointStates = <JointId, CueSeverity>{};
 
     switch (profile) {
@@ -709,13 +1128,14 @@ class FormAnalyzer {
             spokenEvent: null,
             jointStates: const {},
             isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(hip, knee, ankle);
         rawSecondary = torsoLeanIso;
-        trackedRaw = hipRaw;
-        trackedIso = hip;
-        // Track bar-path drift via shoulder (where the bar rests), not hip hinge
+        // Aligned barbell/shoulder anchor: bar-path, VBT, and drift all track shoulder/bar zone!
+        trackedRaw = shoulderRaw;
+        trackedIso = shoulder;
         driftXIso = shoulder.x;
 
       case FormProfile.deadlift:
@@ -729,11 +1149,12 @@ class FormAnalyzer {
             spokenEvent: null,
             jointStates: const {},
             isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(shoulder, hip, knee);
         rawSecondary = torsoLeanIso;
-        // Always track stable hip (never wrist ?? hip which teleports on wrist drop)
+        // Stable hip anchor consistent with drift (immune to wrist dropout)
         trackedRaw = hipRaw;
         trackedIso = hip;
         driftXIso = hip.x;
@@ -748,10 +1169,11 @@ class FormAnalyzer {
             ),
             spokenEvent: null,
             jointStates: const {},
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(shoulder, elbow, wrist);
-        rawSecondary = (wrist.x - shoulder.x).abs() / torsoHeightIso * 22.0;
+        rawSecondary = (wrist.x - shoulder.x).abs() / torsoHeightIso * 100.0;
         trackedRaw = wristRaw;
         trackedIso = wrist;
         driftXIso = wrist.x;
@@ -769,6 +1191,7 @@ class FormAnalyzer {
             spokenEvent: null,
             jointStates: const {},
             isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(shoulder, elbow, wrist);
@@ -788,11 +1211,21 @@ class FormAnalyzer {
             spokenEvent: null,
             jointStates: const {},
             isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(shoulder, elbow, wrist);
-        // Distinguish horizontal pushups (torso > 45°) from vertical dips (torso <= 45°)
-        isVerticalDipFrame = torsoLeanIso <= 45.0;
+        // Chest-leaning dips (~48-55° forward lean) are detected via exercise name OR
+        // vertical hanging legs/thighs (hip clearly above ankle or knee) rather than brittle torsoLean <= 45°!
+        final legsHangVertically = shoulder.y < hip.y &&
+            ((ankle != null &&
+                    (ankle.y - hip.y) > (ankle.x - hip.x).abs() * 1.15 &&
+                    (ankle.y - hip.y) > torsoHeightIso * 0.45) ||
+                (knee != null &&
+                    (knee.y - hip.y) > (knee.x - hip.x).abs() * 1.15 &&
+                    (knee.y - hip.y) > torsoHeightIso * 0.35));
+        isVerticalDipFrame =
+            _exerciseLooksLikeDip || torsoLeanIso <= 48.0 || legsHangVertically;
         rawSecondary = isVerticalDipFrame
             ? torsoLeanIso
             : (ankle != null ? angleDegrees(shoulder, hip, ankle) : 175.0);
@@ -810,6 +1243,7 @@ class FormAnalyzer {
             ),
             spokenEvent: null,
             jointStates: const {},
+            timestampMs: frame.timestampMs,
           );
         }
         rawPrimary = angleDegrees(shoulder, elbow, wrist);
@@ -817,14 +1251,133 @@ class FormAnalyzer {
         trackedRaw = elbowRaw;
         trackedIso = elbow;
         driftXIso = shoulder.x;
+
+      case FormProfile.legExtension:
+        if (knee == null || ankle == null || ankleRaw == null) {
+          return _buildSnapshot(
+            cue: const FormCue(
+              'Enfoca de perfil cadera, rodilla y tobillo',
+              CueSeverity.warn,
+              cueKey: 'framing_leg_ext',
+            ),
+            spokenEvent: null,
+            jointStates: const {},
+            isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
+          );
+        }
+        rawPrimary = angleDegrees(hip, knee, ankle);
+        rawSecondary = torsoLeanIso;
+        trackedRaw = ankleRaw;
+        trackedIso = ankle;
+        driftXIso = hip.x;
+
+      case FormProfile.legCurl:
+        if (knee == null || ankle == null || ankleRaw == null) {
+          return _buildSnapshot(
+            cue: const FormCue(
+              'Enfoca de perfil cadera, rodilla y tobillo',
+              CueSeverity.warn,
+              cueKey: 'framing_leg_curl',
+            ),
+            spokenEvent: null,
+            jointStates: const {},
+            isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
+          );
+        }
+        rawPrimary = angleDegrees(hip, knee, ankle);
+        rawSecondary = torsoLeanIso;
+        trackedRaw = ankleRaw;
+        trackedIso = ankle;
+        driftXIso = hip.x;
+
+      case FormProfile.hipThrust:
+        if (knee == null) {
+          return _buildSnapshot(
+            cue: const FormCue(
+              'Enfoca hombro, cadera y rodilla de perfil',
+              CueSeverity.warn,
+              cueKey: 'framing_hip_thrust',
+            ),
+            spokenEvent: null,
+            jointStates: const {},
+            isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
+          );
+        }
+        rawPrimary = angleDegrees(shoulder, hip, knee);
+        rawSecondary = ankle != null ? angleDegrees(hip, knee, ankle) : 90.0;
+        trackedRaw = hipRaw;
+        trackedIso = hip;
+        driftXIso = shoulder.x;
+
+      case FormProfile.lateralRaise:
+        if (elbow == null || wrist == null || wristRaw == null) {
+          return _buildSnapshot(
+            cue: const FormCue(
+              'Enfoca tronco y brazos completos de frente',
+              CueSeverity.warn,
+              cueKey: 'framing_lateral_raise',
+            ),
+            spokenEvent: null,
+            jointStates: const {},
+            timestampMs: frame.timestampMs,
+          );
+        }
+        rawPrimary = angleDegrees(hip, shoulder, elbow);
+        rawSecondary = torsoLeanIso;
+        trackedRaw = wristRaw;
+        trackedIso = wrist;
+        driftXIso = shoulder.x;
+
+      case FormProfile.plankCore:
+        final lowerRef = ankle ?? knee;
+        if (lowerRef == null) {
+          return _buildSnapshot(
+            cue: const FormCue(
+              'Enfoca cuerpo completo de perfil en plancha',
+              CueSeverity.warn,
+              cueKey: 'framing_plank',
+            ),
+            spokenEvent: null,
+            jointStates: const {},
+            isFrontViewWarning: isFrontView,
+            timestampMs: frame.timestampMs,
+          );
+        }
+        rawPrimary = angleDegrees(shoulder, hip, lowerRef);
+        rawSecondary = torsoLeanIso;
+        trackedRaw = hipRaw;
+        trackedIso = hip;
+        driftXIso = hip.x;
+    }
+
+    // If a mid-rep side switch happened after >=3 missing frames, re-seed drift bounds,
+    // plumb anchor, and speed/displacement trackers cleanly so switching sides never
+    // injects a fake horizontal drift penalty or speed spike!
+    if (switchedMidRep) {
+      _repMinDriftX = driftXIso;
+      _repMaxDriftX = driftXIso;
+      if (_prevTrackedIso != null) {
+        final dxJump = trackedIso.x - _prevTrackedIso!.x;
+        _repStartXIso += dxJump;
+        _repBottomXIso += dxJump;
+      }
+      _prevTrackedIso = null;
+      _prevTrackedTsMs = 0;
+      _repStartAnchorNormX = trackedRaw.x;
     }
 
     // 5. Out-of-frame > 3s gap resets active in-progress phase cleanly
     if (_lastFrameTsMs > 0 && (frame.timestampMs - _lastFrameTsMs) > 3000) {
       _phase = RepPhase.ready;
+      _phaseEnteredMs = frame.timestampMs;
       _hasSmoothed = false;
       _lastAngleDir = 0;
       _postureStreakFrames = 0;
+      _prevTrackedIso = null;
+      _prevTrackedTsMs = 0;
       _resetRepTrackers();
       _resetBoundaryCounters();
     }
@@ -837,6 +1390,7 @@ class FormAnalyzer {
       _smoothSecondary = rawSecondary;
       _hasSmoothed = true;
       _lastAngleDir = 0;
+      if (_phaseEnteredMs == 0) _phaseEnteredMs = frame.timestampMs;
     } else {
       final delta = rawPrimary - _smoothPrimary;
       final dir = delta.abs() < 0.75 ? 0 : (delta > 0 ? 1 : -1);
@@ -847,39 +1401,333 @@ class FormAnalyzer {
       if (dir != 0) _lastAngleDir = dir;
     }
 
-    // Keep raw (0..1) coordinates for canvas bar-path painting
-    _barPath.add(trackedRaw.toOffset());
-    if (_barPath.length > 65) {
-      _barPath.removeAt(0);
+    // 7. Compute instantaneous isotropic speed for velocity-colored bar-path samples
+    if (_prevTrackedIso != null && _prevTrackedTsMs > 0) {
+      final dtMs = frame.timestampMs - _prevTrackedTsMs;
+      if (dtMs > 0 && dtMs <= 400) {
+        final dx = trackedIso.x - _prevTrackedIso!.x;
+        final dy = trackedIso.y - _prevTrackedIso!.y;
+        final distIso = math.sqrt(dx * dx + dy * dy);
+        final metersPerSec =
+            ((distIso / torsoHeightIso) * 0.50) / (dtMs / 1000.0);
+        final rawSpeedNorm = ((metersPerSec - 0.15) / 0.85).clamp(0.0, 1.0);
+        _smoothPathSpeedNorm =
+            _smoothPathSpeedNorm * 0.65 + rawSpeedNorm * 0.35;
+      }
+    }
+    _prevTrackedIso = trackedIso;
+    _prevTrackedTsMs = frame.timestampMs;
+
+    final sample = PathSample(
+      normPos: trackedRaw.toOffset(),
+      speedNorm: _smoothPathSpeedNorm,
+      phase: _phase,
+      repIndex: _reps + (_phase == RepPhase.ready ? 0 : 1),
+    );
+    _pathSamples.add(sample);
+    if (_pathSamples.length > 65) {
+      _pathSamples.removeAt(0);
     }
 
-    final spokenEvent = _updateStateMachine(
-      angle: _smoothPrimary,
-      secondary: _smoothSecondary,
-      torsoLeanIso: torsoLeanIso,
-      trackedIso: trackedIso,
-      driftXIso: driftXIso,
-      torsoHeightIso: torsoHeightIso,
-      timestampMs: frame.timestampMs,
-      useLeft: useLeft,
-      isHorizontalPressFrame: isHorizontalPressFrame,
-      isVerticalDipFrame: isVerticalDipFrame,
-      isFrontView: isFrontView,
-      jointStates: jointStates,
-    );
+    final spokenEvent = profile.isIsometric
+        ? _updateIsometricStateMachine(
+            angle: _smoothPrimary,
+            torsoLeanIso: torsoLeanIso,
+            timestampMs: frame.timestampMs,
+            useLeft: useLeft,
+            isFrontView: isFrontView,
+            jointStates: jointStates,
+          )
+        : _updateStateMachine(
+            angle: _smoothPrimary,
+            rawPrimary: rawPrimary,
+            secondary: _smoothSecondary,
+            torsoLeanIso: torsoLeanIso,
+            trackedRaw: trackedRaw,
+            trackedIso: trackedIso,
+            driftXIso: driftXIso,
+            torsoHeightIso: torsoHeightIso,
+            timestampMs: frame.timestampMs,
+            useLeft: useLeft,
+            isHorizontalPressFrame: isHorizontalPressFrame,
+            isVerticalDipFrame: isVerticalDipFrame,
+            isFrontView: isFrontView,
+            jointStates: jointStates,
+          );
+
+    // Record Rep 1 active trajectory for ghost overlay comparison
+    if (_reps == 0 && _phase != RepPhase.ready) {
+      _rep1ActivePath.add(
+        PathSample(
+          normPos: trackedRaw.toOffset(),
+          speedNorm: _smoothPathSpeedNorm,
+          phase: _phase,
+          repIndex: 1,
+        ),
+      );
+      if (_rep1ActivePath.length > 80) {
+        _rep1ActivePath.removeAt(0);
+      }
+    }
 
     return _buildSnapshot(
       cue: _lastCue,
       spokenEvent: spokenEvent,
       jointStates: jointStates,
       isFrontViewWarning: isFrontView,
+      timestampMs: frame.timestampMs,
     );
+  }
+
+  FormCue? _maybeEmitVoice(
+    FormCue cue, {
+    required int timestampMs,
+    int cooldownMs = 12000,
+    int maxPerSet = 2,
+    String? bagKey,
+    String? bagPhrase,
+  }) {
+    if (cue.speakText == null || cue.speakText!.isEmpty) return null;
+    final lastMs = _cueLastSpokenMs[cue.cueKey];
+    final count = _cueSpokenCounts[cue.cueKey] ?? 0;
+    if (!cue.urgent) {
+      if (count >= maxPerSet) {
+        if (bagKey != null && bagPhrase != null) {
+          _shuffleBags[bagKey]?.putBack(bagPhrase);
+        }
+        return null;
+      }
+      if (lastMs != null && (timestampMs - lastMs) < cooldownMs) {
+        if (bagKey != null && bagPhrase != null) {
+          _shuffleBags[bagKey]?.putBack(bagPhrase);
+        }
+        return null;
+      }
+    }
+    _pendingCommitments[cue] = _SpokenCommitment(
+      cueKey: cue.cueKey,
+      prevLastSpokenMs: lastMs,
+      prevCount: count,
+      bagKey: bagKey,
+      bagPhrase: bagPhrase,
+    );
+    if (_pendingCommitments.length > 24) {
+      _pendingCommitments.remove(_pendingCommitments.keys.first);
+    }
+    _cueLastSpokenMs[cue.cueKey] = timestampMs;
+    _cueSpokenCounts[cue.cueKey] = count + 1;
+    return cue;
+  }
+
+  /// Dedicated state machine for isometric holds (`FormProfile.plankCore`).
+  /// Counts continuous 2.5-second hold blocks while horizontal (`torsoLean >= 50°`)
+  /// and penalizes hip sag / pike (`bodyAngle < 152°`).
+  FormCue? _updateIsometricStateMachine({
+    required double angle,
+    required double torsoLeanIso,
+    required int timestampMs,
+    required bool useLeft,
+    required bool isFrontView,
+    required Map<JointId, CueSeverity> jointStates,
+  }) {
+    final isHorizontal = torsoLeanIso >= 50.0;
+    final hipJoint = useLeft ? JointId.leftHip : JointId.rightHip;
+    final torsoJoint = useLeft ? JointId.leftShoulder : JointId.rightShoulder;
+    FormCue? spokenEvent;
+
+    if (_phase == RepPhase.ready) {
+      if (_reps > 0 &&
+          _lastRepCompletedMs > 0 &&
+          (timestampMs - _lastRepCompletedMs) > _restAutoResetMs) {
+        _waitingForNewSet = true;
+      }
+      if (isHorizontal) {
+        _startCrossFrames++;
+        if (_startCrossFrames >= _phaseBoundaryFrames) {
+          if (_waitingForNewSet) {
+            _startNewSetAfterRest();
+          }
+          _phase = RepPhase.bottom;
+          _phaseEnteredMs = timestampMs;
+          _resetRepTrackers();
+          _resetBoundaryCounters();
+          _repStartTimeMs = timestampMs;
+          _plankBlockStartMs = timestampMs;
+          _repMinAngle = angle;
+          _lastCue = const FormCue(
+            'Plancha activa · Mantén abdomen y glúteos firmes',
+            CueSeverity.good,
+            cueKey: 'plank_active',
+          );
+        }
+      } else {
+        _startCrossFrames = 0;
+        _lastCue = isFrontView
+            ? const FormCue(
+                'Gírate de perfil (~90°) para controlar tu línea de plancha',
+                CueSeverity.warn,
+                cueKey: 'front_view_hint',
+              )
+            : const FormCue(
+                'Colócate en posición de plancha para empezar',
+                CueSeverity.good,
+                cueKey: 'ready',
+              );
+      }
+      jointStates[torsoJoint] = CueSeverity.good;
+      jointStates[hipJoint] = CueSeverity.good;
+      return null;
+    }
+
+    // Active isometric hold (RepPhase.bottom)
+    if (!isHorizontal) {
+      _abortCrossFrames++;
+      if (_abortCrossFrames >= _phaseBoundaryFrames) {
+        _phase = RepPhase.ready;
+        _phaseEnteredMs = timestampMs;
+        _postureStreakFrames = 0;
+        _resetRepTrackers();
+        _resetBoundaryCounters();
+        return null;
+      }
+    } else {
+      _abortCrossFrames = 0;
+    }
+
+    _repMinAngle = math.min(_repMinAngle, angle);
+    if (!_hasSessionExtreme || angle < _sessionExtremeAngle) {
+      _sessionExtremeAngle = angle;
+      _hasSessionExtreme = true;
+    }
+    if (_liveSymmetryPct != null) {
+      _repSymmetrySum += _liveSymmetryPct!;
+      _repSymmetryCount++;
+    }
+
+    final sagFlaw = angle < 152.0;
+    if (sagFlaw) {
+      _postureStreakFrames++;
+      if (_postureStreakFrames >= 3) {
+        _repHadPostureError = true;
+      }
+    } else {
+      _postureStreakFrames = 0;
+    }
+
+    final hipSev = _postureStreakFrames >= 3 ? CueSeverity.error : CueSeverity.good;
+    jointStates[torsoJoint] = hipSev;
+    jointStates[hipJoint] = hipSev;
+
+    if (_postureStreakFrames >= 3 && !_postureSpokenThisRep) {
+      _postureSpokenThisRep = true;
+      final phrase = _pickFromBag(
+        'posture_plankCore',
+        _postureSpokenPool(FormProfile.plankCore),
+      );
+      final c = FormCue(
+        phrase,
+        CueSeverity.error,
+        speakText: phrase,
+        cueKey: 'posture_plankCore',
+      );
+      _lastCue = c;
+      spokenEvent = _maybeEmitVoice(
+        c,
+        timestampMs: timestampMs,
+        cooldownMs: 12000,
+        maxPerSet: 2,
+        bagKey: 'posture_plankCore',
+        bagPhrase: phrase,
+      );
+    }
+
+    // Complete an isometric hold block every 2.5 seconds
+    if (_plankBlockStartMs > 0 && (timestampMs - _plankBlockStartMs) >= _plankBlockMs) {
+      _reps++;
+      _lastRepCompletedMs = timestampMs;
+      _waitingForNewSet = false;
+      _lastRepMinAngle = _repMinAngle;
+      _recentRepMinAngles.add(_repMinAngle);
+      if (_recentRepMinAngles.length > 3) _recentRepMinAngles.removeAt(0);
+
+      final holdSec = double.parse(
+        ((timestampMs - _plankBlockStartMs) / 1000.0).toStringAsFixed(1),
+      );
+      _lastEccentricSec = 0.0;
+      _lastPauseSec = holdSec;
+      _lastConcentricSec = 0.0;
+
+      final flags = <String>[];
+      int blockScore = 97;
+      if (_repHadPostureError || _repMinAngle < 152.0) {
+        final deficit = (160.0 - _repMinAngle).clamp(0.0, 35.0);
+        blockScore -= (16 + (deficit * 0.4)).round();
+        final issue = _postureIssueSummary(FormProfile.plankCore);
+        _sessionIssues.add(issue);
+        flags.add(issue);
+      }
+      blockScore = blockScore.clamp(45, 100);
+      _repScores.add(blockScore);
+
+      final avgSym = _repSymmetryCount > 0
+          ? double.parse((_repSymmetrySum / _repSymmetryCount).toStringAsFixed(1))
+          : null;
+      _repHistory.add(
+        RepReport(
+          repNumber: _reps,
+          score: blockScore,
+          minAngle: double.parse(_repMinAngle.toStringAsFixed(1)),
+          eccentricSec: 0.0,
+          pauseSec: holdSec,
+          concentricSec: 0.0,
+          velocityMs: 0.0,
+          symmetryPct: avgSym,
+          flags: List<String>.unmodifiable(flags),
+        ),
+      );
+
+      final cue = blockScore >= 85
+          ? FormCue(
+              'Bloque $_reps · ¡Core sólido! ($blockScore%)',
+              CueSeverity.good,
+              speakText: '$_reps',
+              cueKey: 'rep_complete_$_reps',
+              urgent: true,
+            )
+          : FormCue(
+              'Bloque $_reps · ${_postureIssueSummary(FormProfile.plankCore)}',
+              CueSeverity.error,
+              speakText: '$_reps',
+              cueKey: 'rep_count_$_reps',
+              urgent: true,
+            );
+      _lastCue = cue;
+      spokenEvent ??= _maybeEmitVoice(
+        cue,
+        timestampMs: timestampMs,
+        cooldownMs: 0,
+        maxPerSet: 99,
+      );
+
+      // Start next continuous hold block
+      _plankBlockStartMs = timestampMs;
+      _phaseEnteredMs = timestampMs;
+      _repMinAngle = angle;
+      _repHadPostureError = false;
+      _postureSpokenThisRep = false;
+      _repSymmetrySum = 0.0;
+      _repSymmetryCount = 0;
+    }
+
+    return spokenEvent;
   }
 
   FormCue? _updateStateMachine({
     required double angle,
+    required double rawPrimary,
     required double secondary,
     required double torsoLeanIso,
+    required PosePoint trackedRaw,
     required PosePoint trackedIso,
     required double driftXIso,
     required double torsoHeightIso,
@@ -895,13 +1743,15 @@ class FormAnalyzer {
     final startThreshold = thresholds.$2;
     final goodBottom = thresholds.$3;
     final partialBottom = thresholds.$4;
-    final isConcentricFirst = profile.concentricDecreasesAngle;
+    final isRising = profile.concentricIncreasesAngle;
+    final isConcentricFirst = profile.concentricDecreasesAngle || isRising;
 
     // 1. Max active-rep timeout (12s) prevents stuck eccentric/bottom/concentric phases
     if (_phase != RepPhase.ready &&
         _repStartTimeMs > 0 &&
         (timestampMs - _repStartTimeMs) > _maxActiveRepDurationMs) {
       _phase = RepPhase.ready;
+      _phaseEnteredMs = timestampMs;
       _postureStreakFrames = 0;
       _resetRepTrackers();
       _resetBoundaryCounters();
@@ -915,8 +1765,19 @@ class FormAnalyzer {
       _repMaxTorsoLean = math.max(_repMaxTorsoLean, torsoLeanIso);
       _repMinDriftX = math.min(_repMinDriftX, driftXIso);
       _repMaxDriftX = math.max(_repMaxDriftX, driftXIso);
+      final disp = math.sqrt(
+        math.pow(trackedIso.x - _repStartXIso, 2) +
+            math.pow(trackedIso.y - _repStartYIso, 2),
+      );
+      if (disp > _repMaxDisplacementIso) {
+        _repMaxDisplacementIso = disp;
+      }
       if (isHorizontalPressFrame) _repIsHorizontalPress = true;
       if (isVerticalDipFrame) _repIsVerticalDip = true;
+      if (_liveSymmetryPct != null) {
+        _repSymmetrySum += _liveSymmetryPct!;
+        _repSymmetryCount++;
+      }
     }
 
     // 2. Evaluate posture diagnostics independently (never inside phase if/else!)
@@ -927,8 +1788,8 @@ class FormAnalyzer {
     final torsoSwingDeg = _repMaxTorsoLean > _repMinTorsoLean
         ? (_repMaxTorsoLean - _repMinTorsoLean)
         : 0.0;
-    final driftNorm =
-        ((_repMaxDriftX - _repMinDriftX) / torsoHeightIso) * 0.22;
+    // Direct ratio of horizontal drift to torsoHeightIso (zero artificial *0.22 factor!)
+    final driftRatio = (_repMaxDriftX - _repMinDriftX) / torsoHeightIso;
 
     if (activelyMoving) {
       switch (profile) {
@@ -958,18 +1819,41 @@ class FormAnalyzer {
             postureBagKey = postureKey;
           }
         case FormProfile.press:
-          // Bench press naturally follows a J-curve; standing/seated OHP stays vertical
-          final driftLimit = _repIsHorizontalPress ? 0.24 : 0.11;
-          if (driftNorm > driftLimit) {
+          // Unified drift limit directly calibrated to torsoHeightIso:
+          // 0.52 Bench (natural shoulder-to-lower-sternum J-curve) vs 0.16 OHP (strict vertical bar path).
+          final driftLimit = _pressDriftLimit(_repIsHorizontalPress);
+          if (driftRatio > driftLimit) {
             postureSeverity = CueSeverity.warn;
             postureBagKey = postureKey;
           }
         case FormProfile.pull:
-          // Measure torso SWING RANGE (> 18°) so bent-over rows at 55° aren't penalized
           if (torsoSwingDeg > 18.0) {
             postureSeverity = CueSeverity.warn;
             postureBagKey = postureKey;
           }
+        case FormProfile.legExtension:
+          if (torsoSwingDeg > 16.0) {
+            postureSeverity = CueSeverity.warn;
+            postureBagKey = postureKey;
+          }
+        case FormProfile.legCurl:
+          if (torsoSwingDeg > 18.0) {
+            postureSeverity = CueSeverity.warn;
+            postureBagKey = postureKey;
+          }
+        case FormProfile.hipThrust:
+          // Flag shoulder sliding off bench or severe knee collapse (<62° or >126°)
+          if (driftRatio > 0.28 || secondary < 62.0 || secondary > 126.0) {
+            postureSeverity = CueSeverity.warn;
+            postureBagKey = postureKey;
+          }
+        case FormProfile.lateralRaise:
+          if (torsoSwingDeg > 14.0 || angle > 118.0) {
+            postureSeverity = CueSeverity.warn;
+            postureBagKey = postureKey;
+          }
+        case FormProfile.plankCore:
+          break;
       }
     }
 
@@ -982,23 +1866,38 @@ class FormAnalyzer {
       _postureStreakFrames = 0;
     }
 
-    final primaryJoint = switch (profile) {
-      FormProfile.squat => useLeft ? JointId.leftKnee : JointId.rightKnee,
-      FormProfile.deadlift => useLeft ? JointId.leftHip : JointId.rightHip,
-      _ => useLeft ? JointId.leftElbow : JointId.rightElbow,
-    };
+    final primaryJoint = _primaryJointFor(profile, useLeft);
     final torsoJoint = useLeft ? JointId.leftShoulder : JointId.rightShoulder;
     final hipJoint = useLeft ? JointId.leftHip : JointId.rightHip;
+    final elbowJoint = useLeft ? JointId.leftElbow : JointId.rightElbow;
+    final wristJoint = useLeft ? JointId.leftWrist : JointId.rightWrist;
 
-    jointStates[torsoJoint] =
+    final activePostureSev =
         _postureStreakFrames >= 3 ? postureSeverity : CueSeverity.good;
-    jointStates[hipJoint] =
-        _postureStreakFrames >= 3 ? postureSeverity : CueSeverity.good;
-    jointStates[primaryJoint] = angle <= goodBottom
-        ? CueSeverity.good
-        : (_phase == RepPhase.bottom && angle > goodBottom
-            ? CueSeverity.warn
-            : CueSeverity.good);
+    jointStates[torsoJoint] = activePostureSev;
+    jointStates[hipJoint] = activePostureSev;
+    if (activePostureSev != CueSeverity.good) {
+      if (profile == FormProfile.press) {
+        jointStates[elbowJoint] = activePostureSev;
+        jointStates[wristJoint] = activePostureSev;
+      } else if (profile == FormProfile.curl) {
+        jointStates[elbowJoint] = activePostureSev;
+      }
+    }
+    final metGoodTarget = isRising ? angle >= goodBottom : angle <= goodBottom;
+    final primaryDepthSev = _repHadDepthWarning
+        ? CueSeverity.warn
+        : (metGoodTarget
+            ? CueSeverity.good
+            : (_phase == RepPhase.bottom
+                ? CueSeverity.warn
+                : CueSeverity.good));
+    // Merge instead of overwriting so deadlift/hipThrust/lateralRaise posture flaws
+    // remain visible on primaryJoint & its protractor stress arc!
+    jointStates[primaryJoint] = _worstSeverity(
+      jointStates[primaryJoint] ?? CueSeverity.good,
+      primaryDepthSev,
+    );
 
     FormCue? spokenEvent;
 
@@ -1008,38 +1907,15 @@ class FormAnalyzer {
       int maxPerSet = 2,
       String? bagKey,
       String? bagPhrase,
-    }) {
-      if (cue.speakText == null || cue.speakText!.isEmpty) return null;
-      final lastMs = _cueLastSpokenMs[cue.cueKey];
-      final count = _cueSpokenCounts[cue.cueKey] ?? 0;
-      if (!cue.urgent) {
-        if (count >= maxPerSet) {
-          if (bagKey != null && bagPhrase != null) {
-            _shuffleBags[bagKey]?.putBack(bagPhrase);
-          }
-          return null;
-        }
-        if (lastMs != null && (timestampMs - lastMs) < cooldownMs) {
-          if (bagKey != null && bagPhrase != null) {
-            _shuffleBags[bagKey]?.putBack(bagPhrase);
-          }
-          return null;
-        }
-      }
-      _pendingCommitments[cue] = _SpokenCommitment(
-        cueKey: cue.cueKey,
-        prevLastSpokenMs: lastMs,
-        prevCount: count,
-        bagKey: bagKey,
-        bagPhrase: bagPhrase,
-      );
-      if (_pendingCommitments.length > 24) {
-        _pendingCommitments.remove(_pendingCommitments.keys.first);
-      }
-      _cueLastSpokenMs[cue.cueKey] = timestampMs;
-      _cueSpokenCounts[cue.cueKey] = count + 1;
-      return cue;
-    }
+    }) =>
+        _maybeEmitVoice(
+          cue,
+          timestampMs: timestampMs,
+          cooldownMs: cooldownMs,
+          maxPerSet: maxPerSet,
+          bagKey: bagKey,
+          bagPhrase: bagPhrase,
+        );
 
     // 3. State machine phase transitions (decoupled from posture warnings!)
     final RepPhase firstHalfPhase =
@@ -1048,41 +1924,56 @@ class FormAnalyzer {
         isConcentricFirst ? RepPhase.eccentric : RepPhase.concentric;
 
     if (_phase == RepPhase.ready) {
-      // Detect > 12s rest period between sets -> remain silent and auto-reset on next rep
+      // Detect >= 25s rest period between sets -> remain silent and auto-reset on next rep
       if (_reps > 0 &&
           _lastRepCompletedMs > 0 &&
           (timestampMs - _lastRepCompletedMs) > _restAutoResetMs) {
         _waitingForNewSet = true;
       }
 
-      if (angle < startThreshold) {
+      final crossedStart = isRising
+          ? (angle > startThreshold && rawPrimary > startThreshold)
+          : (angle < startThreshold && rawPrimary < startThreshold);
+      if (crossedStart) {
+        if (_startCrossFrames == 0) {
+          _startCrossFirstAngle = angle;
+        }
         _startCrossFrames++;
         if (_startCrossFrames >= _phaseBoundaryFrames) {
+          final firstCrossAngle = _startCrossFirstAngle ?? angle;
           if (_waitingForNewSet) {
             _startNewSetAfterRest();
           }
           _phase = firstHalfPhase;
+          _phaseEnteredMs = timestampMs;
           _resetRepTrackers();
           _resetBoundaryCounters();
           _repStartTimeMs = timestampMs;
+          // Dead-stop floor start detection (e.g., conventional deadlift pulled off the floor):
+          // Require BOTH confirmation frames to already be below goodBottom + 10° so a rapid
+          // 14 FPS dive-bomb from standing upright NEVER bypasses fast-eccentric detection!
+          _repStartedFromFloor = !isConcentricFirst &&
+              firstCrossAngle <= goodBottom + 10.0 &&
+              angle <= goodBottom + 10.0;
           _repMinAngle = angle;
+          _repMaxAngle = angle;
           _repMaxSecondary = secondary;
           _repMinTorsoLean = torsoLeanIso;
           _repMaxTorsoLean = torsoLeanIso;
           _repMinDriftX = driftXIso;
           _repMaxDriftX = driftXIso;
-          _repStartXIso = trackedIso.x;
-          _repStartYIso = trackedIso.y;
+          final startIso = _lastReadyTrackedIso ?? trackedIso;
+          _repStartXIso = startIso.x;
+          _repStartYIso = startIso.y;
           _repBottomXIso = trackedIso.x;
           _repBottomYIso = trackedIso.y;
+          _repStartAnchorNormX = trackedRaw.x;
           _repBottomTimeMs = timestampMs;
           _repIsHorizontalPress = isHorizontalPressFrame;
           _repIsVerticalDip = isVerticalDipFrame;
           _lastCue = FormCue(
             isConcentricFirst
-                ? (profile == FormProfile.curl
-                    ? 'Sube firme con codos fijos'
-                    : 'Tracciona cerrando escápulas')
+                ? _concentricStartCue(profile)
                 : 'Controla la bajada',
             CueSeverity.good,
             cueKey: isConcentricFirst ? 'concentric_start' : 'eccentric',
@@ -1090,6 +1981,8 @@ class FormAnalyzer {
         }
       } else {
         _startCrossFrames = 0;
+        _startCrossFirstAngle = null;
+        _lastReadyTrackedIso = trackedIso;
         if (isFrontView) {
           _lastCue = const FormCue(
             'Gírate de perfil (~45°–90°) para medir ángulos y contar reps',
@@ -1117,27 +2010,52 @@ class FormAnalyzer {
         }
       }
     } else if (_phase == firstHalfPhase) {
-      if (angle < _repMinAngle) {
-        _repMinAngle = angle;
-        _sessionMinAngle = math.min(_sessionMinAngle, angle);
-        _repBottomXIso = trackedIso.x;
-        _repBottomYIso = trackedIso.y;
-        _repBottomTimeMs = timestampMs;
+      if (isRising) {
+        if (angle > _repMaxAngle) {
+          _repMaxAngle = angle;
+          if (!_hasSessionExtreme || angle > _sessionExtremeAngle) {
+            _sessionExtremeAngle = angle;
+            _hasSessionExtreme = true;
+          }
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+          _repBottomTimeMs = timestampMs;
+        }
+      } else {
+        if (angle < _repMinAngle) {
+          _repMinAngle = angle;
+          if (!_hasSessionExtreme || angle < _sessionExtremeAngle) {
+            _sessionExtremeAngle = angle;
+            _hasSessionExtreme = true;
+          }
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+          _repBottomTimeMs = timestampMs;
+        }
       }
 
-      if (_repMinAngle <= goodBottom && angle <= goodBottom + 2.0) {
+      final reachedGood = isRising
+          ? (_repMaxAngle >= goodBottom && angle >= goodBottom - 2.0)
+          : (_repMinAngle <= goodBottom && angle <= goodBottom + 2.0);
+      if (reachedGood) {
         _bottomCrossFrames++;
       } else {
         _bottomCrossFrames = 0;
       }
 
-      if (angle >= topThreshold && _repMinAngle > partialBottom) {
+      final returnedWithoutPartial = isRising
+          ? (angle <= topThreshold && _repMaxAngle < partialBottom)
+          : (angle >= topThreshold && _repMinAngle > partialBottom);
+      if (returnedWithoutPartial) {
         _abortCrossFrames++;
       } else {
         _abortCrossFrames = 0;
       }
 
-      if (angle > _repMinAngle + 12.0 && _repMinAngle <= partialBottom) {
+      final turnedAroundShallow = isRising
+          ? (angle < _repMaxAngle - 12.0 && _repMaxAngle >= partialBottom)
+          : (angle > _repMinAngle + 12.0 && _repMinAngle <= partialBottom);
+      if (turnedAroundShallow) {
         _turnaroundCrossFrames++;
       } else {
         _turnaroundCrossFrames = 0;
@@ -1145,10 +2063,26 @@ class FormAnalyzer {
 
       if (_bottomCrossFrames >= _phaseBoundaryFrames) {
         _phase = RepPhase.bottom;
+        _phaseEnteredMs = timestampMs;
+        _repPauseStartMs = timestampMs;
+        _repLastBottomHoldMs = _repBottomTimeMs > 0 ? _repBottomTimeMs : timestampMs;
         _resetBoundaryCounters();
 
+        // Publish just-completed first phase duration live for the Live Tempo Pill
+        if (_repStartTimeMs > 0 && timestampMs >= _repStartTimeMs) {
+          final firstPhaseSec = double.parse(
+            ((timestampMs - _repStartTimeMs) / 1000.0).toStringAsFixed(2),
+          );
+          if (isConcentricFirst) {
+            _lastConcentricSec = firstPhaseSec;
+          } else {
+            _lastEccentricSec = _repStartedFromFloor ? 0.0 : firstPhaseSec;
+          }
+        }
+
         // Check fast eccentric ONLY when firstHalf is actually the lowering phase
-        if (!isConcentricFirst) {
+        // AND rep did NOT start from a dead-stop floor position!
+        if (!isConcentricFirst && !_repStartedFromFloor) {
           final eccentricSec = (timestampMs - _repStartTimeMs) / 1000.0;
           if (_repStartTimeMs > 0 && eccentricSec > 0.08 && eccentricSec < 0.45) {
             _repHadFastEccentric = true;
@@ -1181,6 +2115,7 @@ class FormAnalyzer {
       } else if (_abortCrossFrames >= _phaseBoundaryFrames) {
         // Aborted shallow micro-bend: return cleanly to ready
         _phase = RepPhase.ready;
+        _phaseEnteredMs = timestampMs;
         _postureStreakFrames = 0;
         _resetRepTrackers();
         _resetBoundaryCounters();
@@ -1197,9 +2132,25 @@ class FormAnalyzer {
               );
       } else if (_turnaroundCrossFrames >= _phaseBoundaryFrames) {
         _phase = secondHalfPhase;
+        _phaseEnteredMs = timestampMs;
+        _repConcentricStartMs = timestampMs;
         _resetBoundaryCounters();
         _repHadDepthWarning = true;
-        final deficit = (_repMinAngle - goodBottom).round().clamp(5, 35);
+        if (_repStartTimeMs > 0 && _repBottomTimeMs >= _repStartTimeMs) {
+          final firstPhaseSec = double.parse(
+            ((_repBottomTimeMs - _repStartTimeMs) / 1000.0).toStringAsFixed(2),
+          );
+          if (isConcentricFirst) {
+            _lastConcentricSec = firstPhaseSec;
+          } else {
+            _lastEccentricSec = _repStartedFromFloor ? 0.0 : firstPhaseSec;
+          }
+          _lastPauseSec = 0.0;
+        }
+        final extreme = isRising ? _repMaxAngle : _repMinAngle;
+        final deficit = (isRising ? (goodBottom - extreme) : (extreme - goodBottom))
+            .round()
+            .clamp(5, 35);
         final msg = _shallowWarning(profile);
         final shallowBagKey = 'shallow_${profile.name}';
         final speak = profile == FormProfile.squat
@@ -1222,53 +2173,128 @@ class FormAnalyzer {
         if (spokenEvent != null) {
           _shallowSpokenThisRep = true;
         }
-        jointStates[primaryJoint] = CueSeverity.warn;
+        jointStates[primaryJoint] = _worstSeverity(
+          jointStates[primaryJoint] ?? CueSeverity.good,
+          CueSeverity.warn,
+        );
       }
     } else if (_phase == RepPhase.bottom) {
-      if (angle < _repMinAngle) {
-        _repMinAngle = angle;
-        _sessionMinAngle = math.min(_sessionMinAngle, angle);
-        _repBottomXIso = trackedIso.x;
-        _repBottomYIso = trackedIso.y;
-        _repBottomTimeMs = timestampMs;
+      if (isRising) {
+        if (angle > _repMaxAngle) {
+          _repMaxAngle = angle;
+          if (!_hasSessionExtreme || angle > _sessionExtremeAngle) {
+            _sessionExtremeAngle = angle;
+            _hasSessionExtreme = true;
+          }
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+          _repBottomTimeMs = timestampMs;
+          _repLastBottomHoldMs = timestampMs;
+        } else if (angle >= _repMaxAngle - 4.0) {
+          // Athlete is holding an isometric pause at peak contraction
+          _repLastBottomHoldMs = timestampMs;
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+        }
+      } else {
+        if (angle < _repMinAngle) {
+          _repMinAngle = angle;
+          if (!_hasSessionExtreme || angle < _sessionExtremeAngle) {
+            _sessionExtremeAngle = angle;
+            _hasSessionExtreme = true;
+          }
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+          _repBottomTimeMs = timestampMs;
+          _repLastBottomHoldMs = timestampMs;
+        } else if (angle <= _repMinAngle + 4.0) {
+          // Athlete is holding an isometric pause at bottom depth
+          _repLastBottomHoldMs = timestampMs;
+          _repBottomXIso = trackedIso.x;
+          _repBottomYIso = trackedIso.y;
+        }
       }
 
-      if (angle > _repMinAngle + 10.0) {
+      final exitedBottom = isRising
+          ? angle < _repMaxAngle - 10.0
+          : angle > _repMinAngle + 10.0;
+      if (exitedBottom) {
         _turnaroundCrossFrames++;
         if (_turnaroundCrossFrames >= _phaseBoundaryFrames) {
           _phase = secondHalfPhase;
+          _phaseEnteredMs = timestampMs;
+          // Anchor concentric turnaround to the end of the bottom hold (not +10° exit)
+          // so touch-and-go reps stay aspect-ratio invariant AND paused reps isolate true speed!
+          _repConcentricStartMs =
+              _repLastBottomHoldMs > 0 ? _repLastBottomHoldMs : _repBottomTimeMs;
+          if (_repPauseStartMs > 0 && _repConcentricStartMs >= _repPauseStartMs) {
+            _lastPauseSec = double.parse(
+              ((_repConcentricStartMs - _repPauseStartMs) / 1000.0)
+                  .toStringAsFixed(2),
+            );
+          } else {
+            _lastPauseSec = 0.0;
+          }
           _resetBoundaryCounters();
         }
       } else {
         _turnaroundCrossFrames = 0;
       }
     } else if (_phase == secondHalfPhase) {
-      if (angle >= topThreshold) {
+      final reachedTop = isRising ? angle <= topThreshold : angle >= topThreshold;
+      if (reachedTop) {
         _topCrossFrames++;
         if (_topCrossFrames >= _phaseBoundaryFrames) {
           final repDurationMs = timestampMs - _repStartTimeMs;
-          if (_repStartTimeMs > 0 && repDurationMs < _minRepDurationMs) {
-            // Reject sub-550ms glitch twitch without incrementing reps
+          final dispReturn = math.sqrt(
+            math.pow(trackedIso.x - _repBottomXIso, 2) +
+                math.pow(trackedIso.y - _repBottomYIso, 2),
+          );
+          final spatialRom = math.max(_repMaxDisplacementIso, dispReturn);
+          final spatialRomEnough =
+              spatialRom >= _minSpatialRomRatio * torsoHeightIso;
+          if ((_repStartTimeMs > 0 && repDurationMs < _minRepDurationMs) ||
+              !spatialRomEnough) {
+            // Reject sub-550ms glitch twitch or unracking micro-shift without incrementing reps
             _phase = RepPhase.ready;
+            _phaseEnteredMs = timestampMs;
             _postureStreakFrames = 0;
             _resetRepTrackers();
             _resetBoundaryCounters();
           } else {
-            // For curl/pull, secondHalf is the eccentric lowering phase -> check drop speed here
-            if (isConcentricFirst && _repBottomTimeMs > 0) {
-              final loweringSec = (timestampMs - _repBottomTimeMs) / 1000.0;
-              if (loweringSec > 0.08 && loweringSec < 0.45) {
-                _repHadFastEccentric = true;
+            // For concentric-first profiles (curl/pull/legCurl/legExtension/hipThrust/lateralRaise),
+            // secondHalf is the eccentric lowering phase -> measure from turnaround (_repConcentricStartMs)
+            // so pausing at peak contraction NEVER hides a dropped fast eccentric!
+            if (isConcentricFirst) {
+              final dropStartMs =
+                  _repConcentricStartMs > 0 ? _repConcentricStartMs : _repBottomTimeMs;
+              if (dropStartMs > 0) {
+                final loweringSec = (timestampMs - dropStartMs) / 1000.0;
+                if (loweringSec > 0.08 && loweringSec < 0.45) {
+                  _repHadFastEccentric = true;
+                }
               }
+            }
+            if (_reps == 0) {
+              _rep1ActivePath.add(
+                PathSample(
+                  normPos: trackedRaw.toOffset(),
+                  speedNorm: _smoothPathSpeedNorm,
+                  phase: _phase,
+                  repIndex: 1,
+                ),
+              );
             }
             spokenEvent = _completeRep(
               trackedIso: trackedIso,
               torsoHeightIso: torsoHeightIso,
               timestampMs: timestampMs,
               isConcentricFirst: isConcentricFirst,
+              isRising: isRising,
               maybeEmitVoice: maybeEmitVoice,
             );
             _phase = RepPhase.ready;
+            _phaseEnteredMs = timestampMs;
             _postureStreakFrames = 0;
             _resetBoundaryCounters();
           }
@@ -1307,11 +2333,27 @@ class FormAnalyzer {
     return spokenEvent;
   }
 
+  static CueSeverity _worstSeverity(CueSeverity a, CueSeverity b) {
+    if (a == CueSeverity.error || b == CueSeverity.error) {
+      return CueSeverity.error;
+    }
+    if (a == CueSeverity.warn || b == CueSeverity.warn) {
+      return CueSeverity.warn;
+    }
+    return CueSeverity.good;
+  }
+
+  // Horizontal bench press naturally follows a shoulder-to-lower-sternum J-curve,
+  // whereas standing/seated OHP stays strictly vertical (<= 0.16 * torsoHeightIso).
+  static double _pressDriftLimit(bool isHorizontalPress) =>
+      isHorizontalPress ? 0.52 : 0.16;
+
   FormCue? _completeRep({
     required PosePoint trackedIso,
     required double torsoHeightIso,
     required int timestampMs,
     required bool isConcentricFirst,
+    required bool isRising,
     required FormCue? Function(
       FormCue cue, {
       int cooldownMs,
@@ -1324,69 +2366,117 @@ class FormAnalyzer {
     _lastRepCompletedMs = timestampMs;
     _waitingForNewSet = false;
 
+    // Freeze Rep 1 trajectory as ghost overlay
+    if (_reps == 1 && _rep1ActivePath.length >= 2) {
+      _rep1GhostPath = List<PathSample>.unmodifiable(_rep1ActivePath);
+    }
+
     final thresholds = _thresholdsFor(profile);
     final goodBottom = thresholds.$3;
+    final repExtremeAngle = isRising ? _repMaxAngle : _repMinAngle;
 
-    // Track per-rep min angle separately from all-time session min
-    _lastRepMinAngle = _repMinAngle;
-    _recentRepMinAngles.add(_repMinAngle);
+    // Track per-rep extreme angle separately from all-time session extreme
+    _lastRepMinAngle = repExtremeAngle;
+    _recentRepMinAngles.add(repExtremeAngle);
     if (_recentRepMinAngles.length > 3) {
       _recentRepMinAngles.removeAt(0);
     }
 
-    final hadDepthFlaw =
-        _repHadDepthWarning || _repMinAngle > goodBottom + 8.0;
-    final hadPostureFlaw = _repHadPostureError;
+    final hadDepthFlaw = _repHadDepthWarning ||
+        (isRising
+            ? repExtremeAngle < goodBottom - 8.0
+            : repExtremeAngle > goodBottom + 8.0);
+    final driftRatio = (_repMaxDriftX - _repMinDriftX) / torsoHeightIso;
+
+    // Press drift is unified & deduplicated: NEVER penalize both posture (-16) AND drift (-8) = -24!
+    final pressDriftExceeded =
+        profile == FormProfile.press && driftRatio > _pressDriftLimit(_repIsHorizontalPress);
+    final hadPostureFlaw =
+        profile == FormProfile.press ? (_repHadPostureError || pressDriftExceeded) : _repHadPostureError;
     final hadTempoFlaw = _repHadFastEccentric;
 
+    final repFlags = <String>[];
     int repScore = 98;
     if (hadDepthFlaw) {
-      final deficit = (_repMinAngle - goodBottom).clamp(0.0, 40.0);
+      final deficit = (isRising
+              ? (goodBottom - repExtremeAngle)
+              : (repExtremeAngle - goodBottom))
+          .clamp(0.0, 40.0);
       repScore -= (10 + (deficit * 0.45)).round();
-      _sessionIssues.add(_shallowWarning(profile));
+      final issue = _shallowWarning(profile);
+      _sessionIssues.add(issue);
+      repFlags.add(issue);
     }
     if (hadPostureFlaw) {
-      repScore -= 16;
-      _sessionIssues.add(
-        _postureIssueSummary(profile, verticalDip: _repIsVerticalDip),
-      );
+      // Press bar-drift single deduplicated penalty (-14 pts); other posture errors (-16 pts)
+      repScore -= profile == FormProfile.press ? 14 : 16;
+      final issue = _postureIssueSummary(profile, verticalDip: _repIsVerticalDip);
+      _sessionIssues.add(issue);
+      repFlags.add(issue);
     }
     if (hadTempoFlaw) {
       repScore -= 5;
-      _sessionIssues.add('Controla más la fase de bajada sin rebotar');
+      const issue = 'Controla más la fase de bajada sin rebotar';
+      _sessionIssues.add(issue);
+      repFlags.add(issue);
     }
 
-    final driftNorm =
-        ((_repMaxDriftX - _repMinDriftX) / torsoHeightIso) * 0.22;
-    if (profile == FormProfile.press) {
-      final driftLimit = _repIsHorizontalPress ? 0.24 : 0.12;
-      if (driftNorm > driftLimit) {
-        repScore -= 8;
-        _sessionIssues.add('Trayectoria de barra con leve desvío lateral');
-      }
-    } else if (profile == FormProfile.squat) {
-      if (driftNorm > 0.14) {
-        repScore -= 8;
-        _sessionIssues.add('Trayectoria de barra con leve desvío lateral');
-      }
+    if (profile == FormProfile.squat && driftRatio > 0.20) {
+      repScore -= 8;
+      const issue = 'Trayectoria de barra con leve desvío lateral';
+      _sessionIssues.add(issue);
+      repFlags.add(issue);
     }
 
     repScore = repScore.clamp(45, 100);
     _repScores.add(repScore);
 
-    // Estimate concentric velocity (VBT) in m/s in isotropic space using torso (~0.50m)
-    final double dtSec;
+    // Exact phase tempo durations (separating pause at bottom/peak from concentric turnaround!)
+    final double eccentricSec;
+    final double pauseSec;
+    final double concentricSec;
+    if (isConcentricFirst) {
+      final peakReachedMs =
+          _repPauseStartMs > _repStartTimeMs ? _repPauseStartMs : _repBottomTimeMs;
+      final turnaroundMs =
+          _repConcentricStartMs > 0 ? _repConcentricStartMs : _repBottomTimeMs;
+      concentricSec = math.max(0.0, (peakReachedMs - _repStartTimeMs) / 1000.0);
+      pauseSec = (_repPauseStartMs > 0 && turnaroundMs > _repPauseStartMs)
+          ? (turnaroundMs - _repPauseStartMs) / 1000.0
+          : 0.0;
+      eccentricSec = math.max(0.0, (timestampMs - turnaroundMs) / 1000.0);
+    } else {
+      final bottomEnteredMs =
+          _repPauseStartMs > _repStartTimeMs ? _repPauseStartMs : _repBottomTimeMs;
+      final turnaroundMs =
+          _repConcentricStartMs > 0 ? _repConcentricStartMs : _repBottomTimeMs;
+      eccentricSec = _repStartedFromFloor
+          ? 0.0
+          : math.max(0.0, (bottomEnteredMs - _repStartTimeMs) / 1000.0);
+      pauseSec = (_repPauseStartMs > 0 && turnaroundMs > _repPauseStartMs)
+          ? (turnaroundMs - _repPauseStartMs) / 1000.0
+          : 0.0;
+      concentricSec = math.max(0.0, (timestampMs - turnaroundMs) / 1000.0);
+    }
+
+    _lastEccentricSec = double.parse(eccentricSec.toStringAsFixed(2));
+    _lastPauseSec = double.parse(pauseSec.toStringAsFixed(2));
+    _lastConcentricSec = double.parse(concentricSec.toStringAsFixed(2));
+    if (eccentricSec > 0.05) _repEccentricSecs.add(eccentricSec);
+    if (concentricSec > 0.05) _repConcentricSecs.add(concentricSec);
+
+    // Estimate concentric velocity (VBT) in m/s using isotropic displacement & turnaround timing
+    final double dtSec = math.max(0.22, concentricSec);
     final double displacementIso;
     if (isConcentricFirst) {
-      // Concentric was start -> peak contraction (curl/pull); use 2D isotropic
-      // displacement so horizontal rows and arc curls measure true concentric speed.
-      dtSec = math.max(0.22, (_repBottomTimeMs - _repStartTimeMs) / 1000.0);
       final dx = _repBottomXIso - _repStartXIso;
       final dy = _repBottomYIso - _repStartYIso;
       displacementIso = math.sqrt(dx * dx + dy * dy);
+    } else if (profile.uses2DVelocityDisplacement) {
+      final dx = trackedIso.x - _repBottomXIso;
+      final dy = trackedIso.y - _repBottomYIso;
+      displacementIso = math.sqrt(dx * dx + dy * dy);
     } else {
-      // Concentric was bottom -> lockout (squat/deadlift/press/pushupDip)
-      dtSec = math.max(0.22, (timestampMs - _repBottomTimeMs) / 1000.0);
       displacementIso = (trackedIso.y - _repBottomYIso).abs();
     }
     final meters = math.max(0.18, (displacementIso / torsoHeightIso) * 0.50);
@@ -1394,19 +2484,38 @@ class FormAnalyzer {
     _currentVelocity = double.parse(velocity.toStringAsFixed(2));
     _repVelocities.add(_currentVelocity);
 
-    // Outlier-resistant VBT baseline: 2nd-fastest rep once >= 3 reps
+    // Outlier-resistant VBT baseline + profile-specific MVT cap (even on Rep 1!)
+    final mvtCapRir = _rirCapFromAbsoluteVelocity(_currentVelocity, profile);
     if (_repVelocities.length >= 2) {
       final baseline = _robustVelocityBaseline();
       if (baseline > 0) {
         _velocityLossPct =
             (((baseline - _currentVelocity) / baseline) * 100.0)
                 .clamp(0.0, 100.0);
-        _estimatedRir = _rirFromVelocityLoss(_velocityLossPct);
+        final lossRir = _rirFromVelocityLoss(_velocityLossPct);
+        _estimatedRir = mvtCapRir != null ? math.min(lossRir, mvtCapRir) : lossRir;
       }
     } else {
       _velocityLossPct = 0.0;
-      _estimatedRir = 4;
+      _estimatedRir = mvtCapRir ?? 4;
     }
+
+    final repSym = _repSymmetryCount > 0
+        ? double.parse((_repSymmetrySum / _repSymmetryCount).toStringAsFixed(1))
+        : null;
+    _repHistory.add(
+      RepReport(
+        repNumber: _reps,
+        score: repScore,
+        minAngle: double.parse(repExtremeAngle.toStringAsFixed(1)),
+        eccentricSec: _lastEccentricSec!,
+        pauseSec: _lastPauseSec!,
+        concentricSec: _lastConcentricSec!,
+        velocityMs: _currentVelocity,
+        symmetryPct: repSym,
+        flags: List<String>.unmodifiable(repFlags),
+      ),
+    );
 
     // Save prior rep flaw state before updating for next rep
     final fixedDepth = _prevRepHadDepthFlaw && !hadDepthFlaw;
@@ -1431,7 +2540,6 @@ class FormAnalyzer {
         bagPhrase: bagPhrase,
       );
       if (emitted != null) return emitted;
-      // Corrective reminder already hit its cap/cooldown: always count the rep crisply!
       final countOnly = FormCue(
         correctiveCue.message,
         correctiveCue.severity,
@@ -1477,7 +2585,6 @@ class FormAnalyzer {
         usedBagPhrase = _pickFromBag(usedBagKey, _milestonePool);
         speak = '$_reps. $usedBagPhrase';
       } else {
-        // Athletic pacing: concise crisp rep count on non-milestone clean reps
         speak = '$_reps';
       }
 
@@ -1515,7 +2622,6 @@ class FormAnalyzer {
       );
     } else if (hadDepthFlaw) {
       if (_shallowSpokenThisRep) {
-        // Already corrected shallow depth mid-rep: announce crisp count only (avoid double-nagging)
         final countOnly = FormCue(
           'Rep $_reps · ${_shallowWarning(profile)}',
           CueSeverity.warn,
@@ -1545,7 +2651,6 @@ class FormAnalyzer {
       );
     } else {
       if (_postureSpokenThisRep) {
-        // Already warned posture mid-rep: announce crisp count only (avoid double-nagging)
         final countOnly = FormCue(
           'Rep $_reps · ${_postureIssueSummary(profile, verticalDip: _repIsVerticalDip)}',
           CueSeverity.error,
@@ -1589,10 +2694,8 @@ class FormAnalyzer {
       final b = _repVelocities[1];
       final low = math.min(a, b);
       final high = math.max(a, b);
-      // Cap a single early glitch spike to 1.35x the companion rep
       return math.min(high, low * 1.35);
     }
-    // 2nd-fastest rep across the set is immune to a 1-rep tracking outlier
     final sorted = List<double>.from(_repVelocities)..sort((a, b) => b.compareTo(a));
     return sorted[1];
   }
@@ -1617,7 +2720,20 @@ class FormAnalyzer {
     return 0;
   }
 
-  /// Returns (topThreshold, startDescentThreshold, idealBottomAngle, partialBottomAngle).
+  static int? _rirCapFromAbsoluteVelocity(double velocity, FormProfile profile) {
+    final mvt = profile.mvt;
+    if (mvt <= 0) return null;
+    if (velocity <= mvt * 1.05) return 0;
+    if (velocity <= mvt * 1.25) return 1;
+    if (velocity <= mvt * 1.50) return 2;
+    if (velocity <= mvt * 1.80) return 3;
+    return 4;
+  }
+
+  /// Target angle threshold used by HUD protractor & depth diagnostics.
+  static double targetDepthAngleFor(FormProfile p) => _thresholdsFor(p).$3;
+
+  /// Returns (top/restThreshold, startThreshold, idealExtremeAngle, partialExtremeAngle).
   static (double, double, double, double) _thresholdsFor(FormProfile p) {
     switch (p) {
       case FormProfile.squat:
@@ -1632,8 +2748,47 @@ class FormAnalyzer {
         return (150.0, 136.0, 92.0, 124.0);
       case FormProfile.pull:
         return (144.0, 130.0, 76.0, 112.0);
+      case FormProfile.legExtension:
+        return (115.0, 122.0, 156.0, 134.0);
+      case FormProfile.legCurl:
+        return (144.0, 132.0, 82.0, 114.0);
+      case FormProfile.hipThrust:
+        return (132.0, 138.0, 166.0, 148.0);
+      case FormProfile.lateralRaise:
+        return (34.0, 40.0, 78.0, 54.0);
+      case FormProfile.plankCore:
+        return (160.0, 160.0, 162.0, 152.0);
     }
   }
+
+  static JointId _primaryJointFor(FormProfile profile, bool useLeft) =>
+      switch (profile) {
+        FormProfile.squat ||
+        FormProfile.legExtension ||
+        FormProfile.legCurl =>
+          useLeft ? JointId.leftKnee : JointId.rightKnee,
+        FormProfile.deadlift ||
+        FormProfile.hipThrust ||
+        FormProfile.plankCore =>
+          useLeft ? JointId.leftHip : JointId.rightHip,
+        FormProfile.lateralRaise =>
+          useLeft ? JointId.leftShoulder : JointId.rightShoulder,
+        FormProfile.press ||
+        FormProfile.curl ||
+        FormProfile.pushupDip ||
+        FormProfile.pull =>
+          useLeft ? JointId.leftElbow : JointId.rightElbow,
+      };
+
+  static String _concentricStartCue(FormProfile p) => switch (p) {
+        FormProfile.curl => 'Sube firme con codos fijos',
+        FormProfile.pull => 'Tracciona cerrando escápulas',
+        FormProfile.legCurl => 'Flexiona firme apretando femoral',
+        FormProfile.legExtension => 'Extiende completo apretando cuádriceps',
+        FormProfile.hipThrust => 'Empuja arriba bloqueando glúteo',
+        FormProfile.lateralRaise => 'Eleva controlado hasta la línea del hombro',
+        _ => 'Empuja firme',
+      };
 
   static const _firstRepPool = [
     'limpia y controlada',
@@ -1724,6 +2879,34 @@ class FormAnalyzer {
             'Contracción arriba, baja sin soltar',
             'Gran tracción, vuelve con control',
           ],
+        FormProfile.legExtension => const [
+            'Extensión completa, baja lento',
+            'Cuádriceps bloqueado, controla bajada',
+            'Gran pico arriba, desciende suave',
+            'Rodilla extendida, aguanta bajando',
+          ],
+        FormProfile.legCurl => const [
+            'Contracción de femoral limpia, extiende lento',
+            'Buen cierre de rodilla, vuelve controlado',
+            'Isquios a tope, controla la vuelta',
+            'Flexión completa, baja sin soltar',
+          ],
+        FormProfile.hipThrust => const [
+            'Bloqueo de glúteo perfecto, baja controlado',
+            'Cadera arriba completa, aprieta glúteo',
+            'Gran extensión pélvica, desciende firme',
+            'Tope limpio arriba, controla la bajada',
+          ],
+        FormProfile.lateralRaise => const [
+            'Altura perfecta, baja controlado',
+            'Hombro a la línea, aguanta la bajada',
+            'Gran elevación lateral, desciende suave',
+            'Control brutal en deltoides, baja lento',
+          ],
+        FormProfile.plankCore => const [
+            'Core bloqueado, mantén línea recta',
+            'Abdomen firme, aguanta la plancha',
+          ],
       };
 
   static List<String> _shallowSpokenPool(FormProfile p) => switch (p) {
@@ -1774,6 +2957,33 @@ class FormAnalyzer {
             'Aprieta un poco más la espalda arriba',
             'Un poco más de recorrido en el tirón',
             'Cierra bien arriba antes de bajar',
+          ],
+        FormProfile.legExtension => const [
+            'Extiende un poco más la rodilla arriba',
+            'Busca el bloqueo completo de cuádriceps',
+            'Sube un poco más la almohadilla antes de bajar',
+            'Completa la extensión final en la siguiente',
+          ],
+        FormProfile.legCurl => const [
+            'Flexiona un poco más la rodilla apretando femoral',
+            'Lleva el talón más atrás en la siguiente',
+            'Busca mayor contracción de isquios arriba',
+            'Completa el cierre de rodilla antes de volver',
+          ],
+        FormProfile.hipThrust => const [
+            'Sube un poco más la cadera hasta bloquear glúteo',
+            'Completa la extensión pélvica arriba',
+            'Aprieta más arriba sin cortar el recorrido',
+            'Lleva la pelvis a la línea horizontal en la próxima',
+          ],
+        FormProfile.lateralRaise => const [
+            'Eleva un poco más los codos hasta la línea del hombro',
+            'Busca llegar a la horizontal en la siguiente',
+            'Completa la abducción hasta los noventa grados',
+            'Sube un punto más las mancuernas sin encoger',
+          ],
+        FormProfile.plankCore => const [
+            'Alinea hombro, cadera y tobillo en tabla recta',
           ],
       };
 
@@ -1837,6 +3047,36 @@ class FormAnalyzer {
           'Aprieta el core para no tomar impulso',
           'Tracción limpia sin tirón lumbar',
         ],
+      FormProfile.legExtension => const [
+          'Mantén la espalda pegada al respaldo sin impulsarte',
+          'Fija la cadera al asiento, aísla el cuádriceps',
+          'Evita despegar el glúteo al extender',
+          'Tronco quieto, solo mueve las piernas',
+        ],
+      FormProfile.legCurl => const [
+          'Fija la cadera al banco sin arquearte al flexionar',
+          'Pega la pelvis al tapizado, puro femoral',
+          'Evita levantar la cadera al cerrar la rodilla',
+          'Controla el lumbar sin tomar impulso',
+        ],
+      FormProfile.hipThrust => const [
+          'Mantén espinillas verticales y costillas bloqueadas',
+          'Evita deslizar los hombros sobre el banco',
+          'Ajusta la distancia de los pies para alinear rodillas',
+          'Bloquea el abdomen sin hiperextender lumbar',
+        ],
+      FormProfile.lateralRaise => const [
+          'Controla el tronco sin balancearte ni encoger trapecio',
+          'Fija el torso, deja trabajar al deltoides medio',
+          'Hombros abajo y lejos de las orejas',
+          'Sin impulso lumbar al elevar los brazos',
+        ],
+      FormProfile.plankCore => const [
+          'Aprieta core y glúteos, evita hundir la cadera',
+          'Sube ligeramente la pelvis para alinear la tabla',
+          'Bloquea abdomen y mantén la columna neutra',
+          'No dejes caer la zona lumbar, aguanta firme',
+        ],
     };
   }
 
@@ -1859,7 +3099,7 @@ class FormAnalyzer {
           ],
         _ => const [
             '¡Eso es! Ahora sí completaste el rango',
-            '¡Mucho mejor esa profundidad, así sí!',
+            '¡Mucho mejor esa amplitud, así sí!',
             '¡Gran corrección de recorrido!',
             '¡Clavada! Rango completo en esta rep',
             '¡Perfecto ajuste, mantén ese rango!',
@@ -1901,6 +3141,11 @@ class FormAnalyzer {
         FormProfile.curl => '¡Contracción máxima! Baja controlado',
         FormProfile.pushupDip => '¡Buena profundidad! Empuja firme',
         FormProfile.pull => '¡Tracción completa! Controla el descenso',
+        FormProfile.legExtension => '¡Extensión completa! Baja controlado',
+        FormProfile.legCurl => '¡Contracción de femoral! Vuelve lento',
+        FormProfile.hipThrust => '¡Bloqueo de glúteo! Controla el descenso',
+        FormProfile.lateralRaise => '¡Altura perfecta! Desciende controlado',
+        FormProfile.plankCore => '¡Plancha alineada! Mantén tensión',
       };
 
   static String _shallowWarning(FormProfile p) => switch (p) {
@@ -1910,6 +3155,11 @@ class FormAnalyzer {
         FormProfile.curl => 'Sube un poco más para completar la flexión',
         FormProfile.pushupDip => 'Baja más el pecho antes de subir',
         FormProfile.pull => 'Sube más hasta cerrar escápulas',
+        FormProfile.legExtension => 'Extiende más la rodilla hasta bloquear cuádriceps',
+        FormProfile.legCurl => 'Flexiona más la rodilla para activar femoral',
+        FormProfile.hipThrust => 'Extiende más la cadera hasta bloquear glúteo',
+        FormProfile.lateralRaise => 'Sube los brazos hasta la línea del hombro',
+        FormProfile.plankCore => 'Mantén la línea recta hombro-cadera-tobillo',
       };
 
   static String _postureIssueSummary(
@@ -1926,6 +3176,11 @@ class FormAnalyzer {
       FormProfile.pushupDip => 'Mantén core bloqueado y cadera alineada',
       FormProfile.press => 'Estabiliza la trayectoria vertical de la barra',
       FormProfile.pull => 'Reduce el balanceo del torso al tirar',
+      FormProfile.legExtension => 'Mantén la espalda fija al respaldo sin impulsarte',
+      FormProfile.legCurl => 'Fija la cadera al banco sin arquearte',
+      FormProfile.hipThrust => 'Alinea espinillas verticales y costillas bloqueadas',
+      FormProfile.lateralRaise => 'Evita balancear el tronco al elevar brazos',
+      FormProfile.plankCore => 'Aprieta core y glúteos, evita hundir la cadera',
     };
   }
 
@@ -1938,16 +3193,26 @@ class FormAnalyzer {
     final an = left ? JointId.leftAnkle : JointId.rightAnkle;
 
     return switch (profile) {
-      FormProfile.squat => [sh, hi, kn, an],
-      FormProfile.deadlift => [sh, hi, kn],
-      FormProfile.press || FormProfile.curl || FormProfile.pull => [sh, el, wr, hi],
-      FormProfile.pushupDip => [sh, el, wr, hi],
+      FormProfile.squat ||
+      FormProfile.legExtension ||
+      FormProfile.legCurl =>
+        [sh, hi, kn, an],
+      FormProfile.deadlift ||
+      FormProfile.hipThrust ||
+      FormProfile.plankCore =>
+        [sh, hi, kn],
+      FormProfile.press ||
+      FormProfile.curl ||
+      FormProfile.pull ||
+      FormProfile.pushupDip ||
+      FormProfile.lateralRaise =>
+        [sh, el, wr, hi],
     };
   }
 
-  /// Profile-aware side selector with a `+10.0` completeness bonus for sides
-  /// containing every required joint, plus 4-frame / `0.25` hysteresis so side
-  /// tracking never flickers mid-rep.
+  /// Profile-aware side selector with mid-rep side-switch lock (`>= 3` missing
+  /// frames required to switch mid-rep), `+10.0` completeness bonus, and
+  /// 4-frame / `0.25` hysteresis while ready.
   bool _preferLeftSide(Map<JointId, PosePoint> joints) {
     final leftReq = _requiredJointsForSide(true);
     final rightReq = _requiredJointsForSide(false);
@@ -1963,7 +3228,10 @@ class FormAnalyzer {
       }
     }
     if (leftComplete) leftScore += 10.0;
-    if (profile == FormProfile.pushupDip && joints[JointId.leftAnkle] != null) {
+    if ((profile == FormProfile.pushupDip ||
+            profile == FormProfile.plankCore ||
+            profile == FormProfile.hipThrust) &&
+        joints[JointId.leftAnkle] != null) {
       leftScore += joints[JointId.leftAnkle]!.likelihood * 0.5;
     }
 
@@ -1978,14 +3246,36 @@ class FormAnalyzer {
       }
     }
     if (rightComplete) rightScore += 10.0;
-    if (profile == FormProfile.pushupDip && joints[JointId.rightAnkle] != null) {
+    if ((profile == FormProfile.pushupDip ||
+            profile == FormProfile.plankCore ||
+            profile == FormProfile.hipThrust) &&
+        joints[JointId.rightAnkle] != null) {
       rightScore += joints[JointId.rightAnkle]!.likelihood * 0.5;
     }
 
     final currentComplete = _activeSideIsLeft ? leftComplete : rightComplete;
     final otherComplete = _activeSideIsLeft ? rightComplete : leftComplete;
 
-    // Immediate fallback if active side lost a required joint while the other side is complete
+    // Mid-rep side-switch lock: NEVER switch sides mid-rep unless required joints
+    // on the active side vanish for >= 3 consecutive frames while the other side is complete.
+    if (_phase != RepPhase.ready) {
+      if (currentComplete) {
+        _activeSideMissingFrames = 0;
+        _sideSwitchStreak = 0;
+        return _activeSideIsLeft;
+      }
+      _activeSideMissingFrames++;
+      if (otherComplete && _activeSideMissingFrames >= 3) {
+        _activeSideIsLeft = !_activeSideIsLeft;
+        _activeSideMissingFrames = 0;
+        _sideSwitchStreak = 0;
+      }
+      return _activeSideIsLeft;
+    }
+
+    _activeSideMissingFrames = 0;
+
+    // Ready phase: immediate fallback if active side lost a required joint while other is complete
     if (!currentComplete && otherComplete) {
       _activeSideIsLeft = !_activeSideIsLeft;
       _sideSwitchStreak = 0;
@@ -2029,23 +3319,44 @@ class FormAnalyzer {
     return double.parse(avg.toStringAsFixed(1));
   }
 
+  double? get _avgEccentricSec {
+    if (_repEccentricSecs.isEmpty) return null;
+    final avg =
+        _repEccentricSecs.reduce((a, b) => a + b) / _repEccentricSecs.length;
+    return double.parse(avg.toStringAsFixed(2));
+  }
+
+  double? get _avgConcentricSec {
+    if (_repConcentricSecs.isEmpty) return null;
+    final avg =
+        _repConcentricSecs.reduce((a, b) => a + b) / _repConcentricSecs.length;
+    return double.parse(avg.toStringAsFixed(2));
+  }
+
   FormAnalysisSnapshot _buildSnapshot({
     required FormCue cue,
     required FormCue? spokenEvent,
     required Map<JointId, CueSeverity> jointStates,
     bool isFrontViewWarning = false,
+    int? timestampMs,
   }) {
     final uniqueIssues = <String>[];
     for (final issue in _sessionIssues.reversed) {
       if (!uniqueIssues.contains(issue)) uniqueIssues.add(issue);
       if (uniqueIssues.length >= 4) break;
     }
+    final elapsedSec = (_phase != RepPhase.ready &&
+            timestampMs != null &&
+            _phaseEnteredMs > 0 &&
+            timestampMs >= _phaseEnteredMs)
+        ? double.parse(((timestampMs - _phaseEnteredMs) / 1000.0).toStringAsFixed(2))
+        : 0.0;
     return FormAnalysisSnapshot(
       reps: _reps,
       formScore: currentFormScore,
       primaryAngle: _smoothPrimary,
       secondaryAngle: _smoothSecondary,
-      minAngleReached: _sessionMinAngle < 179.0 ? _sessionMinAngle : _smoothPrimary,
+      minAngleReached: _hasSessionExtreme ? _sessionExtremeAngle : _smoothPrimary,
       phase: _phase,
       cue: cue,
       spokenEvent: spokenEvent,
@@ -2053,19 +3364,32 @@ class FormAnalyzer {
       avgVelocity: averageVelocity,
       velocityLossPct: double.parse(_velocityLossPct.toStringAsFixed(1)),
       estimatedRir: _estimatedRir,
-      barPath: List<Offset>.unmodifiable(_barPath),
+      barPath: List<Offset>.unmodifiable(_pathSamples.map((s) => s.normPos)),
       jointStates: Map<JointId, CueSeverity>.unmodifiable(jointStates),
       recentIssues: List<String>.unmodifiable(uniqueIssues.reversed),
       activeSideIsLeft: _activeSideIsLeft,
       lastRepMinAngle: _lastRepMinAngle,
       recent3RepAvgMinAngle: recent3RepAvgMinAngle,
       isFrontViewWarning: isFrontViewWarning,
+      smoothedJoints: _lastSmoothedJoints,
+      pathSamples: List<PathSample>.unmodifiable(_pathSamples),
+      rep1GhostPath: _rep1GhostPath,
+      repStartAnchorNormX: _repStartAnchorNormX,
+      currentPhaseElapsedSec: elapsedSec,
+      lastEccentricSec: _lastEccentricSec,
+      lastPauseSec: _lastPauseSec,
+      lastConcentricSec: _lastConcentricSec,
+      avgEccentricSec: _avgEccentricSec,
+      avgConcentricSec: _avgConcentricSec,
+      liveSymmetryPct: _liveSymmetryPct,
+      symmetryBias: _symmetryBias,
+      repHistory: List<RepReport>.unmodifiable(_repHistory),
     );
   }
 
-  FormScanResult buildResult() {
+  FormScanResult buildResult({bool isSimulated = false}) {
     final score = currentFormScore;
-    final verified = _reps >= 1 && score >= 85;
+    final verified = !isSimulated && _reps >= 1 && score >= 85;
     final feedback = _sessionIssues.isEmpty
         ? 'Técnica limpia y estable (${profile.shortLabel}, $score/100)'
         : _mostFrequentIssue();
@@ -2078,6 +3402,8 @@ class FormAnalyzer {
       verified: verified,
       feedback: feedback,
       profile: profile,
+      isSimulated: isSimulated,
+      repHistory: List<RepReport>.unmodifiable(_repHistory),
     );
   }
 
@@ -2099,7 +3425,7 @@ class FormAnalyzer {
 }
 
 /// Generates realistic animated biomechanical poses in pure Dart for Desktop/Web
-/// and interactive in-app form coaching demos across all 6 profiles (clean & flawed).
+/// and interactive in-app form coaching demos across all 11 profiles (clean & flawed).
 class SyntheticPoseGenerator {
   static PoseFrame generate({
     required FormProfile profile,
@@ -2125,6 +3451,16 @@ class SyntheticPoseGenerator {
         return _pushupFrame(effectiveDepth, depth, simulateFlaw, ts);
       case FormProfile.pull:
         return _pullFrame(effectiveDepth, depth, simulateFlaw, ts);
+      case FormProfile.legExtension:
+        return _legExtensionFrame(effectiveDepth, depth, simulateFlaw, ts);
+      case FormProfile.legCurl:
+        return _legCurlFrame(effectiveDepth, depth, simulateFlaw, ts);
+      case FormProfile.hipThrust:
+        return _hipThrustFrame(effectiveDepth, depth, simulateFlaw, ts);
+      case FormProfile.lateralRaise:
+        return _lateralRaiseFrame(effectiveDepth, depth, simulateFlaw, ts);
+      case FormProfile.plankCore:
+        return _plankCoreFrame(elapsedSeconds, simulateFlaw, ts);
     }
   }
 
@@ -2136,7 +3472,8 @@ class SyntheticPoseGenerator {
     final kneeY = 0.66 + 0.02 * depth;
     final hipX = 0.50 - 0.14 * depth;
     final hipY = 0.48 + 0.18 * depth;
-    final lean = (flaw ? 0.34 : 0.06) * rawDepth;
+    // Clean squat balances hip travel so barbell/shoulder tracks cleanly over midfoot
+    final lean = (flaw ? 0.34 : 0.12) * rawDepth;
     final shoulderX = hipX + lean;
     final shoulderY = hipY - (flaw ? 0.21 : 0.24) + 0.04 * depth;
     return _mirrorSide(
@@ -2158,7 +3495,6 @@ class SyntheticPoseGenerator {
     final kneeY = 0.66 + 0.02 * d;
     final hipX = 0.50 - 0.14 * d;
     final hipY = 0.48 + 0.08 * d;
-    // In flaw mode: excessive horizontal back collapse (> 80° torso lean) + partial hinge
     final shoulderX = hipX + (flaw ? 0.27 * rawDepth : 0.17 * d);
     final shoulderY = hipY - 0.24 + (flaw ? 0.21 * rawDepth : 0.15 * d);
     return _mirrorSide(
@@ -2180,7 +3516,6 @@ class SyntheticPoseGenerator {
     const shoulderY = 0.36;
     final elbowX = 0.50 + 0.10 * d;
     final elbowY = 0.24 + 0.14 * d;
-    // In flaw mode: pronounced forward bar drift (> 0.15) + shallow elbow lockout
     final wristDrift = flaw ? 0.16 * math.sin(rawDepth * math.pi) : 0.0;
     final wristX = 0.50 + wristDrift;
     final wristY = 0.11 + 0.16 * d;
@@ -2199,12 +3534,9 @@ class SyntheticPoseGenerator {
   static PoseFrame _curlFrame(double d, double rawDepth, bool flaw, int ts) {
     const shoulderX = 0.46;
     const shoulderY = 0.32;
-    // In flaw mode: heavy elbow swing (> 50% of torso height) + partial flexion (~92°)
     final elbowSwing = flaw ? 0.13 * rawDepth : 0.01 * d;
     final elbowX = shoulderX + elbowSwing;
     final elbowY = 0.47 - 0.02 * d;
-    // Measure forearm angle directly relative to the upper-arm vector so elbow
-    // swing does not distort the intended elbow flexion angle.
     final elbowAngleRad = (165.0 - 118.0 * d) * math.pi / 180.0;
     final toShoulder = math.atan2(shoulderY - elbowY, shoulderX - elbowX);
     final toWrist = toShoulder + elbowAngleRad;
@@ -2248,7 +3580,6 @@ class SyntheticPoseGenerator {
   }
 
   static PoseFrame _pullFrame(double d, double rawDepth, bool flaw, int ts) {
-    // In flaw mode: torso swing heave (~34° range > 18°) + shallow pull range (~92°)
     final shoulderX = 0.48 + (flaw ? 0.15 * rawDepth : 0.0);
     final shoulderY = 0.44 - 0.13 * d;
     final wristX = 0.50 + (flaw ? 0.08 * rawDepth : 0.0);
@@ -2263,6 +3594,155 @@ class SyntheticPoseGenerator {
       hip: PosePoint(0.48, shoulderY + 0.22),
       knee: PosePoint(0.49, shoulderY + 0.37),
       ankle: PosePoint(0.49, (shoulderY + 0.50).clamp(0.0, 0.94)),
+      ts: ts,
+    );
+  }
+
+  static PoseFrame _legExtensionFrame(
+      double d, double rawDepth, bool flaw, int ts) {
+    // Seated leg extension: hip (0.40, 0.56), knee (0.60, 0.56), shin extends 92° -> 170°
+    const hipX = 0.40;
+    const hipY = 0.56;
+    final torsoRock = flaw ? -0.10 * rawDepth : 0.0;
+    final shoulderX = 0.38 + torsoRock;
+    const shoulderY = 0.34;
+    const kneeX = 0.60;
+    const kneeY = 0.56;
+    const shinLen = 0.20;
+    // Knee angle sweeps from 92° (flexed seated) to 172° (clean lockout) or ~142° (flaw partial)
+    final kneeAngleDeg = 92.0 + (flaw ? 50.0 * rawDepth : 80.0 * d);
+    // Thigh points left from knee (-1, 0 -> pi); shin rotates counter-clockwise toward (1, 0 -> 0)
+    final shinRad = math.pi - (kneeAngleDeg * math.pi / 180.0);
+    final ankleX = kneeX + shinLen * math.cos(shinRad);
+    final ankleY = kneeY + shinLen * math.sin(shinRad);
+    return _mirrorSide(
+      nose: PosePoint(shoulderX + 0.02, shoulderY - 0.08),
+      shoulder: PosePoint(shoulderX, shoulderY),
+      elbow: PosePoint(shoulderX + 0.02, shoulderY + 0.14),
+      wrist: PosePoint(hipX + 0.04, hipY + 0.02),
+      hip: const PosePoint(hipX, hipY),
+      knee: const PosePoint(kneeX, kneeY),
+      ankle: PosePoint(ankleX, ankleY),
+      ts: ts,
+    );
+  }
+
+  static PoseFrame _legCurlFrame(double d, double rawDepth, bool flaw, int ts) {
+    // Prone lying leg curl: shoulder (0.24, 0.58), hip (0.48, 0.58), knee (0.68, 0.58)
+    final hipHeave = flaw ? -0.11 * rawDepth : 0.0;
+    final shoulder = PosePoint(0.24, 0.58);
+    final hip = PosePoint(0.48, 0.58 + hipHeave);
+    const kneeX = 0.68;
+    const kneeY = 0.58;
+    const shinLen = 0.20;
+    // Knee angle sweeps from 170° (extended) down to 70° (clean) or ~100° (flaw shallow)
+    final kneeAngleDeg = 170.0 - (flaw ? 70.0 * rawDepth : 100.0 * d);
+    final toHip = math.atan2(hip.y - kneeY, hip.x - kneeX);
+    final toAnkle = toHip + kneeAngleDeg * math.pi / 180.0;
+    final ankleX = kneeX + shinLen * math.cos(toAnkle);
+    final ankleY = kneeY + shinLen * math.sin(toAnkle);
+    return _mirrorSide(
+      nose: const PosePoint(0.18, 0.54),
+      shoulder: shoulder,
+      elbow: const PosePoint(0.26, 0.68),
+      wrist: const PosePoint(0.20, 0.72),
+      hip: hip,
+      knee: const PosePoint(kneeX, kneeY),
+      ankle: PosePoint(ankleX.clamp(0.05, 0.95), ankleY.clamp(0.05, 0.95)),
+      ts: ts,
+    );
+  }
+
+  static PoseFrame _hipThrustFrame(double d, double rawDepth, bool flaw, int ts) {
+    // Back on bench: shoulder (0.28, 0.50), knee (0.72, 0.52), ankle (0.72, 0.78)
+    final shDrift = flaw ? -0.09 * rawDepth : 0.0;
+    final shoulderX = 0.28 + shDrift;
+    const shoulderY = 0.50;
+    const kneeX = 0.72;
+    const kneeY = 0.52;
+    final ankleX = flaw ? 0.56 : 0.72;
+    const ankleY = 0.78;
+    final lift = flaw ? rawDepth * 0.72 : d;
+    const hipX = 0.50;
+    // Hip rises from flexed 0.72 (~104°) to full lockout 0.51 (~176° clean / ~155° flaw partial)
+    final hipY = 0.72 - 0.21 * lift;
+    return _mirrorSide(
+      nose: PosePoint(shoulderX - 0.03, shoulderY - 0.07),
+      shoulder: PosePoint(shoulderX, shoulderY),
+      elbow: PosePoint(shoulderX + 0.06, shoulderY + 0.08),
+      wrist: PosePoint(hipX, hipY - 0.03),
+      hip: PosePoint(hipX, hipY),
+      knee: const PosePoint(kneeX, kneeY),
+      ankle: PosePoint(ankleX, ankleY),
+      ts: ts,
+    );
+  }
+
+  static PoseFrame _lateralRaiseFrame(
+      double d, double rawDepth, bool flaw, int ts) {
+    // Front view bilateral lateral raise: shoulder abduction sweeps 18° -> 88° (clean) / ~62° (flaw + torso swing)
+    final torsoLeanShift = flaw ? 0.09 * rawDepth : 0.0;
+    final lSh = PosePoint(0.41 + torsoLeanShift, 0.30);
+    final rSh = PosePoint(0.59 + torsoLeanShift, 0.30);
+    const lHip = PosePoint(0.43, 0.54);
+    const rHip = PosePoint(0.57, 0.54);
+    // In flaw mode, arm reaches ~64° relative to leaning torso (between partial 54° and good 78°) + torso swing > 14°
+    final abdDeg = 18.0 + (flaw ? 62.0 * rawDepth : 72.0 * d);
+    final abdRad = abdDeg * math.pi / 180.0;
+    const upperArm = 0.14;
+    const forearm = 0.13;
+    final lEl = PosePoint(
+      lSh.x - upperArm * math.sin(abdRad),
+      lSh.y + upperArm * math.cos(abdRad),
+    );
+    final rEl = PosePoint(
+      rSh.x + upperArm * math.sin(abdRad),
+      rSh.y + upperArm * math.cos(abdRad),
+    );
+    final lWr = PosePoint(
+      (lEl.x - forearm * math.sin(abdRad * 0.92)).clamp(0.04, 0.96),
+      (lEl.y + forearm * math.cos(abdRad * 0.92)).clamp(0.04, 0.96),
+    );
+    final rWr = PosePoint(
+      (rEl.x + forearm * math.sin(abdRad * 0.92)).clamp(0.04, 0.96),
+      (rEl.y + forearm * math.cos(abdRad * 0.92)).clamp(0.04, 0.96),
+    );
+    return PoseFrame(
+      timestampMs: ts,
+      joints: {
+        JointId.nose: PosePoint(0.50 + torsoLeanShift, 0.20),
+        JointId.leftShoulder: lSh,
+        JointId.rightShoulder: rSh,
+        JointId.leftElbow: lEl,
+        JointId.rightElbow: rEl,
+        JointId.leftWrist: lWr,
+        JointId.rightWrist: rWr,
+        JointId.leftHip: lHip,
+        JointId.rightHip: rHip,
+        JointId.leftKnee: const PosePoint(0.44, 0.72),
+        JointId.rightKnee: const PosePoint(0.56, 0.72),
+        JointId.leftAnkle: const PosePoint(0.44, 0.88),
+        JointId.rightAnkle: const PosePoint(0.56, 0.88),
+      },
+    );
+  }
+
+  static PoseFrame _plankCoreFrame(double elapsedSeconds, bool flaw, int ts) {
+    // Horizontal forearm plank: shoulder (0.72, 0.56), hip (0.48, 0.58), ankle (0.20, 0.62)
+    final breathe = 0.006 * math.sin(elapsedSeconds * 2.2);
+    final sag = flaw ? 0.13 : 0.0;
+    final shoulder = PosePoint(0.72, 0.56 + breathe);
+    final hip = PosePoint(0.48, 0.59 + sag + breathe);
+    final knee = PosePoint(0.34, 0.605 + sag * 0.55);
+    const ankle = PosePoint(0.20, 0.62);
+    return _mirrorSide(
+      nose: PosePoint(0.80, 0.54 + breathe),
+      shoulder: shoulder,
+      elbow: const PosePoint(0.72, 0.72),
+      wrist: const PosePoint(0.80, 0.73),
+      hip: hip,
+      knee: knee,
+      ankle: ankle,
       ts: ts,
     );
   }

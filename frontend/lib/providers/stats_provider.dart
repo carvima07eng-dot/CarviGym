@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'auth_provider.dart';
 import '../models/recovery.dart';
@@ -7,7 +6,7 @@ import '../models/wrapped.dart';
 import '../repositories/stats_repository.dart';
 
 final progressionProvider =
-    FutureProvider.family<List<ProgressionData>, int>((ref, exerciseId) async {
+    FutureProvider.autoDispose.family<List<ProgressionData>, int>((ref, exerciseId) async {
   final uid = ref.watch(currentUserIdProvider);
   if (uid == null) return const [];
   return ref.read(statsRepositoryProvider).getProgression(exerciseId);
@@ -15,14 +14,39 @@ final progressionProvider =
 
 final recoveryProvider = FutureProvider<Recovery>((ref) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<Recovery>().future;
+  if (uid == null) return const Recovery(overall: 100, muscles: []);
   return ref.read(statsRepositoryProvider).getRecovery();
 });
 
 final wrappedProvider =
-    FutureProvider.family<Wrapped, ({int year, int month})>((ref, period) async {
+    FutureProvider.autoDispose.family<Wrapped, ({int year, int month})>((ref, period) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<Wrapped>().future;
+  if (uid == null) {
+    return Wrapped(
+      year: period.year,
+      month: period.month,
+      monthLabel: '',
+      workouts: 0,
+      activeDays: 0,
+      minutes: 0,
+      volume: 0,
+      sets: 0,
+      reps: 0,
+      longestWorkoutMinutes: 0,
+      previousWorkouts: 0,
+      previousVolume: 0,
+      topExerciseSets: 0,
+      topExerciseVolume: 0,
+      topMuscles: const [],
+      records: const [],
+      longestStreak: 0,
+      xpEarned: 0,
+      level: 1,
+      volumePercentile: 0,
+      archetype: '',
+      archetypeDescription: '',
+    );
+  }
   return ref.read(statsRepositoryProvider).getWrapped(period.year, period.month);
 });
 

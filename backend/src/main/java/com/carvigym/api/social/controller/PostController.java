@@ -1,7 +1,9 @@
 package com.carvigym.api.social.controller;
 
+import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.social.dto.PostCreateRequest;
 import com.carvigym.api.social.dto.PostDTO;
+import com.carvigym.api.social.entity.ReactionType;
 import com.carvigym.api.social.service.PostService;
 import com.carvigym.api.user.entity.User;
 import jakarta.validation.Valid;
@@ -12,6 +14,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.util.Locale;
 
 @RestController
 @RequestMapping("/api/social")
@@ -56,5 +60,19 @@ public class PostController {
     public ResponseEntity<Void> unlikePost(@PathVariable Long id, @AuthenticationPrincipal User user) {
         postService.unlikePost(id, user);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/posts/{id}/react")
+    public ResponseEntity<PostDTO> reactToPost(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "FIRE") String type,
+            @AuthenticationPrincipal User user) {
+        ReactionType reactionType;
+        try {
+            reactionType = ReactionType.valueOf(type.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("Tipo de reacción no válido. Usa: FIRE, MUSCLE, CLAP, BOLT o HEART");
+        }
+        return ResponseEntity.ok(postService.reactToPost(id, reactionType, user));
     }
 }

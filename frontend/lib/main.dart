@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,15 @@ import 'config/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final isDesktop = kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 120
+    ..maximumSizeBytes = (isDesktop ? 80 : 50) * 1024 * 1024;
+
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -21,9 +31,13 @@ Future<void> main() async {
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
+
   timeago.setLocaleMessages('es', timeago.EsMessages());
-  await initializeDateFormatting('es');
   Intl.defaultLocale = 'es';
-  await Future.wait([ApiConfig.load(), AppPrefs.load()]);
+  await Future.wait([
+    initializeDateFormatting('es'),
+    ApiConfig.load(),
+    AppPrefs.load(),
+  ]);
   runApp(const ProviderScope(child: CarviGymApp()));
 }

@@ -353,8 +353,18 @@ class Wave6BackendHardeningIntegrationTest {
                 .doesNotContain("Sesión de mesociclo completada");
         assertThat(call(get("/api/programs/active"), token, null, 200).get("completedDays").asInt()).isEqualTo(2);
 
-        // 5. Complete days 3..11 manually, weaken weekly boss to 100 HP, then finish Day 12 -> mesocycle + boss XP fold cleanly!
-        for (int i = 2; i < 11; i++) {
+        // 5. Complete days 3..9 via real finished workouts (>= 75% threshold) and days 10..11 manually,
+        //    weaken weekly boss to 100 HP, then finish Day 12 -> mesocycle + boss XP fold cleanly!
+        for (int i = 2; i < 9; i++) {
+            long dId = prog.get("days").get(i).get("id").asLong();
+            long wId = call(post("/api/workouts"), token, Map.of("notes", "Day " + (i + 1)), 201).get("id").asLong();
+            call(post("/api/workouts/" + wId + "/sets"), token, Map.of(
+                    "exerciseId", squat.getId(), "weight", 80.0, "reps", 5), 201);
+            call(put("/api/workouts/" + wId + "/finish"), token, Map.of(), 200);
+            call(post("/api/programs/" + progId + "/days/" + dId + "/complete"), token,
+                    Map.of("workoutId", wId), 200);
+        }
+        for (int i = 9; i < 11; i++) {
             long dId = prog.get("days").get(i).get("id").asLong();
             call(post("/api/programs/" + progId + "/days/" + dId + "/complete"), token, null, 200);
         }
@@ -625,12 +635,12 @@ class Wave6BackendHardeningIntegrationTest {
         // M8 Deep SQL Verification: capture exact SQL statements during GET /api/workouts?page=0&size=11
         SqlCaptureInspector.start();
         JsonNode allHist;
+        List<String> executedSql;
         try {
             allHist = call(get("/api/workouts?page=0&size=11"), athleteToken, null, 200);
         } finally {
-            // stopped below
+            executedSql = SqlCaptureInspector.stop();
         }
-        List<String> executedSql = SqlCaptureInspector.stop();
 
         long standaloneRoutineSelects = executedSql.stream()
                 .map(s -> s.toLowerCase(Locale.ROOT))
@@ -718,10 +728,10 @@ class Wave6BackendHardeningIntegrationTest {
 
     @Test
     void activeClassLookbackConcurrentRemoveMemberWaitlistPromotionAndSwagger300() throws Exception {
-        // Verify OpenAPI version sync -> 3.0.0 both on bean AND over real HTTP /api-docs endpoint
-        assertThat(openAPI.getInfo().getVersion()).isEqualTo("3.0.0");
+        // Verify OpenAPI version sync -> 4.0.0 both on bean AND over real HTTP /api-docs endpoint
+        assertThat(openAPI.getInfo().getVersion()).isEqualTo("4.0.0");
         JsonNode apiDocs = call(get("/api-docs"), null, null, 200);
-        assertThat(apiDocs.get("info").get("version").asText()).isEqualTo("3.0.0");
+        assertThat(apiDocs.get("info").get("version").asText()).isEqualTo("4.0.0");
 
         JsonNode owner = register("clsowner", "Director Clases");
         String ownerToken = owner.get("accessToken").asText();

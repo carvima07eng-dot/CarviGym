@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../config/theme.dart';
+import '../../models/workout_set.dart';
 import '../ui/gradient_button.dart';
 import 'plate_calculator_sheet.dart';
 
@@ -25,6 +26,19 @@ class WarmupSet {
     required this.platesPerSide,
     this.isEmptyBar = false,
   });
+
+  /// Warm-up calculator sets always carry `SetType.warmup` so they never skew working volume or PRs.
+  SetType get setType => SetType.warmup;
+
+  /// Converts this warm-up step into a typed [WorkoutSetRequest] tagged as [SetType.warmup].
+  WorkoutSetRequest toSetRequest(int exerciseId, {String? supersetGroup}) =>
+      WorkoutSetRequest(
+        exerciseId: exerciseId,
+        weight: weightKg,
+        reps: reps,
+        setType: SetType.warmup,
+        supersetGroup: supersetGroup,
+      );
 
   /// Grouped per-side plate breakdown (weight -> count) for concise display.
   Map<double, int> get groupedPlatesPerSide {

@@ -11,6 +11,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/workouts")
 @RequiredArgsConstructor
@@ -20,22 +23,30 @@ public class WorkoutController {
 
     @PostMapping
     public ResponseEntity<WorkoutDTO> startWorkout(@AuthenticationPrincipal User user,
-                                                     @Valid @RequestBody(required = false) WorkoutCreateRequest request) {
+                                                   @Valid @RequestBody(required = false) WorkoutCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(workoutService.startWorkout(user, request));
     }
 
     @PutMapping("/{id}/finish")
     public ResponseEntity<WorkoutDTO> finishWorkout(@PathVariable Long id,
-                                                      @Valid @RequestBody(required = false) WorkoutCreateRequest request,
-                                                      @AuthenticationPrincipal User user) {
+                                                    @Valid @RequestBody(required = false) WorkoutFinishRequest request,
+                                                    @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(workoutService.finishWorkout(id, user, request != null ? request.getNotes() : null));
     }
 
     @PostMapping("/{id}/sets")
     public ResponseEntity<WorkoutSetDTO> addSet(@PathVariable Long id,
-                                                  @Valid @RequestBody WorkoutSetCreateRequest request,
-                                                  @AuthenticationPrincipal User user) {
+                                                @Valid @RequestBody WorkoutSetCreateRequest request,
+                                                @AuthenticationPrincipal User user) {
         return ResponseEntity.status(HttpStatus.CREATED).body(workoutService.addSet(id, request, user));
+    }
+
+    @PutMapping("/{id}/sets/{setId}")
+    public ResponseEntity<WorkoutSetDTO> updateSet(@PathVariable Long id,
+                                                   @PathVariable Long setId,
+                                                   @Valid @RequestBody WorkoutSetUpdateRequest request,
+                                                   @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(workoutService.updateSet(id, setId, request, user));
     }
 
     @DeleteMapping("/{id}")
@@ -46,8 +57,8 @@ public class WorkoutController {
 
     @DeleteMapping("/{id}/sets/{setId}")
     public ResponseEntity<Void> deleteSet(@PathVariable Long id,
-                                           @PathVariable Long setId,
-                                           @AuthenticationPrincipal User user) {
+                                          @PathVariable Long setId,
+                                          @AuthenticationPrincipal User user) {
         workoutService.deleteSet(id, setId, user);
         return ResponseEntity.noContent().build();
     }
@@ -60,9 +71,25 @@ public class WorkoutController {
         return ResponseEntity.ok(workoutService.getWorkoutHistory(user.getId(), page, size));
     }
 
+    @GetMapping("/exercises/history")
+    public ResponseEntity<Map<Long, List<ExerciseSessionHistoryDTO>>> getBatchExerciseHistory(
+            @AuthenticationPrincipal User user,
+            @RequestParam List<Long> exerciseIds,
+            @RequestParam(defaultValue = "3") int sessions) {
+        return ResponseEntity.ok(workoutService.getBatchExerciseHistory(user.getId(), exerciseIds, sessions));
+    }
+
+    @GetMapping("/exercises/{exerciseId}/history")
+    public ResponseEntity<List<ExerciseSessionHistoryDTO>> getExerciseHistory(
+            @PathVariable Long exerciseId,
+            @RequestParam(defaultValue = "3") int sessions,
+            @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(workoutService.getExerciseHistory(user.getId(), exerciseId, sessions));
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<WorkoutDTO> getWorkout(@PathVariable Long id,
-                                                   @AuthenticationPrincipal User user) {
+                                                 @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(workoutService.getWorkout(id, user));
     }
 

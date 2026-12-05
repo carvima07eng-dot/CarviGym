@@ -1530,19 +1530,23 @@ void main() {
         ],
       );
 
-      // Open Eliminar dialog -> verify destructive button foreground uses pickOnColor(AppTheme.error) with >= 4.5:1 contrast
-      await tester.tap(find.byTooltip('Eliminar amigo'));
+      // Open Safety menu -> Eliminar amigo -> verify destructive Obsidian confirm button uses pickOnColor(AppTheme.error) with >= 4.5:1 contrast
+      await tester.tap(find.byTooltip('Más opciones'));
       await tester.pumpAndSettle();
-      final deleteBtn = tester.widget<ElevatedButton>(find.widgetWithText(ElevatedButton, 'Eliminar'));
-      final bg = deleteBtn.style?.backgroundColor?.resolve({});
-      final fg = deleteBtn.style?.foregroundColor?.resolve({});
-      expect(bg, AppTheme.error);
+      await tester.tap(find.text('Eliminar amigo'));
+      await tester.pumpAndSettle();
+      final deleteLabelFinder = find.descendant(
+        of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+        matching: find.text('Eliminar'),
+      );
+      final deleteLabel = tester.widget<Text>(deleteLabelFinder);
+      final fg = deleteLabel.style?.color;
       expect(fg, pickOnColor(AppTheme.error));
-      expect(contrastRatio(fg!, bg!), greaterThanOrEqualTo(4.5));
+      expect(contrastRatio(fg!, AppTheme.error), greaterThanOrEqualTo(4.5));
 
       // Confirm deletion -> removes friend and invalidates list
       friends = [];
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Eliminar'));
+      await tester.tap(deleteLabelFinder);
       await tester.pumpAndSettle();
       expect(friendsRepo.removedUserIds, [5]);
       expect(find.text('Aún no tienes amigos'), findsOneWidget);

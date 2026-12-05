@@ -883,17 +883,18 @@ void main() {
         expect(contrastRatio(entrenoText.style!.color!, stop), greaterThanOrEqualTo(4.5));
       }
 
-      // Open delete dialog and verify WCAG contrast on destructive ElevatedButton
+      // Open delete dialog and verify WCAG contrast on destructive Obsidian confirm button
       await tester.tap(find.byTooltip('Eliminar publicación'));
       await tester.pumpAndSettle();
-      final deleteBtn = tester.widget<ElevatedButton>(
-        find.widgetWithText(ElevatedButton, 'Eliminar'),
+      final deleteLabel = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const Key('obsidian_confirm_dialog_card')),
+          matching: find.text('Eliminar'),
+        ),
       );
-      final bg = deleteBtn.style?.backgroundColor?.resolve({});
-      final fg = deleteBtn.style?.foregroundColor?.resolve({});
-      expect(bg, AppTheme.error);
+      final fg = deleteLabel.style?.color;
       expect(fg, pickOnColor(AppTheme.error));
-      expect(contrastRatio(fg!, bg!), greaterThanOrEqualTo(4.5));
+      expect(contrastRatio(fg!, AppTheme.error), greaterThanOrEqualTo(4.5));
 
       await _unmount(tester);
     });

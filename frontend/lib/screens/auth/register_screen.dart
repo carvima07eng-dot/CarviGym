@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import '../../config/theme.dart';
 import '../../features/anatomy3d/anatomy3d.dart';
 import '../../providers/auth_provider.dart';
 import '../../repositories/api_client.dart';
+import '../../services/screen_security_service.dart';
 import '../../widgets/common/server_settings.dart';
 import '../../widgets/ui/aurora_background.dart';
 import '../../widgets/ui/ui.dart';
@@ -19,6 +21,8 @@ class RegisterScreen extends ConsumerStatefulWidget {
 
 class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   static final _usernamePattern = RegExp(r'^[a-zA-Z0-9._-]+$');
+  static final _hasLetter = RegExp(r'\p{L}', unicode: true);
+  static final _hasDigit = RegExp(r'\d');
 
   final _formKey = GlobalKey<FormState>();
   final _usernameCtrl = TextEditingController();
@@ -29,9 +33,32 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   bool _loading = false;
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
+  bool _disposed = false;
+  Future<void> Function()? _releaseScreenSecurity;
+
+  @override
+  void initState() {
+    super.initState();
+    _acquireScreenSecurity();
+  }
+
+  Future<void> _acquireScreenSecurity() async {
+    final disposer = await ref.read(screenSecurityServiceProvider).acquire();
+    if (_disposed) {
+      await disposer();
+    } else {
+      _releaseScreenSecurity = disposer;
+    }
+  }
 
   @override
   void dispose() {
+    _disposed = true;
+    final release = _releaseScreenSecurity;
+    _releaseScreenSecurity = null;
+    if (release != null) {
+      release();
+    }
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
     _displayNameCtrl.dispose();
@@ -49,9 +76,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           _passwordCtrl.text,
           _displayNameCtrl.text.trim(),
         );
-    if (mounted) setState(() => _loading = false);
+    if (!mounted) return;
+    setState(() => _loading = false);
     final state = ref.read(authStateProvider);
-    if (state.hasError && mounted) {
+    if (state.hasError) {
       ScaffoldMessenger.of(context).showSnackBar(
         errorSnackBar(apiErrorMessage(state.error!)),
       );
@@ -195,6 +223,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
         maxLength: 72,
         decoration: InputDecoration(
           hintText: 'Contraseña',
+          helperText: 'Mín. 8 caracteres · al menos 1 letra y 1 número',
+          helperMaxLines: 2,
+          errorMaxLines: 2,
           counterText: '',
           prefixIcon: const Icon(Icons.lock_outline_rounded),
           suffixIcon: IconButton(
@@ -206,8 +237,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
         validator: (v) {
           final s = v ?? '';
           if (s.trim().isEmpty) return 'La contraseña es obligatoria';
-          if (s.length < 6) return 'Mínimo 6 caracteres';
-          if (s.length > 72) return 'Máximo 72 caracteres';
+          if (s.length > 72 || utf8.encode(s).length > 72) return 'Máximo 72 caracteres';
+          if (s.length < 8) return 'Mínimo 8 caracteres';
+          if (!_hasLetter.hasMatch(s) || !_hasDigit.hasMatch(s)) {
+            return 'Debe incluir al menos una letra y un número';
+          }
           return null;
         },
       ),
@@ -289,7 +323,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          'CARVIGYM v3.0 · ALTO RENDIMIENTO',
+                          'CARVIGYM · ALTO RENDIMIENTO',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

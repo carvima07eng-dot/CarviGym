@@ -4,3 +4,16 @@ spring:
     username: sa
     password:
     driver-class-name: org.h2.Driver
+  h2:
+    console:
+      enabled: false
+
+carvigym:
+  security:
+    bcrypt-strength: 4
+  rate-limit:
+    enabled: false
+  openapi:
+    public-enabled: true
+  billing:
+    self-serve-tier-switching: true

@@ -1,0 +1,37 @@
+spring:
+  h2:
+    console:
+      enabled: false
+  flyway:
+    baseline-on-migrate: false
+
+server:
+  forward-headers-strategy: framework
+  shutdown: graceful
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+jwt:
+  # Must be supplied via JWT_SECRET (>= 32 high-entropy bytes); startup fails fast otherwise.
+  secret: ${JWT_SECRET:}
+  access-token-expiration: ${JWT_ACCESS_EXPIRATION:900000}
+  refresh-token-expiration: ${JWT_REFRESH_EXPIRATION:604800000}
+
+carvigym:
+  security:
+    bcrypt-strength: ${BCRYPT_STRENGTH:12}
+    trusted-proxies: ${TRUSTED_PROXIES:}
+  rate-limit:
+    enabled: true
+  openapi:
+    public-enabled: false
+  apk-download:
+    enabled: false
+  coach:
+    allow-local-key-write: false
+  billing:
+    self-serve-tier-switching: false

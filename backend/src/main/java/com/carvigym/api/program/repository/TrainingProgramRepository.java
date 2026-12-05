@@ -29,6 +29,10 @@ public interface TrainingProgramRepository extends JpaRepository<TrainingProgram
     @Query("SELECT p FROM TrainingProgram p WHERE p.id = :id")
     Optional<TrainingProgram> findByIdForUpdate(@Param("id") Long id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM TrainingProgram p WHERE p.user.id = :userId AND p.active = true ORDER BY p.id ASC")
+    List<TrainingProgram> findActiveByUserIdForUpdate(@Param("userId") Long userId);
+
     List<TrainingProgram> findByUserIdAndActiveTrue(Long userId);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)

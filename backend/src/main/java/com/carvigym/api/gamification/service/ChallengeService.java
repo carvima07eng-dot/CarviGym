@@ -48,6 +48,8 @@ public class ChallengeService {
     public static final String METRIC_WELLNESS_CHECKINS = "wellness_checkins";
     public static final String METRIC_CLUB_CHECKINS = "club_checkins";
 
+    public static final int MAX_CUSTOM_REWARD_XP = 300;
+
     private static final Set<String> METRICS =
             Set.of(METRIC_MAX_WEIGHT, METRIC_TOTAL_VOLUME, METRIC_TOTAL_WORKOUTS);
     public static final Set<String> ORG_METRICS =
@@ -70,6 +72,8 @@ public class ChallengeService {
             Map.entry(MuscleGroup.TRAPS, "trapecios"),
             Map.entry(MuscleGroup.LATS, "dorsales")
     );
+
+    private record RewardPayout(Long userId, Long challengeId, int rewardXp, String title) {}
 
     private final ChallengeRepository challengeRepository;
     private final ChallengeParticipantRepository participantRepository;
@@ -103,10 +107,20 @@ public class ChallengeService {
         }
     }
 
+    /**
+     * 2-phase deadlock-safe workout challenge update:
+     * Phase 1 locks ChallengeParticipant rows in deterministic (challenge_id ASC, id ASC) order and updates progress;
+     * Phase 2 sorts payouts by userId ASC and awards idempotent milestone XP via [Reto:C<id>].
+     */
     @Transactional
     public void updateProgressForWorkout(Long userId, Workout workout) {
         LocalDate today = LocalDate.now();
-        for (ChallengeParticipant participant : participantRepository.findByUserIdAndChallengeIsActiveTrue(userId)) {
+        List<ChallengeParticipant> participants =
+                participantRepository.findByUserIdAndChallengeIsActiveTrueOrderByChallengeIdAscIdAscForUpdate(userId);
+        if (participants.isEmpty()) return;
+
+        List<RewardPayout> pendingPayouts = new ArrayList<>();
+        for (ChallengeParticipant participant : participants) {
             Challenge challenge = participant.getChallenge();
             if (!Boolean.TRUE.equals(challenge.getIsActive())
                     || today.isBefore(challenge.getStartDate()) || today.isAfter(challenge.getEndDate())) {
@@ -115,7 +129,10 @@ public class ChallengeService {
             if (challenge.getScope() == ChallengeScope.ORGANIZATION) {
                 if (METRIC_TOTAL_WORKOUTS.equals(challenge.getTargetMetric())
                         || METRIC_TOTAL_VOLUME.equals(challenge.getTargetMetric())) {
-                    recomputeSingleParticipant(challenge, participant);
+                    Map<Long, Double> scores = computeMetricScoresForUsers(challenge, List.of(userId));
+                    double val = scores.getOrDefault(userId, 0.0);
+                    participant.setCurrentValue(Math.round(val * 10.0) / 10.0);
+                    collectRewardIfTargetMet(challenge, participant, pendingPayouts);
                 }
                 continue;
             }
@@ -135,42 +152,125 @@ public class ChallengeService {
                         participant.setCurrentValue(current + 1);
                     }
                 }
-                default -> { /* org wellness/check-in metrics recomputed deterministically */ }
+                default -> { /* org wellness/check-in metrics handled on their write paths */ }
             }
-            awardRewardIfTargetMet(challenge, participant);
+            collectRewardIfTargetMet(challenge, participant, pendingPayouts);
         }
+        participantRepository.saveAllAndFlush(participants);
+        dispatchPayoutsDeterministically(pendingPayouts);
     }
 
-    /** Deterministically recomputes all participant scores for an organization challenge from ground truth. */
+    /**
+     * Write-path update for active org wellness challenges (total_steps, wellness_checkins)
+     * so HTTP GET endpoints remain strictly read-only with zero locks.
+     */
     @Transactional
-    public void recomputeOrganizationChallenge(Challenge challenge) {
-        if (challenge.getScope() != ChallengeScope.ORGANIZATION || challenge.getOrganization() == null) {
+    public void updateProgressForWellness(Long userId) {
+        LocalDate today = LocalDate.now();
+        // Scalar check loads ZERO ChallengeParticipant entities into Hibernate L1 cache before FOR UPDATE!
+        if (!participantRepository.existsActiveOrgChallengeForUserAndMetrics(
+                userId, List.of(METRIC_TOTAL_STEPS, METRIC_WELLNESS_CHECKINS), today)) {
             return;
         }
-        // Lock participant rows in deterministic id ASC order so concurrent reads/updates never double-award rewardXp!
+
+        List<ChallengeParticipant> locked =
+                participantRepository.findByUserIdAndChallengeIsActiveTrueOrderByChallengeIdAscIdAscForUpdate(userId);
+        List<RewardPayout> pendingPayouts = new ArrayList<>();
+        for (ChallengeParticipant cp : locked) {
+            Challenge c = cp.getChallenge();
+            if (c.getScope() != ChallengeScope.ORGANIZATION
+                    || !Boolean.TRUE.equals(c.getIsActive())
+                    || today.isBefore(c.getStartDate()) || today.isAfter(c.getEndDate())) {
+                continue;
+            }
+            if (!METRIC_TOTAL_STEPS.equals(c.getTargetMetric())
+                    && !METRIC_WELLNESS_CHECKINS.equals(c.getTargetMetric())) {
+                continue;
+            }
+            Map<Long, Double> scores = computeMetricScoresForUsers(c, List.of(userId));
+            double val = scores.getOrDefault(userId, 0.0);
+            cp.setCurrentValue(Math.round(val * 10.0) / 10.0);
+            collectRewardIfTargetMet(c, cp, pendingPayouts);
+        }
+        participantRepository.saveAllAndFlush(locked);
+        dispatchPayoutsDeterministically(pendingPayouts);
+    }
+
+    /**
+     * Write-path update for active org check-in challenges (club_checkins)
+     * so HTTP GET endpoints remain strictly read-only with zero locks.
+     */
+    @Transactional
+    public void updateProgressForCheckIn(Long orgId, Long userId) {
+        LocalDate today = LocalDate.now();
+        // Scalar check loads ZERO ChallengeParticipant entities into Hibernate L1 cache before FOR UPDATE!
+        if (!participantRepository.existsActiveOrgChallengeForOrgUserAndMetric(
+                orgId, userId, METRIC_CLUB_CHECKINS, today)) {
+            return;
+        }
+
+        List<ChallengeParticipant> locked =
+                participantRepository.findByUserIdAndChallengeIsActiveTrueOrderByChallengeIdAscIdAscForUpdate(userId);
+        List<RewardPayout> pendingPayouts = new ArrayList<>();
+        for (ChallengeParticipant cp : locked) {
+            Challenge c = cp.getChallenge();
+            if (c.getScope() != ChallengeScope.ORGANIZATION
+                    || c.getOrganization() == null || !orgId.equals(c.getOrganization().getId())
+                    || !Boolean.TRUE.equals(c.getIsActive())
+                    || today.isBefore(c.getStartDate()) || today.isAfter(c.getEndDate())
+                    || !METRIC_CLUB_CHECKINS.equals(c.getTargetMetric())) {
+                continue;
+            }
+            Map<Long, Double> scores = computeMetricScoresForUsers(c, List.of(userId));
+            double val = scores.getOrDefault(userId, 0.0);
+            cp.setCurrentValue(Math.round(val * 10.0) / 10.0);
+            collectRewardIfTargetMet(c, cp, pendingPayouts);
+        }
+        participantRepository.saveAllAndFlush(locked);
+        dispatchPayoutsDeterministically(pendingPayouts);
+    }
+
+    /**
+     * 2-phase deterministic recomputation of all participant scores for an ACTIVE organization challenge.
+     * Phase 1 locks participants in id ASC order & persists progress; Phase 2 pays XP sorted by userId ASC.
+     */
+    @Transactional
+    public void recomputeOrganizationChallenge(Challenge challenge) {
+        LocalDate today = LocalDate.now();
+        if (challenge == null || !Boolean.TRUE.equals(challenge.getIsActive())
+                || today.isAfter(challenge.getEndDate())
+                || challenge.getScope() != ChallengeScope.ORGANIZATION || challenge.getOrganization() == null) {
+            return;
+        }
         List<ChallengeParticipant> participants = participantRepository.findByChallengeIdOrderByIdAscForUpdate(challenge.getId());
         if (participants.isEmpty()) return;
 
         List<Long> userIds = participants.stream().map(p -> p.getUser().getId()).toList();
         Map<Long, Double> scores = computeMetricScoresForUsers(challenge, userIds);
 
+        List<RewardPayout> pendingPayouts = new ArrayList<>();
         for (ChallengeParticipant cp : participants) {
             double val = scores.getOrDefault(cp.getUser().getId(), 0.0);
             cp.setCurrentValue(Math.round(val * 10.0) / 10.0);
-            awardRewardIfTargetMet(challenge, cp);
+            collectRewardIfTargetMet(challenge, cp, pendingPayouts);
         }
         participantRepository.saveAllAndFlush(participants);
+        dispatchPayoutsDeterministically(pendingPayouts);
     }
 
     private void recomputeSingleParticipant(Challenge challenge, ChallengeParticipant cp) {
+        LocalDate today = LocalDate.now();
+        if (!Boolean.TRUE.equals(challenge.getIsActive()) || today.isAfter(challenge.getEndDate())) return;
         ChallengeParticipant locked = cp.getId() != null
                 ? participantRepository.findByIdForUpdate(cp.getId()).orElse(cp)
                 : cp;
         Map<Long, Double> scores = computeMetricScoresForUsers(challenge, List.of(locked.getUser().getId()));
         double val = scores.getOrDefault(locked.getUser().getId(), 0.0);
         locked.setCurrentValue(Math.round(val * 10.0) / 10.0);
-        awardRewardIfTargetMet(challenge, locked);
+        List<RewardPayout> pendingPayouts = new ArrayList<>();
+        collectRewardIfTargetMet(challenge, locked, pendingPayouts);
         participantRepository.saveAndFlush(locked);
+        dispatchPayoutsDeterministically(pendingPayouts);
     }
 
     private Map<Long, Double> computeMetricScoresForUsers(Challenge challenge, Collection<Long> userIds) {
@@ -213,18 +313,46 @@ public class ChallengeService {
         return map;
     }
 
-    private void awardRewardIfTargetMet(Challenge challenge, ChallengeParticipant participant) {
+    private void collectRewardIfTargetMet(Challenge challenge, ChallengeParticipant participant, List<RewardPayout> payouts) {
         if (challenge.getTargetValue() == null || challenge.getTargetValue() <= 0) return;
         if (Boolean.TRUE.equals(participant.getRewardClaimed())) return;
         double current = participant.getCurrentValue() != null ? participant.getCurrentValue() : 0.0;
         if (current >= challenge.getTargetValue()) {
             participant.setRewardClaimed(true);
-            int reward = challenge.getRewardXp() != null && challenge.getRewardXp() > 0 ? challenge.getRewardXp() : 150;
-            progressService.awardBonusXp(participant.getUser().getId(), reward, "Reto completado: " + challenge.getTitle());
+            int reward = effectiveRewardXp(challenge);
+            if (reward > 0) {
+                payouts.add(new RewardPayout(participant.getUser().getId(), challenge.getId(), reward, challenge.getTitle()));
+            }
         }
     }
 
+    private void dispatchPayoutsDeterministically(List<RewardPayout> payouts) {
+        if (payouts.isEmpty()) return;
+        payouts.sort(Comparator.comparing(RewardPayout::userId).thenComparing(RewardPayout::challengeId));
+        for (RewardPayout p : payouts) {
+            String tag = "[Reto:C" + p.challengeId() + "]";
+            progressService.awardUniqueMilestoneXp(
+                    p.userId(),
+                    tag,
+                    p.rewardXp(),
+                    tag + " Reto completado: " + p.title());
+        }
+    }
+
+    private static int effectiveRewardXp(Challenge challenge) {
+        if (challenge.getOrganization() != null && Boolean.TRUE.equals(challenge.getOrganization().getIsDemo())) {
+            return 0;
+        }
+        if (challenge.getRewardXp() != null) {
+            return Math.max(0, challenge.getRewardXp());
+        }
+        return 0;
+    }
+
     private boolean setCountsFor(Challenge challenge, WorkoutSet set) {
+        if (set == null || !set.isWorkingSet()) {
+            return false;
+        }
         if (challenge.getTargetExercise() != null
                 && !challenge.getTargetExercise().getId().equals(set.getExercise().getId())) {
             return false;
@@ -250,15 +378,10 @@ public class ChallengeService {
         return mapChallengeDTOs(visible, userId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<ChallengeDTO> getOrganizationChallenges(Long orgId, Long userId) {
         List<Challenge> orgChallenges = challengeRepository.findByOrganizationIdOrderByIsActiveDescEndDateAsc(orgId);
         if (orgChallenges.isEmpty()) return List.of();
-        for (Challenge c : orgChallenges) {
-            if (Boolean.TRUE.equals(c.getIsActive())) {
-                recomputeOrganizationChallenge(c);
-            }
-        }
         return mapChallengeDTOs(orgChallenges, userId);
     }
 
@@ -272,13 +395,20 @@ public class ChallengeService {
         if (!ORG_METRICS.contains(targetMetric)) {
             throw new BadRequestException("Métrica de reto de club no válida. Usa: " + String.join(", ", ORG_METRICS));
         }
-        LocalDate effectiveStart = startDate != null ? startDate : LocalDate.now();
+        boolean isDemo = Boolean.TRUE.equals(org.getIsDemo());
+        LocalDate today = LocalDate.now();
+        LocalDate effectiveStart = startDate != null ? startDate : today;
+        if (!isDemo && effectiveStart.isBefore(today)) {
+            throw new BadRequestException("La fecha de inicio del reto no puede ser anterior a hoy.");
+        }
         LocalDate effectiveEnd = endDate != null ? endDate : effectiveStart.plusWeeks(2);
         if (effectiveEnd.isBefore(effectiveStart)) {
             throw new BadRequestException("La fecha de fin no puede ser anterior a la fecha de inicio.");
         }
         String normalizedTeamMode = "DEPARTMENT".equalsIgnoreCase(teamMode) ? "DEPARTMENT" : "INDIVIDUAL";
-        int effectiveReward = rewardXp != null ? Math.max(0, Math.min(2000, rewardXp)) : 150;
+        int effectiveReward = isDemo
+                ? 0
+                : (rewardXp != null ? Math.max(0, Math.min(MAX_CUSTOM_REWARD_XP, rewardXp)) : 150);
 
         Challenge challenge = Challenge.builder()
                 .title(title.trim())
@@ -329,25 +459,19 @@ public class ChallengeService {
         return toChallengeDTO(challenge, creator.getId());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ChallengeDTO getChallengeDetail(Long challengeId, Long userId) {
         Challenge challenge = challengeRepository.findById(challengeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Desafío no encontrado"));
         assertCanAccess(challenge, userId);
-        if (challenge.getScope() == ChallengeScope.ORGANIZATION && Boolean.TRUE.equals(challenge.getIsActive())) {
-            recomputeOrganizationChallenge(challenge);
-        }
         return toChallengeDTO(challenge, userId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<ChallengeLeaderboardDTO> getChallengeLeaderboard(Long challengeId, Long userId) {
         Challenge challenge = challengeRepository.findById(challengeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Desafío no encontrado"));
         assertCanAccess(challenge, userId);
-        if (challenge.getScope() == ChallengeScope.ORGANIZATION) {
-            recomputeOrganizationChallenge(challenge);
-        }
 
         List<ChallengeParticipant> participants = participantRepository
                 .findByChallengeIdOrderByCurrentValueDesc(challengeId);
@@ -390,7 +514,7 @@ public class ChallengeService {
                 .joinedAt(LocalDateTime.now())
                 .build();
 
-        participant = participantRepository.save(participant);
+        participant = participantRepository.saveAndFlush(participant);
         if (challenge.getScope() == ChallengeScope.ORGANIZATION) {
             recomputeSingleParticipant(challenge, participant);
         }
@@ -433,6 +557,7 @@ public class ChallengeService {
                 .targetExercise(targetExercise)
                 .targetMuscleGroup(request.getTargetMuscleGroup())
                 .targetMetric(request.getTargetMetric())
+                .rewardXp(0)
                 .startDate(startDate)
                 .endDate(endDate)
                 .isActive(true)
@@ -465,7 +590,8 @@ public class ChallengeService {
                     "Supera tu PR en " + randomExercise.getName(),
                     "Registra tu mejor peso en " + randomExercise.getName() + " esta semana",
                     ChallengeType.WEEKLY,
-                    randomExercise, null, METRIC_MAX_WEIGHT
+                    randomExercise, null, METRIC_MAX_WEIGHT,
+                    60.0, 120
             );
         }
 
@@ -479,9 +605,10 @@ public class ChallengeService {
         String muscleLabel = MUSCLE_NAMES_ES.getOrDefault(randomGroup, randomGroup.name());
         createSystemChallenge(
                 "Volumen total en " + muscleLabel,
-                "Acumula el mayor volumen posible en " + muscleLabel + " esta semana",
+                "Acumula 5.000 kg de volumen en " + muscleLabel + " esta semana",
                 ChallengeType.WEEKLY,
-                null, randomGroup, METRIC_TOTAL_VOLUME
+                null, randomGroup, METRIC_TOTAL_VOLUME,
+                5000.0, 150
         );
 
         log.info("Desafíos semanales generados.");
@@ -496,7 +623,8 @@ public class ChallengeService {
                 "Entrena 20 días este mes",
                 "Completa 20 entrenamientos en un mes",
                 ChallengeType.MONTHLY,
-                null, null, METRIC_TOTAL_WORKOUTS
+                null, null, METRIC_TOTAL_WORKOUTS,
+                20.0, 300
         );
 
         log.info("Desafíos mensuales generados.");
@@ -516,7 +644,8 @@ public class ChallengeService {
     }
 
     private void createSystemChallenge(String title, String description, ChallengeType type,
-                                       Exercise exercise, MuscleGroup muscleGroup, String metric) {
+                                       Exercise exercise, MuscleGroup muscleGroup, String metric,
+                                       Double targetValue, Integer rewardXp) {
         LocalDate startDate = LocalDate.now();
         LocalDate endDate = type == ChallengeType.WEEKLY ? startDate.plusWeeks(1) : startDate.plusMonths(1);
 
@@ -528,6 +657,8 @@ public class ChallengeService {
                 .targetExercise(exercise)
                 .targetMuscleGroup(muscleGroup)
                 .targetMetric(metric)
+                .targetValue(targetValue)
+                .rewardXp(rewardXp)
                 .startDate(startDate)
                 .endDate(endDate)
                 .isActive(true)

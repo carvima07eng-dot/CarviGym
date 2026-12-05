@@ -8,6 +8,7 @@ import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.gamification.dto.StreakDTO;
 import com.carvigym.api.gamification.repository.ChallengeParticipantRepository;
 import com.carvigym.api.gamification.repository.ChallengeRepository;
+import com.carvigym.api.gamification.service.ChallengeService;
 import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.organization.dto.*;
 import com.carvigym.api.organization.entity.*;
@@ -54,6 +55,8 @@ public class OrganizationService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int OCCUPANCY_WINDOW_MINUTES = 90;
     private static final int ANTI_PASSBACK_MINUTES = 5;
+    private static final int MAX_SELF_CHECKINS_PER_DAY = 2;
+    private static final int MAX_DEMO_SANDBOXES_PER_USER = 2;
     private static final int TRIAL_DURATION_DAYS = 14;
     private static final LocalDate SUSPENDED_SENTINEL_DATE = LocalDate.of(1970, 1, 1);
     private static final Set<String> ALLOWED_STAFF_CHECKIN_METHODS = Set.of("QR", "MANUAL", "KIOSK", "NFC");
@@ -68,12 +71,21 @@ public class OrganizationService {
     private final GymClassRepository classRepository;
     private final GymClassBookingRepository bookingRepository;
     private final ClubAnnouncementRepository announcementRepository;
+    private final ClubAnnouncementReadRepository announcementReadRepository;
+    private final ClubWaiverTemplateRepository waiverTemplateRepository;
+    private final MemberWaiverAcceptanceRepository waiverAcceptanceRepository;
+    private final PtSessionPackRepository ptSessionPackRepository;
+    private final PtCreditTransactionRepository ptCreditTransactionRepository;
+    private final RetentionPlaybookRepository retentionPlaybookRepository;
+    private final RetentionInterventionRepository retentionInterventionRepository;
+    private final OrganizationAuditLogRepository auditLogRepository;
     private final CoachingNoteRepository coachingNoteRepository;
     private final CoachingNudgeRepository coachingNudgeRepository;
     private final OrganizationQuoteRequestRepository quoteRequestRepository;
     private final TrainingProgramRepository trainingProgramRepository;
     private final ChallengeRepository challengeRepository;
     private final ChallengeParticipantRepository challengeParticipantRepository;
+    private final ChallengeService challengeService;
     private final WorkoutRepository workoutRepository;
     private final WorkoutSetRepository workoutSetRepository;
     private final RoutineRepository routineRepository;
@@ -81,6 +93,9 @@ public class OrganizationService {
     private final StreakService streakService;
     private final BossFightService bossFightService;
     private final CoachingCrmService coachingCrmService;
+    private final OrganizationWaiverService waiverService;
+    private final OrganizationAuditService auditService;
+    private final ClubAnnouncementService announcementService;
     private final DemoSandboxSeeder demoSandboxSeeder;
     private final FileStorageService fileStorageService;
     private final SimpMessagingTemplate messagingTemplate;
@@ -108,6 +123,10 @@ public class OrganizationService {
 
     @Transactional
     public OrganizationSummaryDTO createDemoSandbox(User user, OrganizationType type) {
+        if (organizationRepository.countByOwnerIdAndIsDemoTrue(user.getId()) >= MAX_DEMO_SANDBOXES_PER_USER) {
+            throw new BadRequestException("Puedes tener un máximo de " + MAX_DEMO_SANDBOXES_PER_USER
+                    + " entornos demo activos simultáneamente. Elimina uno antes de crear otro.");
+        }
         OrganizationType effectiveType = type != null ? type : OrganizationType.GYM;
         CreateOrganizationRequest req = new CreateOrganizationRequest();
         req.setOrgType(effectiveType);
@@ -195,19 +214,30 @@ public class OrganizationService {
         String slug = uniqueSlug(req.getName(), forceRandomSuffix);
         String inviteCode = uniqueInviteCode(type.getInvitePrefix());
 
+        String requestedTagline = OrganizationAccessGuard.trimOrNull(req.getTagline());
+        String requestedBrand = req.getBrandColor();
+        String requestedSecondary = req.getSecondaryColor();
+        if (!isDemo && parentOrg == null && !tier.includes(OrganizationFeature.CUSTOM_BRANDING)) {
+            boolean customBrand = requestedBrand != null && !requestedBrand.equalsIgnoreCase(type.getDefaultBrandColor());
+            boolean customSecondary = requestedSecondary != null && !requestedSecondary.equalsIgnoreCase(type.getDefaultSecondaryColor());
+            if (customBrand || customSecondary || requestedTagline != null) {
+                throw new com.carvigym.api.common.exception.PlanUpgradeRequiredException(OrganizationFeature.CUSTOM_BRANDING);
+            }
+        }
+
         Organization org = Organization.builder()
                 .name(req.getName().trim())
                 .slug(slug)
                 .orgType(type)
                 .inviteCode(inviteCode)
-                .tagline(OrganizationAccessGuard.trimOrNull(req.getTagline()))
+                .tagline(requestedTagline)
                 .description(OrganizationAccessGuard.trimOrNull(req.getDescription()))
                 .city(OrganizationAccessGuard.trimOrNull(req.getCity()))
                 .address(OrganizationAccessGuard.trimOrNull(req.getAddress()))
                 .siteLabel(OrganizationAccessGuard.trimOrNull(req.getSiteLabel()))
                 .parentOrganization(parentOrg)
-                .brandColor(req.getBrandColor() != null ? req.getBrandColor() : type.getDefaultBrandColor())
-                .secondaryColor(req.getSecondaryColor() != null ? req.getSecondaryColor() : type.getDefaultSecondaryColor())
+                .brandColor(requestedBrand != null ? requestedBrand : type.getDefaultBrandColor())
+                .secondaryColor(requestedSecondary != null ? requestedSecondary : type.getDefaultSecondaryColor())
                 .subscriptionTier(tier)
                 .billingCycle(req.getBillingCycle() != null ? req.getBillingCycle().toUpperCase(Locale.ROOT) : "MONTHLY")
                 .billingEmail(OrganizationAccessGuard.trimOrNull(req.getBillingEmail()))
@@ -292,6 +322,9 @@ public class OrganizationService {
         String code = req.getInviteCode().trim().toUpperCase(Locale.ROOT);
         Organization found = organizationRepository.findByInviteCodeIgnoreCase(code)
                 .orElseThrow(() -> new ResourceNotFoundException("Código de club o empresa no encontrado"));
+        if (Boolean.TRUE.equals(found.getIsDemo())) {
+            throw new ForbiddenException("No es posible unirse a un entorno demo mediante código de invitación.");
+        }
         return joinOrganizationLocked(user, found.getId(), req.getDepartment());
     }
 
@@ -323,13 +356,30 @@ public class OrganizationService {
                             "Tu membresía anterior fue suspendida, vencida o dada de baja. Contacta con la dirección del club para reactivarla.");
                 }
                 checkSeatCapForNewMember(org);
-                MembershipStatus nextStatus = Boolean.TRUE.equals(org.getRequireJoinApproval())
-                        ? MembershipStatus.PENDING : MembershipStatus.ACTIVE;
+                LocalDate today = LocalDate.now();
+                LocalDate priorRenewal = existing.getRenewalDate();
+                boolean hadExpiredTerm = priorRenewal != null && priorRenewal.isBefore(today);
+                boolean wasTrialPlan = existing.getPlanName() != null
+                        && existing.getPlanName().toLowerCase(Locale.ROOT).contains("prueba");
+
+                // H-2: NEVER extend renewalDate beyond existing expiry, NEVER upgrade TRIAL -> ACTIVE, NEVER overwrite original joinedAt!
+                MembershipStatus nextStatus;
+                if (Boolean.TRUE.equals(org.getRequireJoinApproval())) {
+                    nextStatus = MembershipStatus.PENDING;
+                } else if (hadExpiredTerm) {
+                    nextStatus = MembershipStatus.EXPIRED;
+                } else if (wasTrialPlan) {
+                    nextStatus = MembershipStatus.TRIAL;
+                } else {
+                    nextStatus = MembershipStatus.ACTIVE;
+                }
                 existing.setMembershipStatus(nextStatus);
                 existing.setRole(OrganizationRole.MEMBER);
                 existing.setDepartment(OrganizationAccessGuard.trimOrNull(department));
-                existing.setRenewalDate(LocalDate.now().plusMonths(1));
-                existing.setJoinedAt(LocalDateTime.now());
+                existing.setPassToken(generateToken(16));
+                if (priorRenewal == null) {
+                    existing.setRenewalDate(today);
+                }
                 existing = memberRepository.save(existing);
             }
             // Existing EXPIRED / PAUSED / PENDING / ACTIVE / TRIAL members are returned WITHOUT self-reactivating!
@@ -383,16 +433,21 @@ public class OrganizationService {
         long checkInsToday = checkInRepository.countSince(orgId, LocalDate.now().atStartOfDay());
         int occupancyPct = computeOccupancyPct(occupancy, org.getMaxCapacity());
 
-        List<GymClass> classes = classRepository
-                .findByOrganizationIdAndCancelledFalseAndStartTimeAfterOrderByStartTimeAsc(orgId, now.minusHours(4));
-        List<GymClassDTO> classDTOs = mapClasses(classes, user.getId());
+        // C-3: Redact club schedule, announcements, leaderboard, and coaching plan for PENDING/PAUSED/EXPIRED members!
+        boolean canAccessClubContent = myMember.getMembershipStatus().canCheckIn();
+        List<GymClassDTO> classDTOs = List.of();
+        List<ClubAnnouncementDTO> announcements = List.of();
+        List<ClubLeaderboardEntryDTO> leaderboard = List.of();
+        MyCoachingPlanDTO myPlan = null;
 
-        List<ClubAnnouncementDTO> announcements = announcementRepository
-                .findTop15ByOrganizationIdOrderByPinnedDescCreatedAtDesc(orgId).stream()
-                .map(OrganizationService::toAnnouncementDTO).toList();
-
-        List<ClubLeaderboardEntryDTO> leaderboard = buildLeaderboard(orgId, user.getId(), now.minusDays(30));
-        MyCoachingPlanDTO myPlan = coachingCrmService.getMyPlanOrNull(myMember);
+        if (canAccessClubContent) {
+            List<GymClass> classes = classRepository
+                    .findByOrganizationIdAndCancelledFalseAndStartTimeAfterOrderByStartTimeAsc(orgId, now.minusHours(4));
+            classDTOs = mapClasses(classes, user.getId());
+            announcements = announcementService.listVisibleForMember(myMember, 15);
+            leaderboard = buildLeaderboard(orgId, user.getId(), now.minusDays(30));
+            myPlan = coachingCrmService.getMyPlanOrNull(myMember);
+        }
 
         return OrganizationDetailDTO.builder()
                 .organization(toSummaryDTO(org, myMember, memberCount, occupancy))
@@ -410,6 +465,7 @@ public class OrganizationService {
         OrganizationMember actor = accessGuard.requireStaff(orgId, user.getId());
         Organization org = actor.getOrganization();
         boolean canSeeFinancials = actor.getRole().canManageBillingAndSettings();
+        boolean hasChurnRadar = org.effectiveSubscriptionTier().includes(OrganizationFeature.CHURN_RADAR);
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime thirtyDaysAgo = now.minusDays(30);
@@ -422,6 +478,7 @@ public class OrganizationService {
         Map<Long, LocalDateTime> lastWorkoutEver = loadLastWorkoutMap(userIds);
         Map<Long, CheckInStats> checkInStats = loadCheckInStats(orgId, thirtyDaysAgo);
         Map<Long, LocalDateTime> lastCheckInEver = loadLastCheckInEverMap(orgId);
+        Map<Long, LocalDateTime> openCheckInsByUser = loadActiveOpenCheckInsMap(orgId, occupancySince);
         Map<Long, Integer> formScoreMap = loadAvgFormScores(userIds, thirtyDaysAgo);
         Map<Long, StreakDTO> streakMap = streakService.getStreaks(userIds);
 
@@ -430,6 +487,7 @@ public class OrganizationService {
         long activeInLast14Days = 0;
         double estimatedMrr = 0.0;
         double mrrAtRisk = 0.0;
+        double recoverableExpiredMrr = 0.0;
         int formScoreSum = 0;
         int formScoreCount = 0;
 
@@ -447,6 +505,9 @@ public class OrganizationService {
                 trialMembers++;
             } else if (m.getMembershipStatus() == MembershipStatus.EXPIRED) {
                 expiredMembers++;
+                if (!isStaffRole) {
+                    recoverableExpiredMrr += m.getMonthlyPriceEur();
+                }
             }
 
             if (!isStaffRole && m.getMembershipStatus() != MembershipStatus.PENDING) {
@@ -472,23 +533,26 @@ public class OrganizationService {
             }
 
             ChurnEvaluation churn = evaluateChurnRisk(m, daysInactive, ws.sessions + cs.checkIns, now);
-            // Unified at-risk definition (score >= 50, excluding staff)
+            // P1-2: Separate mrrAtRiskEur (strictly ACTIVE + PAUSED at-risk, <= estimatedMrrEur) from recoverableExpiredMrrEur!
             if (!isStaffRole && churn.score >= 50
                     && (m.getMembershipStatus() == MembershipStatus.ACTIVE
-                    || m.getMembershipStatus() == MembershipStatus.PAUSED
-                    || m.getMembershipStatus() == MembershipStatus.EXPIRED)) {
+                    || m.getMembershipStatus() == MembershipStatus.PAUSED)) {
                 mrrAtRisk += m.getMonthlyPriceEur();
             }
 
-            memberDTOs.add(buildMemberDTO(m, canSeeFinancials, lastActivity, ws.sessions, cs.checkIns,
-                    avgForm, streakMap.get(uid).getCurrentStreak(), daysInactive, churn));
+            LocalDateTime checkedInSince = openCheckInsByUser.get(uid);
+            memberDTOs.add(buildMemberDTO(m, canSeeFinancials, hasChurnRadar, lastActivity, ws.sessions, cs.checkIns,
+                    avgForm, streakMap.get(uid).getCurrentStreak(), daysInactive, churn, checkedInSince));
         }
 
-        // Unified at-risk radar: strictly non-staff members with churnRiskScore >= 50
-        List<OrganizationMemberDTO> atRiskMembers = memberDTOs.stream()
-                .filter(m -> !m.getRole().canManageOperations() && m.getChurnRiskScore() != null && m.getChurnRiskScore() >= 50)
-                .sorted(Comparator.comparing(OrganizationMemberDTO::getChurnRiskScore).reversed())
-                .toList();
+        // Unified at-risk radar: gated on CHURN_RADAR (PRO), strictly non-staff members with churnRiskScore >= 50
+        List<OrganizationMemberDTO> atRiskMembers = hasChurnRadar
+                ? memberDTOs.stream()
+                        .filter(m -> !m.getRole().canManageOperations()
+                                && m.getChurnRiskScore() != null && m.getChurnRiskScore() >= 50)
+                        .sorted(Comparator.comparing(OrganizationMemberDTO::getChurnRiskScore).reversed())
+                        .toList()
+                : List.of();
 
         long liveOccupancy = checkInRepository.countActiveOccupancy(orgId, occupancySince);
         int occupancyPct = computeOccupancyPct(liveOccupancy, org.getMaxCapacity());
@@ -525,6 +589,8 @@ public class OrganizationService {
         long activeStaffSeats = memberRepository.countActiveStaffSeats(orgId);
         long childSites = organizationRepository.countByParentOrganizationId(orgId);
 
+        double boundedMrrAtRisk = Math.min(estimatedMrr, mrrAtRisk);
+
         return B2bDashboardDTO.builder()
                 .organization(toSummaryDTO(org, actor, total, liveOccupancy))
                 .totalMembers(total)
@@ -532,7 +598,8 @@ public class OrganizationService {
                 .trialMembers(trialMembers)
                 .expiredMembers(expiredMembers)
                 .estimatedMrrEur(canSeeFinancials ? OrganizationAccessGuard.round1(estimatedMrr) : null)
-                .mrrAtRiskEur(canSeeFinancials ? OrganizationAccessGuard.round1(mrrAtRisk) : null)
+                .mrrAtRiskEur(canSeeFinancials && hasChurnRadar ? OrganizationAccessGuard.round1(boundedMrrAtRisk) : null)
+                .recoverableExpiredMrrEur(canSeeFinancials ? OrganizationAccessGuard.round1(recoverableExpiredMrr) : null)
                 .saasPlanMonthlyEur(canSeeFinancials ? org.getSubscriptionTier().getMonthlySaaSPriceEur() : null)
                 .liveOccupancy(liveOccupancy)
                 .occupancyPercent(occupancyPct)
@@ -541,7 +608,7 @@ public class OrganizationService {
                 .retentionRatePct(retentionPct)
                 .activeParticipationPct(participationPct)
                 .avgVerifiedFormScore(formScoreCount > 0 ? Math.round((float) formScoreSum / formScoreCount) : null)
-                .atRiskCount(atRiskMembers.size())
+                .atRiskCount(hasChurnRadar ? atRiskMembers.size() : 0L)
                 .activeMemberSeats(activeMemberSeats)
                 .maxMemberSeats(effectiveTier.getMaxMembers())
                 .activeStaffSeats(activeStaffSeats)
@@ -559,39 +626,64 @@ public class OrganizationService {
 
     @Transactional
     public CheckInResultDTO checkIn(User actor, Long orgId, CheckInRequest req) {
-        OrganizationMember actorMember = accessGuard.requireMember(orgId, actor.getId());
-        Organization org = actorMember.getOrganization();
+        boolean hasPassCode = req != null && req.getPassCode() != null && !req.getPassCode().isBlank();
+        boolean hasOtherUser = req != null && req.getMemberUserId() != null && !req.getMemberUserId().equals(actor.getId());
+        OrganizationMember actorMember;
+        Organization org;
+        boolean actorIsStaff;
         OrganizationMember target;
         String method;
 
-        if (req != null && req.getPassCode() != null && !req.getPassCode().isBlank()) {
-            if (!actorMember.getRole().canManageOperations() || !actorMember.getMembershipStatus().isStaffOperational()) {
-                throw new ForbiddenException("Solo el personal activo del club puede validar pases de otros socios.");
-            }
-            String token = extractPassToken(req.getPassCode());
-            target = memberRepository.findByOrganizationIdAndPassToken(orgId, token)
+        if (!hasPassCode && !hasOtherUser) {
+            // Lock actor's own OrganizationMember row FIRST (avoids Hibernate L1 stale-read before FOR UPDATE!)
+            target = memberRepository.findByOrganizationIdAndUserIdForUpdate(orgId, actor.getId())
                     .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
-                    .orElseThrow(() -> new ResourceNotFoundException("Pase QR no reconocido en este club."));
-            method = sanitizeStaffMethod(req.getMethod(), "QR");
-        } else if (req != null && req.getMemberUserId() != null && !req.getMemberUserId().equals(actor.getId())) {
-            if (!actorMember.getRole().canManageOperations() || !actorMember.getMembershipStatus().isStaffOperational()) {
-                throw new ForbiddenException("Solo el personal activo del club puede fichar a otros socios.");
+                    .orElseThrow(() -> new ForbiddenException("No perteneces a esta organización."));
+            actorMember = target;
+            org = actorMember.getOrganization();
+            actorIsStaff = actorMember.getRole().canManageOperations()
+                    && actorMember.getMembershipStatus().isStaffOperational();
+            if (Boolean.FALSE.equals(org.getAllowSelfCheckIn())) {
+                throw new ForbiddenException("El auto check-in está desactivado en este club. Valida tu Pase QR en recepción.");
             }
-            target = memberRepository.findByOrganizationIdAndUserId(orgId, req.getMemberUserId())
-                    .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
-                    .orElseThrow(() -> new ResourceNotFoundException("Socio no encontrado en esta organización."));
-            method = sanitizeStaffMethod(req.getMethod(), "MANUAL");
-        } else {
-            target = actorMember;
             // Server-controlled method on self check-in (cannot spoof QR/KIOSK)
             method = "SELF";
+        } else {
+            actorMember = accessGuard.requireMember(orgId, actor.getId());
+            org = actorMember.getOrganization();
+            actorIsStaff = actorMember.getRole().canManageOperations()
+                    && actorMember.getMembershipStatus().isStaffOperational();
+            if (hasPassCode) {
+                if (!actorIsStaff) {
+                    throw new ForbiddenException("Solo el personal activo del club puede validar pases de otros socios.");
+                }
+                String token = extractPassToken(req.getPassCode());
+                // Lock target OrganizationMember FOR UPDATE to prevent concurrent anti-passback race!
+                target = memberRepository.findByOrganizationIdAndPassTokenForUpdate(orgId, token)
+                        .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
+                        .orElseThrow(() -> new ResourceNotFoundException("Pase QR no reconocido en este club."));
+                method = sanitizeStaffMethod(req.getMethod(), "QR");
+            } else {
+                if (!actorIsStaff) {
+                    throw new ForbiddenException("Solo el personal activo del club puede fichar a otros socios.");
+                }
+                target = memberRepository.findByOrganizationIdAndUserIdForUpdate(orgId, req.getMemberUserId())
+                        .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
+                        .orElseThrow(() -> new ResourceNotFoundException("Socio no encontrado en esta organización."));
+                method = sanitizeStaffMethod(req.getMethod(), "MANUAL");
+            }
         }
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime occupancySince = now.minusMinutes(OCCUPANCY_WINDOW_MINUTES);
         int streak = streakService.getStreak(target.getUser().getId()).getCurrentStreak();
-        ChurnEvaluation churn = evaluateSingleMemberChurn(orgId, target, now);
-        String churnAlert = ("HIGH".equals(churn.level) || "CRITICAL".equals(churn.level))
+
+        // C-2: NEVER expose churnRiskLevel/churnAlert on SELF check-in, and gate staff kiosk churnAlert on CHURN_RADAR!
+        boolean showChurnAlert = !"SELF".equals(method) && actorIsStaff
+                && org.effectiveSubscriptionTier().includes(OrganizationFeature.CHURN_RADAR);
+        ChurnEvaluation churn = showChurnAlert ? evaluateSingleMemberChurn(orgId, target, now) : null;
+        String churnLevel = churn != null ? churn.level : null;
+        String churnAlert = (churn != null && ("HIGH".equals(churn.level) || "CRITICAL".equals(churn.level)))
                 ? "¡Bienvenida prioritaria! " + churn.reason : null;
 
         if (!target.getMembershipStatus().canCheckIn()) {
@@ -613,15 +705,56 @@ public class OrganizationService {
                     .occupancyPercent(occPct)
                     .capacityWarning(occPct >= 85)
                     .currentStreak(streak)
-                    .churnRiskLevel(churn.level)
+                    .churnRiskLevel(churnLevel)
                     .churnAlert(churnAlert)
+                    .waiverRequired(false)
+                    .parqClearanceStatus(target.getParqClearanceStatus())
                     .build();
         }
 
-        // 5-minute duplicate-scan anti-passback
-        List<GymCheckIn> recentOpen = checkInRepository.findRecentOpenCheckIns(
+        // Enterprise #1: Digital Waiver & PAR-Q+ access gate (with audited staff override)
+        if (Boolean.TRUE.equals(org.getRequireWaiverForAccess()) && !waiverService.hasValidWaiverClearance(org, target)) {
+            boolean staffOverride = actorIsStaff && !"SELF".equals(method)
+                    && req != null && Boolean.TRUE.equals(req.getOverrideWaiver());
+            if (!staffOverride) {
+                long occ = checkInRepository.countActiveOccupancy(orgId, occupancySince);
+                int occPct = computeOccupancyPct(occ, org.getMaxCapacity());
+                String reasonMsg = "MEDICAL_REVIEW_REQUIRED".equalsIgnoreCase(target.getParqClearanceStatus())
+                        ? "Acceso retenido: cuestionario PAR-Q+ pendiente de revisión médica por dirección."
+                        : "Acceso retenido: firma obligatoria de la exención digital y cuestionario PAR-Q+ pendiente.";
+                return CheckInResultDTO.builder()
+                        .accessGranted(false)
+                        .action("WAIVER_REQUIRED")
+                        .alreadyCheckedIn(false)
+                        .message(reasonMsg)
+                        .memberUserId(target.getUser().getId())
+                        .memberName(OrganizationAccessGuard.displayName(target.getUser()))
+                        .planName(target.getPlanName())
+                        .membershipStatus(target.getMembershipStatus())
+                        .method(method)
+                        .checkedInAt(now)
+                        .currentOccupancy(occ)
+                        .maxCapacity(org.getMaxCapacity())
+                        .occupancyPercent(occPct)
+                        .capacityWarning(occPct >= 85)
+                        .currentStreak(streak)
+                        .churnRiskLevel(churnLevel)
+                        .churnAlert(churnAlert)
+                        .waiverRequired(true)
+                        .parqClearanceStatus(target.getParqClearanceStatus())
+                        .build();
+            }
+            auditService.record(org, actor, "KIOSK_WAIVER_OVERRIDDEN", "MEMBER", target.getUser().getId(),
+                    "Anulación manual de bloqueo por exención digital/PAR-Q+ para "
+                            + OrganizationAccessGuard.displayName(target.getUser()),
+                    Map.of("method", method, "parqStatus",
+                            target.getParqClearanceStatus() != null ? target.getParqClearanceStatus() : "PENDING"));
+        }
+
+        // P0-7: 5-minute anti-passback regardless of checkedOutAt (blocks 0-second check-out -> check-in farming!)
+        List<GymCheckIn> recentAny = checkInRepository.findRecentAnyCheckIns(
                 orgId, target.getUser().getId(), now.minusMinutes(ANTI_PASSBACK_MINUTES));
-        if (!recentOpen.isEmpty()) {
+        if (!recentAny.isEmpty()) {
             long occ = checkInRepository.countActiveOccupancy(orgId, occupancySince);
             int occPct = computeOccupancyPct(occ, org.getMaxCapacity());
             return CheckInResultDTO.builder()
@@ -634,16 +767,53 @@ public class OrganizationService {
                     .memberName(OrganizationAccessGuard.displayName(target.getUser()))
                     .planName(target.getPlanName())
                     .membershipStatus(target.getMembershipStatus())
-                    .method(recentOpen.get(0).getMethod())
-                    .checkedInAt(recentOpen.get(0).getCheckedInAt())
+                    .method(recentAny.get(0).getMethod())
+                    .checkedInAt(recentAny.get(0).getCheckedInAt())
                     .currentOccupancy(occ)
                     .maxCapacity(org.getMaxCapacity())
                     .occupancyPercent(occPct)
                     .capacityWarning(occPct >= 85)
                     .currentStreak(streak)
-                    .churnRiskLevel(churn.level)
+                    .churnRiskLevel(churnLevel)
                     .churnAlert(churnAlert)
+                    .waiverRequired(false)
+                    .parqClearanceStatus(target.getParqClearanceStatus())
                     .build();
+        }
+
+        // P0-7: Additional SELF check-in abuse guards (90m duplicate window + max 2 SELF check-ins/day)
+        if ("SELF".equals(method)) {
+            List<GymCheckIn> recentSelf = checkInRepository.findRecentSelfCheckIns(
+                    orgId, target.getUser().getId(), occupancySince);
+            if (!recentSelf.isEmpty()) {
+                long occ = checkInRepository.countActiveOccupancy(orgId, occupancySince);
+                int occPct = computeOccupancyPct(occ, org.getMaxCapacity());
+                return CheckInResultDTO.builder()
+                        .accessGranted(true)
+                        .action("ALREADY_CHECKED_IN")
+                        .alreadyCheckedIn(true)
+                        .message("Ya registraste una auto-entrada en los últimos 90 minutos.")
+                        .memberUserId(target.getUser().getId())
+                        .memberName(OrganizationAccessGuard.displayName(target.getUser()))
+                        .planName(target.getPlanName())
+                        .membershipStatus(target.getMembershipStatus())
+                        .method("SELF")
+                        .checkedInAt(recentSelf.get(0).getCheckedInAt())
+                        .currentOccupancy(occ)
+                        .maxCapacity(org.getMaxCapacity())
+                        .occupancyPercent(occPct)
+                        .capacityWarning(occPct >= 85)
+                        .currentStreak(streak)
+                        .waiverRequired(false)
+                        .parqClearanceStatus(target.getParqClearanceStatus())
+                        .build();
+            }
+            long selfToday = checkInRepository.countSelfCheckInsSince(
+                    orgId, target.getUser().getId(), LocalDate.now().atStartOfDay());
+            if (selfToday >= MAX_SELF_CHECKINS_PER_DAY) {
+                throw new BadRequestException("Has alcanzado el límite de " + MAX_SELF_CHECKINS_PER_DAY
+                        + " auto check-ins diarios. Valida tu Pase QR en recepción si vuelves a entrar.");
+            }
         }
 
         GymCheckIn checkIn = GymCheckIn.builder()
@@ -653,14 +823,19 @@ public class OrganizationService {
                 .method(method)
                 .checkedInAt(now)
                 .build();
-        checkInRepository.save(checkIn);
+        checkInRepository.saveAndFlush(checkIn);
+
+        // Update write-path org check-in challenge progress (strictly zero GET writes!)
+        challengeService.updateProgressForCheckIn(orgId, target.getUser().getId());
 
         long occ = checkInRepository.countActiveOccupancy(orgId, occupancySince);
         int occPct = computeOccupancyPct(occ, org.getMaxCapacity());
 
-        publishOrgEventAfterCommit(orgId, "CHECK_IN",
+        publishStaffEventAfterCommit(orgId, "CHECK_IN",
                 OrganizationAccessGuard.displayName(target.getUser()) + " fichó entrada",
                 actor.getId(), target.getUser().getId(), occ, occPct);
+        publishPublicEventAfterCommit(orgId, "OCCUPANCY_UPDATED",
+                "Aforo actualizado", null, occ, occPct);
 
         return CheckInResultDTO.builder()
                 .accessGranted(true)
@@ -678,34 +853,51 @@ public class OrganizationService {
                 .occupancyPercent(occPct)
                 .capacityWarning(occPct >= 85)
                 .currentStreak(streak)
-                .churnRiskLevel(churn.level)
+                .churnRiskLevel(churnLevel)
                 .churnAlert(churnAlert)
+                .waiverRequired(false)
+                .parqClearanceStatus(target.getParqClearanceStatus())
                 .build();
     }
 
     @Transactional
     public CheckInResultDTO checkOut(User actor, Long orgId, CheckInRequest req) {
-        OrganizationMember actorMember = accessGuard.requireMember(orgId, actor.getId());
-        Organization org = actorMember.getOrganization();
+        boolean hasPassCode = req != null && req.getPassCode() != null && !req.getPassCode().isBlank();
+        boolean hasOtherUser = req != null && req.getMemberUserId() != null && !req.getMemberUserId().equals(actor.getId());
+        OrganizationMember actorMember;
+        Organization org;
         OrganizationMember target;
 
-        if (req != null && req.getPassCode() != null && !req.getPassCode().isBlank()) {
-            if (!actorMember.getRole().canManageOperations() || !actorMember.getMembershipStatus().isStaffOperational()) {
-                throw new ForbiddenException("Solo el personal activo del club puede registrar salidas de otros socios.");
-            }
-            String token = extractPassToken(req.getPassCode());
-            target = memberRepository.findByOrganizationIdAndPassToken(orgId, token)
+        if (!hasPassCode && !hasOtherUser) {
+            target = memberRepository.findByOrganizationIdAndUserIdForUpdate(orgId, actor.getId())
                     .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
-                    .orElseThrow(() -> new ResourceNotFoundException("Pase QR no reconocido en este club."));
-        } else if (req != null && req.getMemberUserId() != null && !req.getMemberUserId().equals(actor.getId())) {
-            if (!actorMember.getRole().canManageOperations() || !actorMember.getMembershipStatus().isStaffOperational()) {
-                throw new ForbiddenException("Solo el personal activo del club puede registrar salidas de otros socios.");
+                    .orElseThrow(() -> new ForbiddenException("No perteneces a esta organización."));
+            actorMember = target;
+            org = actorMember.getOrganization();
+            if (!actorMember.getMembershipStatus().canCheckIn()) {
+                throw new ForbiddenException("Tu membresía no está activa para registrar salidas.");
             }
-            target = memberRepository.findByOrganizationIdAndUserId(orgId, req.getMemberUserId())
-                    .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
-                    .orElseThrow(() -> new ResourceNotFoundException("Socio no encontrado en esta organización."));
         } else {
-            target = actorMember;
+            actorMember = accessGuard.requireMember(orgId, actor.getId());
+            org = actorMember.getOrganization();
+            boolean actorIsStaff = actorMember.getRole().canManageOperations()
+                    && actorMember.getMembershipStatus().isStaffOperational();
+            if (hasPassCode) {
+                if (!actorIsStaff) {
+                    throw new ForbiddenException("Solo el personal activo del club puede registrar salidas de otros socios.");
+                }
+                String token = extractPassToken(req.getPassCode());
+                target = memberRepository.findByOrganizationIdAndPassTokenForUpdate(orgId, token)
+                        .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
+                        .orElseThrow(() -> new ResourceNotFoundException("Pase QR no reconocido en este club."));
+            } else {
+                if (!actorIsStaff) {
+                    throw new ForbiddenException("Solo el personal activo del club puede registrar salidas de otros socios.");
+                }
+                target = memberRepository.findByOrganizationIdAndUserIdForUpdate(orgId, req.getMemberUserId())
+                        .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
+                        .orElseThrow(() -> new ResourceNotFoundException("Socio no encontrado en esta organización."));
+            }
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -715,9 +907,13 @@ public class OrganizationService {
         int occPct = computeOccupancyPct(occ, org.getMaxCapacity());
         int streak = streakService.getStreak(target.getUser().getId()).getCurrentStreak();
 
-        publishOrgEventAfterCommit(orgId, "CHECK_OUT",
-                OrganizationAccessGuard.displayName(target.getUser()) + " registró salida",
-                actor.getId(), target.getUser().getId(), occ, occPct);
+        if (closed > 0) {
+            publishStaffEventAfterCommit(orgId, "CHECK_OUT",
+                    OrganizationAccessGuard.displayName(target.getUser()) + " registró salida",
+                    actor.getId(), target.getUser().getId(), occ, occPct);
+            publishPublicEventAfterCommit(orgId, "OCCUPANCY_UPDATED",
+                    "Aforo actualizado", null, occ, occPct);
+        }
 
         return CheckInResultDTO.builder()
                 .accessGranted(true)
@@ -737,6 +933,8 @@ public class OrganizationService {
                 .occupancyPercent(occPct)
                 .capacityWarning(occPct >= 85)
                 .currentStreak(streak)
+                .waiverRequired(false)
+                .parqClearanceStatus(target.getParqClearanceStatus())
                 .build();
     }
 
@@ -770,8 +968,8 @@ public class OrganizationService {
                 .build();
         gymClass = classRepository.save(gymClass);
 
-        publishOrgEventAfterCommit(orgId, "CLASS_CREATED", "Nueva clase: " + gymClass.getTitle(),
-                actor.getId(), gymClass.getId(), null, null);
+        publishPublicEventAfterCommit(orgId, "CLASS_CREATED", "Nueva clase: " + gymClass.getTitle(),
+                gymClass.getId(), null, null);
         return mapClasses(List.of(gymClass), actor.getId()).get(0);
     }
 
@@ -860,9 +1058,9 @@ public class OrganizationService {
         }
         List<GymClass> saved = classRepository.saveAllAndFlush(toSave);
 
-        publishOrgEventAfterCommit(orgId, "RECURRING_CLASSES_CREATED",
+        publishPublicEventAfterCommit(orgId, "RECURRING_CLASSES_CREATED",
                 "Serie programada: " + saved.size() + " sesiones de " + title,
-                actor.getId(), saved.get(0).getId(), null, null);
+                saved.get(0).getId(), null, null);
 
         return mapClasses(saved, actor.getId());
     }
@@ -897,7 +1095,7 @@ public class OrganizationService {
         booking.setAttendanceMarkedByUserId(actor.getId());
         bookingRepository.saveAndFlush(booking);
 
-        publishOrgEventAfterCommit(orgId, "CLASS_ATTENDANCE_MARKED",
+        publishStaffEventAfterCommit(orgId, "CLASS_ATTENDANCE_MARKED",
                 "Asistencia registrada (" + nextStatus.name() + ") en " + gymClass.getTitle(),
                 actor.getId(), classId, null, null);
 
@@ -979,8 +1177,8 @@ public class OrganizationService {
         gymClass.setCancelled(true);
         classRepository.save(gymClass);
 
-        publishOrgEventAfterCommit(orgId, "CLASS_CANCELLED", "Clase cancelada: " + gymClass.getTitle(),
-                actor.getId(), classId, null, null);
+        publishPublicEventAfterCommit(orgId, "CLASS_CANCELLED", "Clase cancelada: " + gymClass.getTitle(),
+                classId, null, null);
     }
 
     @Transactional
@@ -1017,9 +1215,10 @@ public class OrganizationService {
         booking.setAttendanceMarkedByUserId(null);
         bookingRepository.save(booking);
 
-        publishOrgEventAfterCommit(orgId, "CLASS_BOOKED",
+        publishStaffEventAfterCommit(orgId, "CLASS_BOOKED",
                 OrganizationAccessGuard.displayName(user) + " reservó " + gymClass.getTitle(),
                 user.getId(), classId, null, null);
+        publishPublicEventAfterCommit(orgId, "SCHEDULE_UPDATED", "Horario actualizado", classId, null, null);
         return mapClasses(List.of(gymClass), user.getId()).get(0);
     }
 
@@ -1047,9 +1246,10 @@ public class OrganizationService {
             promoteNextEligibleWaitlist(orgId, gymClass);
         }
 
-        publishOrgEventAfterCommit(orgId, "BOOKING_CANCELLED",
+        publishStaffEventAfterCommit(orgId, "BOOKING_CANCELLED",
                 OrganizationAccessGuard.displayName(user) + " liberó plaza en " + gymClass.getTitle(),
                 user.getId(), classId, null, null);
+        publishPublicEventAfterCommit(orgId, "SCHEDULE_UPDATED", "Horario actualizado", classId, null, null);
         return mapClasses(List.of(gymClass), user.getId()).get(0);
     }
 
@@ -1076,38 +1276,24 @@ public class OrganizationService {
 
     @Transactional
     public ClubAnnouncementDTO createAnnouncement(User actor, Long orgId, CreateAnnouncementRequest req) {
-        OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
-        ClubAnnouncement ann = ClubAnnouncement.builder()
-                .organization(staff.getOrganization())
-                .author(actor)
-                .title(req.getTitle().trim())
-                .content(req.getContent().trim())
-                .category(req.getCategory() != null && !req.getCategory().isBlank()
-                        ? req.getCategory().trim().toUpperCase(Locale.ROOT) : "GENERAL")
-                .pinned(Boolean.TRUE.equals(req.getPinned()))
-                .createdAt(LocalDateTime.now())
-                .build();
-        ann = announcementRepository.save(ann);
-
-        publishOrgEventAfterCommit(orgId, "ANNOUNCEMENT_CREATED", "Nuevo aviso: " + ann.getTitle(),
-                actor.getId(), ann.getId(), null, null);
-        return toAnnouncementDTO(ann);
+        return announcementService.createAnnouncement(actor, orgId, req, null);
     }
 
     // ------------------------------------------------------------------ Member Management, Removal & Ownership Transfer
 
     @Transactional
     public OrganizationMemberDTO updateMember(User actor, Long orgId, Long memberUserId, UpdateMemberRequest req) {
+        // Acquire Organization FOR UPDATE BEFORE RBAC checks so concurrent role/status/seat checks never read stale state!
+        Organization org = organizationRepository.findByIdForUpdate(orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
         OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
-        Organization org = (req.getRole() != null || req.getMembershipStatus() != null)
-                ? organizationRepository.findByIdForUpdate(orgId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"))
-                : staff.getOrganization();
         OrganizationMember target = memberRepository.findByOrganizationIdAndUserId(orgId, memberUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Miembro no encontrado"));
 
-        if (target.getMembershipStatus() == MembershipStatus.LEFT && req.getMembershipStatus() == null) {
-            throw new ResourceNotFoundException("Miembro dado de baja; especifica un estado activo para reactivarlo.");
+        // C-4: FORBID staff from directly transitioning LEFT -> ACTIVE (require user-initiated rejoin!)
+        if (target.getMembershipStatus() == MembershipStatus.LEFT) {
+            throw new BadRequestException(
+                    "No se puede reactivar directamente un miembro dado de baja (LEFT); el usuario debe volver a unirse por iniciativa propia.");
         }
 
         boolean isSelf = target.getUser().getId().equals(actor.getId());
@@ -1178,8 +1364,16 @@ public class OrganizationService {
         boolean demotedFromStaff = prevRole.canManageOperations() && !nextRole.canManageOperations();
         target.setRole(nextRole);
         if (req.getMembershipStatus() != null) {
-            if (SUSPENDED_SENTINEL_DATE.equals(target.getRenewalDate()) && nextStatus.canCheckIn()) {
-                target.setRenewalDate(LocalDate.now().plusMonths(1));
+            LocalDate today = LocalDate.now();
+            boolean reactivatingFromInactive = (prevStatus == MembershipStatus.EXPIRED
+                    || prevStatus == MembershipStatus.PAUSED
+                    || prevStatus == MembershipStatus.PENDING)
+                    && nextStatus.canCheckIn();
+            if (reactivatingFromInactive && req.getRenewalDate() == null
+                    && (target.getRenewalDate() == null || !target.getRenewalDate().isAfter(today))) {
+                target.setRenewalDate(nextStatus == MembershipStatus.TRIAL
+                        ? today.plusDays(TRIAL_DURATION_DAYS)
+                        : today.plusMonths(1));
             }
             target.setMembershipStatus(nextStatus);
         }
@@ -1195,12 +1389,22 @@ public class OrganizationService {
             target = memberRepository.findByOrganizationIdAndUserId(orgId, memberUserId).orElse(target);
         }
 
+        if (prevRole != nextRole || prevStatus != nextStatus || req.getMonthlyPriceEur() != null) {
+            auditService.record(org, actor, "MEMBER_UPDATED", "MEMBER", memberUserId,
+                    "Actualizado " + OrganizationAccessGuard.displayName(target.getUser())
+                            + " (" + prevRole + "/" + prevStatus + " -> " + nextRole + "/" + nextStatus + ")",
+                    Map.of("prevRole", prevRole.name(), "nextRole", nextRole.name(),
+                            "prevStatus", prevStatus.name(), "nextStatus", nextStatus.name()));
+        }
+
         // Return single built DTO directly (no full B2B dashboard N+1 or self-demotion 403!)
-        return buildSingleMemberDTO(orgId, target, canSeeFinancials);
+        return buildSingleMemberDTO(org, target, canSeeFinancials);
     }
 
     @Transactional
     public void removeMember(User actor, Long orgId, Long memberUserId) {
+        Organization org = organizationRepository.findByIdForUpdate(orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         OrganizationMember target = memberRepository.findByOrganizationIdAndUserId(orgId, memberUserId)
                 .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
@@ -1219,23 +1423,33 @@ public class OrganizationService {
         boolean wasStaff = target.getRole().canManageOperations();
         cancelFutureBookingsForMember(orgId, memberUserId);
         checkInRepository.closeAllOpenCheckIns(orgId, memberUserId, LocalDateTime.now());
+        challengeParticipantRepository.deleteByOrganizationIdAndUserId(orgId, memberUserId);
 
+        // C-4: Revoke consent, rotate passToken, and wipe coach targets on removal!
         target.setRole(OrganizationRole.MEMBER);
         target.setAssignedCoach(null);
         target.setMembershipStatus(MembershipStatus.LEFT);
         target.setRenewalDate(SUSPENDED_SENTINEL_DATE);
+        target.setShareWellnessAggregate(false);
+        target.setShareWellnessWithCoach(false);
+        target.setPassToken(generateToken(16));
+        clearMemberCoachTargets(target);
         memberRepository.saveAndFlush(target);
 
         if (wasStaff) {
             memberRepository.clearAssignedCoach(orgId, memberUserId);
         }
+
+        auditService.record(org, actor, "MEMBER_REMOVED", "MEMBER", memberUserId,
+                "Dado de baja a " + OrganizationAccessGuard.displayName(target.getUser()),
+                Map.of("removedUserId", memberUserId));
     }
 
     @Transactional
     public OrganizationSummaryDTO transferOwnership(User actor, Long orgId, TransferOwnershipRequest req) {
-        OrganizationMember currentOwner = accessGuard.requireOwner(orgId, actor.getId());
         Organization org = organizationRepository.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
+        OrganizationMember currentOwner = accessGuard.requireOwner(orgId, actor.getId());
 
         if (req.getNewOwnerUserId().equals(actor.getId())) {
             throw new BadRequestException("Ya eres el propietario principal de esta organización.");
@@ -1243,6 +1457,16 @@ public class OrganizationService {
         OrganizationMember nextOwner = memberRepository.findByOrganizationIdAndUserId(orgId, req.getNewOwnerUserId())
                 .filter(m -> m.getMembershipStatus() == MembershipStatus.ACTIVE)
                 .orElseThrow(() -> new BadRequestException("El nuevo propietario debe ser un miembro activo de la organización."));
+
+        // Check staff seat quota when promoting MEMBER -> OWNER (current owner becomes ADMIN -> net +1 staff seat!)
+        if (!nextOwner.getRole().canManageOperations()) {
+            int maxStaff = org.effectiveSubscriptionTier().getMaxStaffSeats();
+            long currentStaff = memberRepository.countActiveStaffSeats(orgId);
+            if (currentStaff >= maxStaff) {
+                throw new BadRequestException("No hay plazas de personal disponibles (" + maxStaff
+                        + ") para promover a este socio a propietario manteniendo tu plaza de administrador.");
+            }
+        }
 
         org.setOwner(nextOwner.getUser());
         org.setUpdatedAt(LocalDateTime.now());
@@ -1253,6 +1477,10 @@ public class OrganizationService {
         memberRepository.save(nextOwner);
         memberRepository.save(currentOwner);
 
+        auditService.record(org, actor, "OWNERSHIP_TRANSFERRED", "MEMBER", nextOwner.getUser().getId(),
+                "Propiedad transferida a " + OrganizationAccessGuard.displayName(nextOwner.getUser()),
+                Map.of("previousOwnerId", actor.getId(), "newOwnerId", nextOwner.getUser().getId()));
+
         long count = memberRepository.countByOrganizationId(orgId);
         long occ = checkInRepository.countActiveOccupancy(orgId, LocalDateTime.now().minusMinutes(OCCUPANCY_WINDOW_MINUTES));
         return toSummaryDTO(org, currentOwner, count, occ);
@@ -1261,14 +1489,27 @@ public class OrganizationService {
     @Transactional
     public void sendRetentionOutreach(User actor, Long orgId, Long memberUserId, OutreachRequest req) {
         OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
+        Organization org = staff.getOrganization();
+        accessGuard.requireFeature(org, OrganizationFeature.CHURN_RADAR);
+
         OrganizationMember target = memberRepository.findByOrganizationIdAndUserId(orgId, memberUserId)
                 .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
                 .orElseThrow(() -> new ResourceNotFoundException("Miembro no encontrado"));
         if (memberUserId.equals(actor.getId())) {
             throw new BadRequestException("No puedes enviarte un mensaje de seguimiento a ti mismo.");
         }
+        if (target.getRole().canManageOperations()) {
+            throw new ForbiddenException("No se puede enviar seguimiento de retención a personal o dirección.");
+        }
+        if (target.getMembershipStatus() == MembershipStatus.PENDING) {
+            throw new BadRequestException("No se puede enviar seguimiento de retención a solicitudes pendientes.");
+        }
+        if (!staff.getRole().canManageBillingAndSettings()
+                && (target.getAssignedCoach() == null || !target.getAssignedCoach().getId().equals(actor.getId()))) {
+            throw new ForbiddenException("Solo dirección o el entrenador asignado pueden enviar seguimiento de retención a este socio.");
+        }
 
-        String prefix = "[" + staff.getOrganization().getName() + "] ";
+        String prefix = "[" + org.getName() + "] ";
         String content = prefix + req.getMessage().trim();
         if (content.length() > ChatService.MAX_MESSAGE_LENGTH) {
             content = content.substring(0, ChatService.MAX_MESSAGE_LENGTH);
@@ -1279,6 +1520,10 @@ public class OrganizationService {
 
         target.setLastOutreachAt(LocalDateTime.now());
         memberRepository.save(target);
+
+        auditService.record(org, actor, "RETENTION_OUTREACH_SENT", "MEMBER", memberUserId,
+                "Mensaje de retención enviado a " + OrganizationAccessGuard.displayName(target.getUser()),
+                Map.of("targetUserId", memberUserId));
     }
 
     @Transactional
@@ -1288,6 +1533,16 @@ public class OrganizationService {
         OrganizationMember target = memberRepository.findByOrganizationIdAndUserId(orgId, memberUserId)
                 .filter(m -> m.getMembershipStatus() != MembershipStatus.LEFT)
                 .orElseThrow(() -> new ResourceNotFoundException("Miembro no encontrado"));
+        if (target.getRole() != OrganizationRole.MEMBER) {
+            throw new ForbiddenException("Solo se pueden asignar rutinas de coaching a socios estándar del club.");
+        }
+        if (target.getMembershipStatus() == MembershipStatus.PENDING) {
+            throw new ForbiddenException("No se pueden asignar rutinas a solicitudes pendientes de aprobación.");
+        }
+        if (!staff.getRole().canManageBillingAndSettings()
+                && (target.getAssignedCoach() == null || !target.getAssignedCoach().getId().equals(actor.getId()))) {
+            throw new ForbiddenException("Solo dirección o el entrenador asignado pueden asignar rutinas a este socio.");
+        }
 
         Routine template = routineRepository.findById(req.getRoutineId())
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina plantilla no encontrada"));
@@ -1343,6 +1598,7 @@ public class OrganizationService {
                         .targetReps(re.getTargetReps())
                         .targetWeight(re.getTargetWeight())
                         .restSeconds(re.getRestSeconds())
+                        .supersetGroup(re.getSupersetGroup())
                         .notes(re.getNotes())
                         .build())
                 .collect(Collectors.toList());
@@ -1391,10 +1647,11 @@ public class OrganizationService {
 
     @Transactional
     public OrganizationSummaryDTO updateSubscription(User actor, Long orgId, UpdateSubscriptionRequest req) {
-        OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = organizationRepository.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
+        OrganizationMember owner = accessGuard.requireOwner(orgId, actor.getId());
 
+        SubscriptionTier prevTier = org.getSubscriptionTier();
         if (req.getSubscriptionTier() != null && req.getSubscriptionTier() != org.getSubscriptionTier()) {
             SubscriptionTier nextTier = req.getSubscriptionTier();
             if (!selfServeTierSwitching && nextTier.ordinal() > org.getSubscriptionTier().ordinal()) {
@@ -1419,6 +1676,22 @@ public class OrganizationService {
             }
             org.setSubscriptionTier(nextTier);
             org.setMaxMembers(nextTier.getMaxMembers());
+            if (org.getTrialTier() != null && nextTier.ordinal() >= org.getTrialTier().ordinal()) {
+                org.setTrialTier(null);
+            }
+        }
+
+        // Enforce CUSTOM_BRANDING (PRO) on non-default colors or custom tagline
+        boolean touchesCustomBranding = (req.getBrandColor() != null
+                && !req.getBrandColor().equalsIgnoreCase(org.getBrandColor())
+                && !req.getBrandColor().equalsIgnoreCase(org.getOrgType().getDefaultBrandColor()))
+                || (req.getSecondaryColor() != null
+                && !req.getSecondaryColor().equalsIgnoreCase(org.getSecondaryColor())
+                && !req.getSecondaryColor().equalsIgnoreCase(org.getOrgType().getDefaultSecondaryColor()))
+                || (req.getTagline() != null && OrganizationAccessGuard.trimOrNull(req.getTagline()) != null
+                && !Objects.equals(OrganizationAccessGuard.trimOrNull(req.getTagline()), org.getTagline()));
+        if (touchesCustomBranding) {
+            accessGuard.requireFeature(org, OrganizationFeature.CUSTOM_BRANDING);
         }
 
         if (req.getBillingCycle() != null) org.setBillingCycle(req.getBillingCycle().toUpperCase(Locale.ROOT));
@@ -1434,23 +1707,32 @@ public class OrganizationService {
             org.setIsPublicDirectory(req.getIsPublicDirectory());
         }
         if (req.getRequireJoinApproval() != null) org.setRequireJoinApproval(req.getRequireJoinApproval());
+        if (req.getAllowSelfCheckIn() != null) org.setAllowSelfCheckIn(req.getAllowSelfCheckIn());
+        if (req.getRequireWaiverForAccess() != null) org.setRequireWaiverForAccess(req.getRequireWaiverForAccess());
+        if (req.getLateCancelHours() != null) org.setLateCancelHours(req.getLateCancelHours());
 
         org.setUpdatedAt(LocalDateTime.now());
         organizationRepository.save(org);
 
+        auditService.record(org, actor, "SUBSCRIPTION_UPDATED", "ORGANIZATION", orgId,
+                "Configuración / suscripción actualizada (" + prevTier.name() + " -> " + org.getSubscriptionTier().name() + ")",
+                Map.of("previousTier", prevTier.name(), "subscriptionTier", org.getSubscriptionTier().name(),
+                        "requireWaiverForAccess", Boolean.TRUE.equals(org.getRequireWaiverForAccess()),
+                        "allowSelfCheckIn", !Boolean.FALSE.equals(org.getAllowSelfCheckIn())));
+
         long count = memberRepository.countByOrganizationId(orgId);
         long occ = checkInRepository.countActiveOccupancy(orgId, LocalDateTime.now().minusMinutes(OCCUPANCY_WINDOW_MINUTES));
-        publishOrgEventAfterCommit(orgId, "SUBSCRIPTION_UPDATED",
+        publishStaffEventAfterCommit(orgId, "SUBSCRIPTION_UPDATED",
                 "Plan y configuración actualizados (" + org.effectiveSubscriptionTier().name() + ")",
                 actor.getId(), orgId, occ, computeOccupancyPct(occ, org.getMaxCapacity()));
-        return toSummaryDTO(org, admin, count, occ);
+        return toSummaryDTO(org, owner, count, occ);
     }
 
     @Transactional
     public OrganizationSummaryDTO startTrial(User actor, Long orgId, StartTrialRequest req) {
-        OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = organizationRepository.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
+        OrganizationMember owner = accessGuard.requireOwner(orgId, actor.getId());
 
         SubscriptionTier desired = req.getTrialTier();
         if (desired == SubscriptionTier.STARTER || desired.ordinal() <= org.getSubscriptionTier().ordinal()) {
@@ -1464,9 +1746,13 @@ public class OrganizationService {
         org.setUpdatedAt(LocalDateTime.now());
         organizationRepository.save(org);
 
+        auditService.record(org, actor, "TRIAL_STARTED", "ORGANIZATION", orgId,
+                "Iniciada prueba gratuita de 14 días del plan " + desired.name(),
+                Map.of("trialTier", desired.name()));
+
         long count = memberRepository.countByOrganizationId(orgId);
         long occ = checkInRepository.countActiveOccupancy(orgId, LocalDateTime.now().minusMinutes(OCCUPANCY_WINDOW_MINUTES));
-        return toSummaryDTO(org, admin, count, occ);
+        return toSummaryDTO(org, owner, count, occ);
     }
 
     @Transactional
@@ -1518,8 +1804,9 @@ public class OrganizationService {
 
     @Transactional
     public OrganizationSummaryDTO uploadLogo(User actor, Long orgId, MultipartFile file) {
+        Organization org = organizationRepository.findByIdForUpdate(orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
-        Organization org = admin.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.CUSTOM_BRANDING);
 
         String previousLogo = org.getLogoUrl();
@@ -1527,6 +1814,9 @@ public class OrganizationService {
         org.setLogoUrl(newLogoUrl);
         org.setUpdatedAt(LocalDateTime.now());
         organizationRepository.save(org);
+
+        auditService.record(org, actor, "LOGO_UPDATED", "ORGANIZATION", orgId,
+                "Logo corporativo del club actualizado", Map.of());
 
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -1571,10 +1861,17 @@ public class OrganizationService {
 
     @Transactional
     public OrganizationSummaryDTO createSite(User actor, Long parentOrgId, CreateSiteRequest req) {
-        accessGuard.requireAdmin(parentOrgId, actor.getId());
         Organization parent = organizationRepository.findByIdForUpdate(parentOrgId)
                 .orElseThrow(() -> new ResourceNotFoundException("Organización matriz no encontrada"));
+        accessGuard.requireOwner(parentOrgId, actor.getId());
         accessGuard.requireFeature(parent, OrganizationFeature.MULTI_LOCATION);
+
+        if (parent.getParentOrganization() != null) {
+            throw new BadRequestException("No se permiten sedes anidadas de tercer nivel; crea nuevas sedes desde la organización matriz.");
+        }
+        if (parent.getSubscriptionTier() != SubscriptionTier.ENTERPRISE) {
+            throw new ForbiddenException("La creación de sedes adicionales requiere un plan ENTERPRISE de pago activo (no disponible en periodo de prueba).");
+        }
 
         CreateOrganizationRequest childReq = new CreateOrganizationRequest();
         childReq.setName(req.getName().trim());
@@ -1591,7 +1888,14 @@ public class OrganizationService {
         childReq.setIsPublicDirectory(parent.getIsPublicDirectory());
         childReq.setRequireJoinApproval(parent.getRequireJoinApproval());
 
-        return createOrganizationInternal(actor, childReq, Boolean.TRUE.equals(parent.getIsDemo()), parent, false);
+        OrganizationSummaryDTO created = createOrganizationInternal(
+                parent.getOwner() != null ? parent.getOwner() : actor,
+                childReq, Boolean.TRUE.equals(parent.getIsDemo()), parent, false);
+
+        auditService.record(parent, actor, "SITE_CREATED", "ORGANIZATION", created.getId(),
+                "Creada nueva sede \"" + created.getName() + "\" (" + created.getSiteLabel() + ")",
+                Map.of("childOrgId", created.getId(), "siteLabel", created.getSiteLabel()));
+        return created;
     }
 
     // ------------------------------------------------------------------ TV Wallboard (Zero Financial/Churn PII)
@@ -1608,8 +1912,11 @@ public class OrganizationService {
         int occPct = computeOccupancyPct(liveOcc, org.getMaxCapacity());
         long checkInsToday = checkInRepository.countSince(orgId, LocalDate.now().atStartOfDay());
 
-        List<OrganizationMember> members = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId);
-        List<Long> memberIds = members.stream().map(m -> m.getUser().getId()).toList();
+        // C-3: Strictly include canCheckIn() members in wallboard boss snapshot & leaderboards!
+        List<Long> memberIds = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId).stream()
+                .filter(m -> m.getMembershipStatus().canCheckIn())
+                .map(m -> m.getUser().getId())
+                .toList();
 
         LocalDateTime weekStart = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay();
         List<ClubLeaderboardEntryDTO> weeklyBoard = buildLeaderboard(orgId, actor.getId(), weekStart);
@@ -1624,10 +1931,7 @@ public class OrganizationService {
                         orgId, now.minusMinutes(15)).stream().limit(6).toList(),
                 actor.getId());
 
-        List<ClubAnnouncementDTO> announcements = announcementRepository
-                .findTop15ByOrganizationIdOrderByPinnedDescCreatedAtDesc(orgId).stream()
-                .limit(5)
-                .map(OrganizationService::toAnnouncementDTO).toList();
+        List<ClubAnnouncementDTO> announcements = announcementService.listPublicWallboardAnnouncements(orgId, 5);
 
         BossFightService.ClubBossSnapshot boss = bossFightService.getClubBossSnapshot(memberIds);
         WallboardDTO.BossWallboardDTO bossDto = WallboardDTO.BossWallboardDTO.builder()
@@ -1646,6 +1950,7 @@ public class OrganizationService {
         return WallboardDTO.builder()
                 .organizationId(orgId)
                 .name(org.getName())
+                .orgType(org.getOrgType())
                 .tagline(org.getTagline())
                 .logoUrl(org.getLogoUrl())
                 .brandColor(org.getBrandColor())
@@ -1679,7 +1984,15 @@ public class OrganizationService {
                 throw new BadRequestException("Como propietario principal, no puedes abandonar el club mientras haya otros miembros activos.");
             }
             String logoToDelete = org.getLogoUrl();
-            // Cleanly dismantle all org-scoped child records via bulk modifying queries (zero FK errors!)
+            // Cleanly dismantle ALL V11 & legacy org-scoped child records in FK-safe order (zero FK errors!)
+            ptCreditTransactionRepository.deleteByOrganizationId(orgId);
+            ptSessionPackRepository.deleteByOrganizationId(orgId);
+            retentionInterventionRepository.deleteByOrganizationId(orgId);
+            retentionPlaybookRepository.deleteByOrganizationId(orgId);
+            waiverAcceptanceRepository.deleteByOrganizationId(orgId);
+            waiverTemplateRepository.deleteByOrganizationId(orgId);
+            announcementReadRepository.deleteByOrganizationId(orgId);
+            auditLogRepository.deleteByOrganizationId(orgId);
             bookingRepository.deleteByOrganizationId(orgId);
             classRepository.deleteByOrganizationId(orgId);
             announcementRepository.deleteByOrganizationId(orgId);
@@ -1713,14 +2026,23 @@ public class OrganizationService {
 
         // Cancel only future active bookings (with pessimistic class lock & eligible waitlist promotion)
         boolean wasStaff = member.getRole().canManageOperations();
+        boolean wasTrial = member.getMembershipStatus() == MembershipStatus.TRIAL;
         cancelFutureBookingsForMember(orgId, user.getId());
         checkInRepository.closeAllOpenCheckIns(orgId, user.getId(), LocalDateTime.now());
+        challengeParticipantRepository.deleteByOrganizationIdAndUserId(orgId, user.getId());
 
-        // Preserve LEFT row (with sentinel if leaving while EXPIRED/PAUSED) to prevent suspension bypass on rejoin!
+        // C-4 & H-2: Preserve LEFT row (with sentinel if EXPIRED/PAUSED), revoke wellness consent, rotate passToken, wipe coach targets!
         boolean wasSuspended = member.getMembershipStatus().isBlockedFromSelfRejoin();
         member.setRole(OrganizationRole.MEMBER);
         member.setAssignedCoach(null);
         member.setMembershipStatus(MembershipStatus.LEFT);
+        member.setShareWellnessAggregate(false);
+        member.setShareWellnessWithCoach(false);
+        member.setPassToken(generateToken(16));
+        clearMemberCoachTargets(member);
+        if (wasTrial && (member.getPlanName() == null || !member.getPlanName().toLowerCase(Locale.ROOT).contains("prueba"))) {
+            member.setPlanName("Prueba");
+        }
         if (wasSuspended) {
             member.setRenewalDate(SUSPENDED_SENTINEL_DATE);
         }
@@ -1733,23 +2055,25 @@ public class OrganizationService {
     private void cancelFutureBookingsForMember(Long orgId, Long userId) {
         LocalDateTime now = LocalDateTime.now();
         // Acquire GymClass locks strictly in gymClass.id ASC order to prevent AB-BA deadlocks on concurrent leaves
-        List<GymClassBooking> userBookings = bookingRepository.findByOrganizationIdAndUserId(orgId, userId).stream()
-                .sorted(Comparator.comparing(b -> b.getGymClass().getId()))
+        List<Long> futureClassIds = bookingRepository.findByOrganizationIdAndUserId(orgId, userId).stream()
+                .filter(b -> b.getStatus() == BookingStatus.CONFIRMED || b.getStatus() == BookingStatus.WAITLISTED)
+                .filter(b -> !b.getGymClass().getStartTime().isBefore(now))
+                .map(b -> b.getGymClass().getId())
+                .distinct()
+                .sorted()
                 .toList();
-        for (GymClassBooking booking : userBookings) {
-            if (booking.getStatus() != BookingStatus.CONFIRMED && booking.getStatus() != BookingStatus.WAITLISTED) {
-                continue;
-            }
-            if (booking.getGymClass().getStartTime().isBefore(now)) {
-                continue;
-            }
-            GymClass lockedClass = classRepository.findByIdAndOrganizationIdForUpdate(
-                    booking.getGymClass().getId(), orgId).orElse(null);
+        for (Long classId : futureClassIds) {
+            GymClass lockedClass = classRepository.findByIdAndOrganizationIdForUpdate(classId, orgId).orElse(null);
             if (lockedClass == null) continue;
-            booking.setStatus(BookingStatus.CANCELLED);
-            bookingRepository.saveAndFlush(booking);
-            // Always evaluate waitlist promotion under the GymClass lock (handles concurrent
-            // WAITLISTED -> CONFIRMED promotions without stale pre-lock status reads)
+            // Re-fetch booking AFTER acquiring GymClass FOR UPDATE so we never overwrite a concurrent ATTENDED/NO_SHOW!
+            GymClassBooking freshBooking = bookingRepository.findByGymClassIdAndUserId(classId, userId).orElse(null);
+            if (freshBooking == null
+                    || (freshBooking.getStatus() != BookingStatus.CONFIRMED
+                    && freshBooking.getStatus() != BookingStatus.WAITLISTED)) {
+                continue;
+            }
+            freshBooking.setStatus(BookingStatus.CANCELLED);
+            bookingRepository.saveAndFlush(freshBooking);
             promoteNextEligibleWaitlist(orgId, lockedClass);
         }
     }
@@ -1795,10 +2119,12 @@ public class OrganizationService {
         ));
     }
 
-    private OrganizationMemberDTO buildSingleMemberDTO(Long orgId, OrganizationMember m, boolean canSeeFinancials) {
+    private OrganizationMemberDTO buildSingleMemberDTO(Organization org, OrganizationMember m, boolean canSeeFinancials) {
+        Long orgId = org.getId();
         Long uid = m.getUser().getId();
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime thirtyDaysAgo = now.minusDays(30);
+        boolean hasChurnRadar = org.effectiveSubscriptionTier().includes(OrganizationFeature.CHURN_RADAR);
 
         WorkoutStats ws = loadWorkoutStats(List.of(uid), thirtyDaysAgo).getOrDefault(uid, WorkoutStats.EMPTY);
         LocalDateTime lastW = loadLastWorkoutMap(List.of(uid)).get(uid);
@@ -1806,6 +2132,9 @@ public class OrganizationService {
         CheckInStats cs = ciRows.isEmpty() ? CheckInStats.EMPTY
                 : new CheckInStats(((Number) ciRows.get(0)[2]).longValue(), (LocalDateTime) ciRows.get(0)[1]);
         LocalDateTime lastCiEver = checkInRepository.findLastCheckInEver(orgId, uid);
+        List<GymCheckIn> recentOpen = checkInRepository.findRecentOpenCheckIns(
+                orgId, uid, now.minusMinutes(OCCUPANCY_WINDOW_MINUTES));
+        LocalDateTime checkedInSince = recentOpen.isEmpty() ? null : recentOpen.get(0).getCheckedInAt();
         Integer avgForm = loadAvgFormScores(List.of(uid), thirtyDaysAgo).get(uid);
         int streak = streakService.getStreak(uid).getCurrentStreak();
 
@@ -1815,7 +2144,8 @@ public class OrganizationService {
                 : (int) Math.max(0, Duration.between(m.getJoinedAt(), now).toDays());
         ChurnEvaluation churn = evaluateChurnRisk(m, daysInactive, ws.sessions + cs.checkIns, now);
 
-        return buildMemberDTO(m, canSeeFinancials, lastAct, ws.sessions, cs.checkIns, avgForm, streak, daysInactive, churn);
+        return buildMemberDTO(m, canSeeFinancials, hasChurnRadar, lastAct, ws.sessions, cs.checkIns,
+                avgForm, streak, daysInactive, churn, checkedInSince);
     }
 
     private ChurnEvaluation evaluateSingleMemberChurn(Long orgId, OrganizationMember m, LocalDateTime now) {
@@ -1835,9 +2165,10 @@ public class OrganizationService {
     }
 
     private static OrganizationMemberDTO buildMemberDTO(OrganizationMember m, boolean canSeeFinancials,
+                                                        boolean includeChurn,
                                                         LocalDateTime lastActivity, long sessions30d, long checkIns30d,
                                                         Integer avgForm, int streak, int daysInactive,
-                                                        ChurnEvaluation churn) {
+                                                        ChurnEvaluation churn, LocalDateTime checkedInSince) {
         return OrganizationMemberDTO.builder()
                 .userId(m.getUser().getId())
                 .username(m.getUser().getUsername())
@@ -1858,15 +2189,21 @@ public class OrganizationService {
                 .avgFormScore(avgForm)
                 .currentStreak(streak)
                 .daysInactive(daysInactive)
-                .churnRiskScore(churn.score)
-                .churnRiskLevel(churn.level)
-                .churnReason(churn.reason)
+                .churnRiskScore(includeChurn ? churn.score : null)
+                .churnRiskLevel(includeChurn ? churn.level : null)
+                .churnReason(includeChurn ? churn.reason : null)
                 .assignedCoachUserId(m.getAssignedCoach() != null ? m.getAssignedCoach().getId() : null)
                 .assignedCoachName(m.getAssignedCoach() != null ? OrganizationAccessGuard.displayName(m.getAssignedCoach()) : null)
                 .coachSpecialty(m.getCoachSpecialty())
                 .coachingCapacity(m.getCoachingCapacity())
                 .targetWorkoutsPerWeek(m.getTargetWorkoutsPerWeek())
-                .shareWellnessAggregate(Boolean.TRUE.equals(m.getShareWellnessAggregate()))
+                // C-1: Strip HR aggregate consent flag from staff member lists so individual HR opt-in cannot be enumerated!
+                .shareWellnessAggregate(null)
+                .shareWellnessWithCoach(Boolean.TRUE.equals(m.getShareWellnessWithCoach()))
+                .currentlyInside(checkedInSince != null)
+                .checkedInSince(checkedInSince)
+                .parqClearanceStatus(m.getParqClearanceStatus())
+                .ptCreditsRemaining(m.getPtCreditsRemaining())
                 .build();
     }
 
@@ -1917,7 +2254,10 @@ public class OrganizationService {
     }
 
     private List<ClubLeaderboardEntryDTO> buildLeaderboard(Long orgId, Long currentUserId, LocalDateTime since) {
-        List<OrganizationMember> members = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId);
+        // C-3: Strictly filter leaderboard to active/trial (canCheckIn()) members!
+        List<OrganizationMember> members = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId).stream()
+                .filter(m -> m.getMembershipStatus().canCheckIn())
+                .toList();
         if (members.isEmpty()) return List.of();
         List<Long> userIds = members.stream().map(m -> m.getUser().getId()).toList();
         Map<Long, WorkoutStats> wsMap = loadWorkoutStats(userIds, since);
@@ -2102,6 +2442,23 @@ public class OrganizationService {
         return map;
     }
 
+    private Map<Long, LocalDateTime> loadActiveOpenCheckInsMap(Long orgId, LocalDateTime since) {
+        Map<Long, LocalDateTime> map = new HashMap<>();
+        for (Object[] row : checkInRepository.findActiveOpenCheckInsByOrg(orgId, since)) {
+            map.put(((Number) row[0]).longValue(), (LocalDateTime) row[1]);
+        }
+        return map;
+    }
+
+    private static void clearMemberCoachTargets(OrganizationMember member) {
+        member.setTargetWorkoutsPerWeek(null);
+        member.setTargetWeightKg(null);
+        member.setTargetCalories(null);
+        member.setTargetProteinG(null);
+        member.setBodyGoalSummary(null);
+        member.setGoalTargetDate(null);
+    }
+
     private Map<Long, Integer> loadAvgFormScores(List<Long> userIds, LocalDateTime since) {
         if (userIds.isEmpty()) return Map.of();
         Map<Long, Integer> map = new HashMap<>();
@@ -2113,9 +2470,10 @@ public class OrganizationService {
         return map;
     }
 
-    private void publishOrgEventAfterCommit(Long orgId, String eventType, String summary,
-                                            Long actorUserId, Long targetId,
-                                            Long liveOccupancy, Integer occupancyPercent) {
+    /** P0-5: Broadcasts named check-in/out/attendance/billing events strictly to /topic/org/{orgId}/staff. */
+    private void publishStaffEventAfterCommit(Long orgId, String eventType, String summary,
+                                              Long actorUserId, Long targetId,
+                                              Long liveOccupancy, Integer occupancyPercent) {
         OrgLiveEventDTO event = OrgLiveEventDTO.builder()
                 .organizationId(orgId)
                 .eventType(eventType)
@@ -2126,7 +2484,27 @@ public class OrganizationService {
                 .occupancyPercent(occupancyPercent)
                 .occurredAt(LocalDateTime.now())
                 .build();
-        Runnable send = () -> messagingTemplate.convertAndSend("/topic/org/" + orgId, event);
+        sendAfterCommit("/topic/org/" + orgId + "/staff", event);
+    }
+
+    /** P0-5: Broadcasts anonymous occupancy/schedule/announcement updates to /topic/org/{orgId}/public (zero member PII!). */
+    private void publishPublicEventAfterCommit(Long orgId, String eventType, String summary,
+                                               Long targetId, Long liveOccupancy, Integer occupancyPercent) {
+        OrgLiveEventDTO event = OrgLiveEventDTO.builder()
+                .organizationId(orgId)
+                .eventType(eventType)
+                .summary(summary)
+                .actorUserId(null)
+                .targetId(targetId)
+                .liveOccupancy(liveOccupancy)
+                .occupancyPercent(occupancyPercent)
+                .occurredAt(LocalDateTime.now())
+                .build();
+        sendAfterCommit("/topic/org/" + orgId + "/public", event);
+    }
+
+    private void sendAfterCommit(String destination, OrgLiveEventDTO event) {
+        Runnable send = () -> messagingTemplate.convertAndSend(destination, event);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -2143,9 +2521,12 @@ public class OrganizationService {
                                                        long memberCount, long occupancy) {
         boolean isStaff = myMember != null && myMember.getRole().canManageOperations()
                 && myMember.getMembershipStatus().isStaffOperational();
-        String qrPayload = myMember != null
-                ? "CGPASS:" + org.getInviteCode() + ":" + myMember.getPassToken()
-                : null;
+        boolean isAdmin = myMember != null && myMember.getRole().canManageBillingAndSettings()
+                && myMember.getMembershipStatus().isStaffOperational();
+        // C-3: Issue myPassToken/myQrPayload ONLY when canCheckIn(), and encode org.getId() (NEVER inviteCode!)
+        boolean canCheckIn = myMember != null && myMember.getMembershipStatus().canCheckIn();
+        String passToken = canCheckIn ? myMember.getPassToken() : null;
+        String qrPayload = canCheckIn ? ("CGPASS:" + org.getId() + ":" + myMember.getPassToken()) : null;
         SubscriptionTier effective = org.effectiveSubscriptionTier();
         return OrganizationSummaryDTO.builder()
                 .id(org.getId())
@@ -2164,12 +2545,18 @@ public class OrganizationService {
                 .subscriptionTier(org.getSubscriptionTier())
                 .effectiveSubscriptionTier(effective)
                 .billingCycle(org.getBillingCycle())
+                .billingEmail(isAdmin ? org.getBillingEmail() : null)
                 .trialTier(org.getTrialTier())
                 .trialEndsAt(org.getTrialEndsAt())
                 .isDemo(Boolean.TRUE.equals(org.getIsDemo()))
                 .parentOrganizationId(org.getParentOrganization() != null ? org.getParentOrganization().getId() : null)
                 .siteLabel(org.getSiteLabel())
+                .defaultDepartments(org.getDefaultDepartments())
+                .isPublicDirectory(Boolean.TRUE.equals(org.getIsPublicDirectory()))
                 .requireJoinApproval(Boolean.TRUE.equals(org.getRequireJoinApproval()))
+                .allowSelfCheckIn(!Boolean.FALSE.equals(org.getAllowSelfCheckIn()))
+                .requireWaiverForAccess(Boolean.TRUE.equals(org.getRequireWaiverForAccess()))
+                .lateCancelHours(org.getLateCancelHours() != null ? org.getLateCancelHours() : 0)
                 .maxMembers(effective.getMaxMembers())
                 .maxStaffSeats(effective.getMaxStaffSeats())
                 .maxCapacity(org.getMaxCapacity())
@@ -2181,7 +2568,10 @@ public class OrganizationService {
                 .myPlanName(myMember != null ? myMember.getPlanName() : null)
                 .myDepartment(myMember != null ? myMember.getDepartment() : null)
                 .myShareWellnessAggregate(myMember != null ? Boolean.TRUE.equals(myMember.getShareWellnessAggregate()) : null)
-                .myPassToken(myMember != null ? myMember.getPassToken() : null)
+                .myShareWellnessWithCoach(myMember != null ? Boolean.TRUE.equals(myMember.getShareWellnessWithCoach()) : null)
+                .myParqClearanceStatus(myMember != null ? myMember.getParqClearanceStatus() : null)
+                .myPtCreditsRemaining(myMember != null ? myMember.getPtCreditsRemaining() : null)
+                .myPassToken(passToken)
                 .myQrPayload(qrPayload)
                 .includedFeatures(effective.includedFeatures().stream().map(Enum::name).toList())
                 .build();
@@ -2265,11 +2655,12 @@ public class OrganizationService {
     }
 
     private String uniqueInviteCode(String prefix) {
+        // C-3: 8 chars of 32-char alphabet = 40 bits of entropy
         for (int i = 0; i < 20; i++) {
-            String code = prefix + "-" + generateToken(5);
+            String code = prefix + "-" + generateToken(8);
             if (!organizationRepository.existsByInviteCodeIgnoreCase(code)) return code;
         }
-        return prefix + "-" + generateToken(8);
+        return prefix + "-" + generateToken(10);
     }
 
     private static String generateToken(int length) {

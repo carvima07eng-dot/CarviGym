@@ -15,11 +15,14 @@ import 'providers/ranking_provider.dart';
 import 'providers/stats_provider.dart';
 import 'providers/user_provider.dart';
 import 'providers/wellness_provider.dart';
-import 'providers/workout_provider.dart';
+import 'repositories/api_client.dart';
 import 'services/local_server.dart';
+import 'services/safe_storage.dart';
 import 'services/server_discovery.dart';
+import 'services/websocket_service.dart';
 import 'widgets/ui/aurora_background.dart';
-import 'widgets/ui/ui.dart';
+import 'widgets/ui/gradient_button.dart';
+import 'widgets/ui/shimmer_skeleton.dart';
 
 class CarviGymApp extends ConsumerStatefulWidget {
   @visibleForTesting
@@ -32,6 +35,10 @@ class CarviGymApp extends ConsumerStatefulWidget {
   final Future<String?> Function()? discoverServer;
   @visibleForTesting
   final Future<void> Function(String host)? saveHost;
+  @visibleForTesting
+  final String? pinnedInstanceIdOverride;
+  @visibleForTesting
+  final Future<String?> Function(String host)? resolveDiscoveredInstanceId;
 
   const CarviGymApp({
     super.key,
@@ -40,6 +47,8 @@ class CarviGymApp extends ConsumerStatefulWidget {
     this.checkHostReachable,
     this.discoverServer,
     this.saveHost,
+    this.pinnedInstanceIdOverride,
+    this.resolveDiscoveredInstanceId,
   });
 
   @override
@@ -49,11 +58,11 @@ class CarviGymApp extends ConsumerStatefulWidget {
 class _CarviGymAppState extends ConsumerState<CarviGymApp> {
   late Future<bool> _serverReady;
   late final AppLifecycleListener _lifecycle;
+  ProviderSubscription<int?>? _authPinSub;
 
   bool get _usesLocalServer =>
       widget.usesLocalServerOverride ??
-      (LocalServer.isSupported &&
-          (ApiConfig.host.startsWith('localhost') || ApiConfig.host.startsWith('127.0.0.1')));
+      (LocalServer.isSupported && ApiConfig.isLoopbackHost(ApiConfig.host));
 
   Future<bool> _startLocalServer() =>
       (widget.ensureLocalServer ?? LocalServer.ensureRunning)();
@@ -61,10 +70,20 @@ class _CarviGymAppState extends ConsumerState<CarviGymApp> {
   @override
   void initState() {
     super.initState();
+    _authPinSub = ref.listenManual<int?>(currentUserIdProvider, (prev, next) {
+      if (next != null &&
+          next != prev &&
+          widget.discoverServer == null &&
+          !ApiConfig.usesHttps &&
+          ApiConfig.isPrivateLanHost(ApiConfig.host)) {
+        unawaited(ApiConfig.pinServerInstanceFromHealth(ApiConfig.host));
+      }
+    });
+
     if (_usesLocalServer) {
       _serverReady = _startLocalServer();
     } else {
-      // Never block Android/mobile cold splash for 6s waiting on UDP LAN discovery;
+      // Never block Android/mobile cold splash waiting on UDP LAN discovery;
       // boot into the router immediately while refreshing the LAN host in the background.
       _serverReady = Future<bool>.value(true);
       unawaited(_reconnect());
@@ -75,46 +94,111 @@ class _CarviGymAppState extends ConsumerState<CarviGymApp> {
     });
   }
 
-  /// The desktop server's IP changes with the network (new Wi-Fi, hotspot, DHCP). If the saved
-  /// address stops answering, look for the server on the LAN and switch to it.
+  /// The desktop server's IP changes with the network (new Wi-Fi, hotspot, DHCP).
+  ///
+  /// Anti-hijack safeguards:
+  /// - Immediately aborts for HTTPS or any non-RFC1918 public host so remote users
+  ///   can never be redirected to a rogue server on public Wi-Fi.
+  /// - When authenticated on LAN, permits silent IP switch ONLY when the discovered
+  ///   server proves the exact pinned `instanceId` from login/settings.
   Future<bool> _reconnect() async {
     try {
       final previousHost = ApiConfig.host;
-      final discoveryEnabled = widget.discoverServer != null || ServerDiscovery.isSupported;
-      final isReachable = widget.checkHostReachable ?? ApiConfig.isReachable;
-      if (!discoveryEnabled || await isReachable(previousHost)) {
+      if (ApiConfig.usesHttps || !ApiConfig.canAutoDiscoverLanHost(previousHost)) {
         return true;
       }
-      final found = await (widget.discoverServer ?? ServerDiscovery.find)();
-      if (found != null && found.trim().isNotEmpty) {
-        final normalized = ApiConfig.normalizeHost(found);
-        try {
-          await (widget.saveHost ?? ApiConfig.setHost)(found);
-          if (mounted &&
-              normalized.isNotEmpty &&
-              normalized != previousHost &&
-              ref.read(currentUserIdProvider) != null) {
-            // Auto-recover already-mounted dashboard providers after switching to the new LAN IP.
-            ref
-              ..invalidate(myProfileProvider)
-              ..invalidate(myOrganizationsProvider)
-              ..invalidate(wellnessOverviewProvider)
-              ..invalidate(recoveryProvider)
-              ..invalidate(currentBossProvider)
-              ..invalidate(progressProvider)
-              ..invalidate(streakProvider)
-              ..invalidate(myRanksProvider)
-              ..invalidate(weeklySummaryProvider)
-              ..invalidate(activeWorkoutProvider);
+
+      final discoveryEnabled =
+          widget.discoverServer != null || ServerDiscovery.isSupported;
+      final isReachable = widget.checkHostReachable ?? ApiConfig.isReachable;
+      if (!discoveryEnabled || await isReachable(previousHost)) {
+        if (mounted &&
+            widget.discoverServer == null &&
+            ref.read(currentUserIdProvider) != null) {
+          final existingPin = await ApiConfig.getPinnedInstanceId();
+          if (existingPin == null || existingPin.isEmpty) {
+            unawaited(ApiConfig.pinServerInstanceFromHealth(previousHost));
           }
-        } catch (_) {}
+        }
+        return true;
       }
+
+      final found = await (widget.discoverServer ?? ServerDiscovery.find)();
+      if (found == null || found.trim().isEmpty) return true;
+
+      final normalized = ApiConfig.normalizeHost(found);
+      if (normalized.isEmpty || !ApiConfig.isPrivateLanHost(normalized)) {
+        return true;
+      }
+
+      var isAuthenticated =
+          mounted && ref.read(currentUserIdProvider) != null;
+      if (!isAuthenticated && mounted) {
+        final authAsync = ref.read(authStateProvider);
+        if (authAsync.isLoading) {
+          // Cold-start anti-hijack guard: authStateProvider may still be reading
+          // Keystore while _reconnect() runs; inspect SafeStorage directly so a
+          // fast rogue UDP responder can NEVER bypass instanceId pinning.
+          final storage = ref.read(secureStorageProvider);
+          final storedAccess = await storage.read(key: SafeStorage.accessTokenKey);
+          final storedRefresh = await storage.read(key: SafeStorage.refreshTokenKey);
+          if (!mounted) return true;
+          isAuthenticated = ref.read(currentUserIdProvider) != null ||
+              (storedAccess != null && storedAccess.isNotEmpty) ||
+              (storedRefresh != null && storedRefresh.isNotEmpty);
+        }
+      }
+      if (isAuthenticated) {
+        final enforcePin = widget.discoverServer == null ||
+            widget.resolveDiscoveredInstanceId != null ||
+            widget.pinnedInstanceIdOverride != null;
+        if (enforcePin) {
+          final pinnedId = widget.pinnedInstanceIdOverride ??
+              await ApiConfig.getPinnedInstanceId();
+          final discoveredId = widget.resolveDiscoveredInstanceId != null
+              ? await widget.resolveDiscoveredInstanceId!(normalized)
+              : await ApiConfig.fetchServerInstanceId(normalized);
+          if (!ApiConfig.isAllowedAuthenticatedLanSwitch(
+            pinnedInstanceId: pinnedId,
+            discoveredInstanceId: discoveredId,
+          )) {
+            return true;
+          }
+        }
+      }
+
+      try {
+        await (widget.saveHost ?? ApiConfig.setHost)(normalized);
+        if (!mounted) return true;
+
+        if (!isAuthenticated && widget.discoverServer == null) {
+          unawaited(ApiConfig.pinServerInstanceFromHealth(normalized));
+        }
+
+        if (normalized != previousHost &&
+            ref.read(currentUserIdProvider) != null) {
+          // Reconnect STOMP on the new LAN IP and refresh dashboard providers
+          // WITHOUT wiping an in-progress active workout.
+          ref.read(webSocketServiceProvider).reconnectNow();
+          ref
+            ..invalidate(myProfileProvider)
+            ..invalidate(myOrganizationsProvider)
+            ..invalidate(wellnessOverviewProvider)
+            ..invalidate(recoveryProvider)
+            ..invalidate(currentBossProvider)
+            ..invalidate(progressProvider)
+            ..invalidate(streakProvider)
+            ..invalidate(myRanksProvider)
+            ..invalidate(weeklySummaryProvider);
+        }
+      } catch (_) {}
     } catch (_) {}
     return true;
   }
 
   @override
   void dispose() {
+    _authPinSub?.close();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -138,7 +222,8 @@ class _CarviGymAppState extends ConsumerState<CarviGymApp> {
                   'está junto a CarviGym.exe.'
                   '${detail != null ? '\n\nDetalle: $detail' : ''}',
               onRetry: () => setState(() {
-                _serverReady = _usesLocalServer ? _startLocalServer() : _reconnect();
+                _serverReady =
+                    _usesLocalServer ? _startLocalServer() : _reconnect();
               }),
             );
           }
@@ -159,13 +244,20 @@ class _RouterAppState extends ConsumerState<_RouterApp> {
 
   @override
   Widget build(BuildContext context) {
-    final auth = ref.watch(authStateProvider);
+    final authReady = ref.watch(
+      authStateProvider.select((s) => _bootstrapped || !s.isLoading || s.hasValue),
+    );
     if (!_bootstrapped) {
-      if (auth.isLoading && !auth.hasValue) {
-        return const _BrandedBootSplash(message: 'Cargando tu espacio de entrenamiento...');
+      if (!authReady) {
+        return const _BrandedBootSplash(
+          message: 'Cargando tu espacio de entrenamiento...',
+        );
       }
       _bootstrapped = true;
     }
+
+    // Eagerly hydrate persisted Android FLAG_SECURE privacy preference at cold boot.
+    ref.watch(screenPrivacyModeProvider);
 
     final brand = ref.watch(activeBrandProvider);
     return MaterialApp.router(
@@ -196,7 +288,7 @@ class _BrandedBootSplash extends StatelessWidget {
       home: Scaffold(
         body: AuroraBackground(
           child: Center(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(32),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 380),
@@ -240,12 +332,12 @@ class _BrandedBootSplash extends StatelessWidget {
                     ),
                     const SizedBox(height: 28),
                     if (onRetry == null)
-                      SizedBox(
+                      ShimmerBox(
                         width: 180,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: const LinearProgressIndicator(minHeight: 4),
-                        ),
+                        height: 5,
+                        radius: 6,
+                        baseColor: AppTheme.cardHigh,
+                        highlightColor: defaultBrand.primary,
                       ),
                     const SizedBox(height: 16),
                     Text(

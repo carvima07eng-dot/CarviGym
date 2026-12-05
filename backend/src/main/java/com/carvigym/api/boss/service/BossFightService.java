@@ -7,6 +7,7 @@ import com.carvigym.api.boss.entity.BossDamageLog;
 import com.carvigym.api.boss.entity.BossFight;
 import com.carvigym.api.boss.repository.BossDamageLogRepository;
 import com.carvigym.api.boss.repository.BossFightRepository;
+import com.carvigym.api.organization.repository.OrganizationMemberRepository;
 import com.carvigym.api.progress.service.ProgressService;
 import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
@@ -46,12 +47,14 @@ public class BossFightService {
     private static final int READINESS_BUFF_THRESHOLD = 80;
     private static final double CRITICAL_PR_BONUS = 1500.0;
     private static final double MIN_WORKOUT_DAMAGE = 150.0;
+    static final double MAX_WORKOUT_DAMAGE = 25000.0;
     private static final double HP_PER_ATHLETE = 12000.0;
     private static final double MIN_BOSS_HP = 15000.0;
     private static final double MAX_BOSS_HP = 180000.0;
     private static final int DEFAULT_REWARD_XP = 250;
 
     private record BossTemplate(String name, String title, String theme) {}
+    private record BossAggregate(int contributors, double totalDamage) {}
 
     private static final List<BossTemplate> ROSTER = List.of(
             new BossTemplate("Titán de Hierro", "El Coloso del Press", "FIRE"),
@@ -65,6 +68,7 @@ public class BossFightService {
     private final BossFightRepository bossFightRepository;
     private final BossDamageLogRepository damageLogRepository;
     private final UserRepository userRepository;
+    private final OrganizationMemberRepository organizationMemberRepository;
     private final ProgressService progressService;
     private final WellnessService wellnessService;
     private final SimpMessagingTemplate messagingTemplate;
@@ -74,14 +78,20 @@ public class BossFightService {
         return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
     }
 
-    static double computeWorkoutDamage(Workout workout, int prCount, boolean readinessBuff) {
+    public static double computeWorkoutDamage(Workout workout, int prCount, boolean readinessBuff) {
         double raw = 0.0;
+        boolean hasWorkingSet = false;
         for (WorkoutSet s : workout.getSets()) {
+            if (!s.isWorkingSet()) continue;
+            hasWorkingSet = true;
             double vol = Math.max(0.0, s.getWeight() * s.getReps());
             if (Boolean.TRUE.equals(s.getVerified())) {
                 vol *= VERIFIED_MULTIPLIER;
             }
             raw += vol;
+        }
+        if (!hasWorkingSet && !workout.getSets().isEmpty()) {
+            return 0.0;
         }
         raw = Math.max(MIN_WORKOUT_DAMAGE, raw);
         if (prCount > 0) {
@@ -90,19 +100,29 @@ public class BossFightService {
         if (readinessBuff) {
             raw *= READINESS_BUFF_MULTIPLIER;
         }
+        raw = Math.min(MAX_WORKOUT_DAMAGE, raw);
         return Math.round(raw * 10.0) / 10.0;
     }
 
     @Transactional
     public BossFightDTO getCurrentBoss(Long viewerId) {
         BossFight boss = getOrCreateCurrentBoss();
-        return toDTO(boss, viewerId, true);
+        Map<Long, BossAggregate> aggMap = loadBossAggregates(List.of(boss.getId()));
+        Map<Long, Double> viewerMap = loadViewerDamage(List.of(boss.getId()), viewerId);
+        return toDTO(boss, viewerId, true, aggMap.get(boss.getId()), viewerMap.getOrDefault(boss.getId(), 0.0));
     }
 
     @Transactional(readOnly = true)
     public List<BossFightDTO> getHistory(Long viewerId) {
-        return bossFightRepository.findTop10ByOrderByWeekStartDesc().stream()
-                .map(b -> toDTO(b, viewerId, false))
+        List<BossFight> bosses = bossFightRepository.findTop10ByOrderByWeekStartDesc();
+        if (bosses.isEmpty()) {
+            return List.of();
+        }
+        List<Long> bossIds = bosses.stream().map(BossFight::getId).toList();
+        Map<Long, BossAggregate> aggMap = loadBossAggregates(bossIds);
+        Map<Long, Double> viewerMap = loadViewerDamage(bossIds, viewerId);
+        return bosses.stream()
+                .map(b -> toDTO(b, viewerId, false, aggMap.get(b.getId()), viewerMap.getOrDefault(b.getId(), 0.0)))
                 .collect(Collectors.toList());
     }
 
@@ -150,10 +170,11 @@ public class BossFightService {
             double clubTotalDamage, List<BossHitDTO> recentClubHits) {}
 
     /**
-     * Applies workout damage to the weekly boss. Avoids PostgreSQL AB-BA deadlocks by:
+     * Applies workout damage to the weekly boss. Avoids PostgreSQL AB-BA deadlocks and lock contention by:
+     * - checking readiness buff and active clubs BEFORE acquiring the single-row boss_fights lock;
      * - never logging corpse hits when already defeated;
-     * - awarding the killing-blow athlete's bonus XP in-tx (row already locked by WorkoutService);
-     * - awarding all other contributors' defeat bonus XP AFTER COMMIT in separate transactions sorted by userId.
+     * - never leaking private wellness/readiness status in public headlines or broadcasts (GDPR);
+     * - awarding killing-blow & contributor XP idempotently via [Boss:B<id>] milestone keys.
      */
     @Transactional
     public BossHitDTO applyWorkoutDamage(Workout workout, int prCount) {
@@ -179,6 +200,11 @@ public class BossFightService {
                     .createdAt(LocalDateTime.now())
                     .build();
         }
+
+        // Read wellness readiness and active club memberships BEFORE taking the global BossFight row lock
+        boolean readinessBuff = hasReadinessBuff(user.getId());
+        List<Long> activeOrgIds = organizationMemberRepository.findActiveOrganizationIdsByUserId(user.getId());
+
         BossFight boss = lockOrCreateCurrentBoss();
 
         if (Boolean.TRUE.equals(boss.getDefeated())) {
@@ -202,9 +228,10 @@ public class BossFightService {
                     .build();
         }
 
-        boolean hasVerified = workout.getSets().stream().anyMatch(s -> Boolean.TRUE.equals(s.getVerified()));
+        boolean hasVerified = workout.getSets().stream()
+                .filter(WorkoutSet::isWorkingSet)
+                .anyMatch(s -> Boolean.TRUE.equals(s.getVerified()));
         boolean isCritical = prCount > 0;
-        boolean readinessBuff = hasReadinessBuff(user.getId());
         double damage = computeWorkoutDamage(workout, prCount, readinessBuff);
 
         double newHp = Math.max(0.0, Math.round((boss.getCurrentHp() - damage) * 10.0) / 10.0);
@@ -222,18 +249,18 @@ public class BossFightService {
                 ? user.getDisplayName()
                 : user.getUsername();
         String dmgLabel = String.format(Locale.ROOT, "%.0f", damage);
-        String buffSuffix = readinessBuff ? " · Readiness +10%" : "";
+        // GDPR Privacy: never expose private wellness/readiness health telemetry in public BossDamageLog headlines
         String headline;
         if (justDefeated) {
-            headline = "¡Golpe de gracia! " + actorName + " derrotó a " + boss.getName() + " (-" + dmgLabel + " HP)" + buffSuffix;
+            headline = "¡Golpe de gracia! " + actorName + " derrotó a " + boss.getName() + " (-" + dmgLabel + " HP)";
         } else if (isCritical && hasVerified) {
-            headline = "¡CRÍTICO + TÉCNICA! " + actorName + " infligió -" + dmgLabel + " HP (" + prCount + " PR)" + buffSuffix;
+            headline = "¡CRÍTICO + TÉCNICA! " + actorName + " infligió -" + dmgLabel + " HP (" + prCount + " PR)";
         } else if (isCritical) {
-            headline = "¡GOLPE CRÍTICO! " + actorName + " infligió -" + dmgLabel + " HP (" + prCount + " PR)" + buffSuffix;
+            headline = "¡GOLPE CRÍTICO! " + actorName + " infligió -" + dmgLabel + " HP (" + prCount + " PR)";
         } else if (hasVerified) {
-            headline = "Técnica verificada x1.25 · " + actorName + " infligió -" + dmgLabel + " HP" + buffSuffix;
+            headline = "Técnica verificada x1.25 · " + actorName + " infligió -" + dmgLabel + " HP";
         } else {
-            headline = actorName + " atacó con -" + dmgLabel + " HP" + buffSuffix;
+            headline = actorName + " atacó con -" + dmgLabel + " HP";
         }
 
         BossDamageLog damageLog = BossDamageLog.builder()
@@ -251,14 +278,16 @@ public class BossFightService {
         int earnedRewardXp = 0;
         if (justDefeated) {
             int reward = boss.getRewardXp() != null ? boss.getRewardXp() : DEFAULT_REWARD_XP;
+            Long bossId = boss.getId();
             String bossName = boss.getName();
-            earnedRewardXp = reward;
+            String bossTag = "[Boss:B" + bossId + "]";
 
-            // Award the killing-blow athlete immediately (their user_progress row is already held by this tx)
-            progressService.awardBonusXp(user.getId(), reward, "Boss derrotado: " + bossName);
+            // Award the killing-blow athlete idempotently (their user_progress row is already held by this tx)
+            earnedRewardXp = progressService.awardUniqueMilestoneXp(
+                    user.getId(), bossTag, reward, bossTag + " Boss derrotado: " + bossName);
 
-            // Collect all OTHER contributors and reward them AFTER COMMIT so boss_fights lock is released first
-            List<Long> otherContributors = damageLogRepository.findDistinctContributorIds(boss.getId()).stream()
+            // Collect all OTHER contributors and reward them idempotently AFTER COMMIT so boss_fights lock is released first
+            List<Long> otherContributors = damageLogRepository.findDistinctContributorIds(bossId).stream()
                     .filter(id -> !id.equals(user.getId()))
                     .sorted()
                     .toList();
@@ -267,7 +296,8 @@ public class BossFightService {
                     for (Long contributorId : otherContributors) {
                         try {
                             runInNewTransaction(() -> {
-                                progressService.awardBonusXp(contributorId, reward, "Boss derrotado: " + bossName);
+                                progressService.awardUniqueMilestoneXp(
+                                        contributorId, bossTag, reward, bossTag + " Boss derrotado: " + bossName);
                                 return null;
                             });
                         } catch (Exception ex) {
@@ -281,7 +311,7 @@ public class BossFightService {
                     bossName, reward, user.getId(), otherContributors.size());
         }
 
-        BossHitDTO hitDTO = BossHitDTO.builder()
+        BossHitDTO privateHitDTO = BossHitDTO.builder()
                 .id(damageLog.getId())
                 .bossId(boss.getId())
                 .bossName(boss.getName())
@@ -301,10 +331,46 @@ public class BossFightService {
                 .createdAt(damageLog.getCreatedAt())
                 .build();
 
+        BossHitDTO publicHitDTO = BossHitDTO.builder()
+                .id(damageLog.getId())
+                .bossId(boss.getId())
+                .bossName(boss.getName())
+                .bossCurrentHp(boss.getCurrentHp())
+                .bossMaxHp(boss.getMaxHp())
+                .bossDefeated(Boolean.TRUE.equals(boss.getDefeated()))
+                .justDefeated(justDefeated)
+                .userId(user.getId())
+                .username(user.getUsername())
+                .displayName(user.getDisplayName())
+                .damage(damage)
+                .critical(isCritical)
+                .verifiedBonus(hasVerified)
+                .readinessBuff(false)
+                .rewardXp(earnedRewardXp)
+                .headline(headline)
+                .createdAt(damageLog.getCreatedAt())
+                .build();
+
         if (!Boolean.TRUE.equals(user.getIsDemo())) {
-            runAfterCommit(() -> messagingTemplate.convertAndSend("/topic/boss", hitDTO));
+            Long bossId = boss.getId();
+            Long actorId = user.getId();
+            runAfterCommit(() -> {
+                messagingTemplate.convertAndSend("/topic/boss", publicHitDTO);
+                for (Long orgId : activeOrgIds) {
+                    Map<String, Object> clubEvent = new LinkedHashMap<>();
+                    clubEvent.put("eventType", "BOSS_CLUB_HIT");
+                    clubEvent.put("type", "BOSS_CLUB_HIT");
+                    clubEvent.put("organizationId", orgId);
+                    clubEvent.put("actorUserId", actorId);
+                    clubEvent.put("targetId", bossId);
+                    clubEvent.put("summary", publicHitDTO.getHeadline());
+                    clubEvent.put("occurredAt", publicHitDTO.getCreatedAt());
+                    clubEvent.put("hit", publicHitDTO);
+                    messagingTemplate.convertAndSend("/topic/org/" + orgId + "/public", clubEvent);
+                }
+            });
         }
-        return hitDTO;
+        return privateHitDTO;
     }
 
     /** Seeds synthetic club boss hits for demo accounts without affecting global boss HP. */
@@ -369,22 +435,41 @@ public class BossFightService {
         }
     }
 
-    private BossFightDTO toDTO(BossFight boss, Long viewerId, boolean includeRecentHits) {
-        List<Object[]> rows = damageLogRepository.findLeaderboardByBossId(boss.getId());
-        double totalDealt = rows.stream()
-                .mapToDouble(r -> r[4] != null ? ((Number) r[4]).doubleValue() : 0.0)
-                .sum();
+    private Map<Long, BossAggregate> loadBossAggregates(Collection<Long> bossIds) {
+        if (bossIds.isEmpty()) return Map.of();
+        Map<Long, BossAggregate> map = new HashMap<>();
+        for (Object[] row : damageLogRepository.summarizeStatsByBossIds(bossIds)) {
+            long bid = ((Number) row[0]).longValue();
+            int count = row[1] != null ? ((Number) row[1]).intValue() : 0;
+            double total = row[2] != null ? ((Number) row[2]).doubleValue() : 0.0;
+            map.put(bid, new BossAggregate(count, total));
+        }
+        return map;
+    }
+
+    private Map<Long, Double> loadViewerDamage(Collection<Long> bossIds, Long viewerId) {
+        if (bossIds.isEmpty() || viewerId == null) return Map.of();
+        Map<Long, Double> map = new HashMap<>();
+        for (Object[] row : damageLogRepository.sumDamageByBossIdsAndUserId(bossIds, viewerId)) {
+            long bid = ((Number) row[0]).longValue();
+            double dmg = row[1] != null ? ((Number) row[1]).doubleValue() : 0.0;
+            map.put(bid, dmg);
+        }
+        return map;
+    }
+
+    private BossFightDTO toDTO(BossFight boss, Long viewerId, boolean includeRecentHits,
+                               BossAggregate aggregate, double myDamage) {
+        int totalContributors = aggregate != null ? aggregate.contributors() : 0;
+        double totalDealt = aggregate != null ? aggregate.totalDamage() : 0.0;
+        int limit = includeRecentHits ? 15 : 3;
 
         List<BossContributorDTO> leaderboard = new ArrayList<>();
-        double myDamage = 0.0;
-        int limit = includeRecentHits ? 15 : 3;
-        for (Object[] row : rows) {
-            Long uid = (Long) row[0];
-            double dmg = row[4] != null ? ((Number) row[4]).doubleValue() : 0.0;
-            if (uid.equals(viewerId)) {
-                myDamage = dmg;
-            }
-            if (leaderboard.size() < limit) {
+        if (totalContributors > 0) {
+            List<Object[]> rows = damageLogRepository.findLeaderboardByBossId(boss.getId(), PageRequest.of(0, limit));
+            for (Object[] row : rows) {
+                Long uid = (Long) row[0];
+                double dmg = row[4] != null ? ((Number) row[4]).doubleValue() : 0.0;
                 int hits = row[5] != null ? ((Number) row[5]).intValue() : 0;
                 int crits = row[6] != null ? ((Number) row[6]).intValue() : 0;
                 double share = totalDealt > 0 ? Math.round((dmg / totalDealt) * 1000.0) / 10.0 : 0.0;
@@ -441,7 +526,7 @@ public class BossFightService {
                 .defeated(Boolean.TRUE.equals(boss.getDefeated()))
                 .defeatedAt(boss.getDefeatedAt())
                 .rewardXp(boss.getRewardXp() != null ? boss.getRewardXp() : DEFAULT_REWARD_XP)
-                .totalContributors(rows.size())
+                .totalContributors(totalContributors)
                 .myDamage(Math.round(myDamage * 10.0) / 10.0)
                 .leaderboard(leaderboard)
                 .recentHits(recentHits)

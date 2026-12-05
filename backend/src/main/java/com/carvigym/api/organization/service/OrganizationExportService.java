@@ -19,27 +19,35 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.HtmlUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 /**
  * Generates OWASP formula-safe KPI CSV exports (with UTF-8 BOM), branded printable
- * HTML executive reports with embedded pure-SVG charts, and printable A4 QR wall posters.
+ * HTML executive reports with embedded pure-SVG charts, and printable A4 QR wall posters
+ * with per-response CSP nonces (zero inline event handlers).
  */
 @Service
 @RequiredArgsConstructor
 public class OrganizationExportService {
 
+    private static final SecureRandom NONCE_RANDOM = new SecureRandom();
+    private static final String STRICT_REPORT_CSP =
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'";
+
     private final OrganizationAccessGuard accessGuard;
     private final OrganizationService organizationService;
     private final CoachingCrmService coachingCrmService;
+    private final OrganizationAuditService auditService;
 
-    public record ExportPayload(String filename, String content) {}
+    public record ExportPayload(String filename, String content, String cspHeader) {}
 
-    @Transactional(readOnly = true)
+    @Transactional
     public ExportPayload exportKpiCsv(User actor, Long orgId) {
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = admin.getOrganization();
@@ -51,7 +59,7 @@ public class OrganizationExportService {
 
         csv.append(row("KPI", "Organizacion", org.getName(), org.getOrgType().name(), org.effectiveSubscriptionTier().name(), "", org.getCity()));
         csv.append(row("KPI", "Socios_Totales", dash.getTotalMembers(), "Activos:" + dash.getActiveMembers(), "Prueba:" + dash.getTrialMembers(), "Vencidos:" + dash.getExpiredMembers(), ""));
-        csv.append(row("KPI", "MRR_Estimado_EUR", dash.getEstimatedMrrEur(), "MRR_En_Riesgo_EUR:" + dash.getMrrAtRiskEur(), "Plan_SaaS_EUR:" + dash.getSaasPlanMonthlyEur(), "", ""));
+        csv.append(row("KPI", "MRR_Estimado_EUR", dash.getEstimatedMrrEur(), "MRR_En_Riesgo_EUR:" + dash.getMrrAtRiskEur(), "MRR_Vencido_Recuperable_EUR:" + dash.getRecoverableExpiredMrrEur(), "Plan_SaaS_EUR:" + dash.getSaasPlanMonthlyEur(), ""));
         csv.append(row("KPI", "Retencion_Pct", dash.getRetentionRatePct(), "Participacion_14d_Pct:" + dash.getActiveParticipationPct(), "Socios_En_Riesgo:" + dash.getAtRiskCount(), "", ""));
         csv.append(row("KPI", "Aforo_Actual", dash.getLiveOccupancy(), "Porcentaje:" + dash.getOccupancyPercent() + "%", "CheckIns_Hoy:" + dash.getCheckInsToday(), "CheckIns_7d:" + dash.getCheckInsLast7Days(), ""));
 
@@ -60,14 +68,18 @@ public class OrganizationExportService {
         }
         for (OrganizationMemberDTO m : dash.getMembers()) {
             csv.append(row("SOCIO", m.getDisplayName(), m.getRole().name(), m.getMembershipStatus().name(),
-                    m.getMonthlyPriceEur(), "Riesgo:" + m.getChurnRiskLevel() + "(" + m.getChurnRiskScore() + ")",
+                    m.getMonthlyPriceEur(),
+                    m.getChurnRiskLevel() != null ? "Riesgo:" + m.getChurnRiskLevel() + "(" + m.getChurnRiskScore() + ")" : "",
                     m.getChurnReason()));
         }
 
-        return new ExportPayload("carvigym-kpi-" + org.getSlug() + ".csv", csv.toString());
+        auditService.record(org, actor, "KPI_CSV_EXPORTED", "ORGANIZATION", orgId,
+                "Exportado informe KPI en formato CSV", Map.of("members", dash.getTotalMembers()));
+        String safeSlug = OrganizationAccessGuard.sanitizeFilename(org.getSlug(), "org-" + orgId);
+        return new ExportPayload("carvigym-kpi-" + safeSlug + ".csv", csv.toString(), null);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public ExportPayload exportExecutiveReportHtml(User actor, Long orgId) {
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = admin.getOrganization();
@@ -182,10 +194,13 @@ public class OrganizationExportService {
         }
 
         html.append("</body></html>");
-        return new ExportPayload("carvigym-executive-report-" + org.getSlug() + ".html", html.toString());
+        auditService.record(org, actor, "EXECUTIVE_REPORT_EXPORTED", "ORGANIZATION", orgId,
+                "Generado informe ejecutivo imprimible (HTML)", Map.of("members", dash.getTotalMembers()));
+        String safeSlug = OrganizationAccessGuard.sanitizeFilename(org.getSlug(), "org-" + orgId);
+        return new ExportPayload("carvigym-executive-report-" + safeSlug + ".html", html.toString(), STRICT_REPORT_CSP);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public ExportPayload exportQrPosterHtml(User actor, Long orgId) {
         OrganizationMember staff = accessGuard.requireStaff(orgId, actor.getId());
         Organization org = staff.getOrganization();
@@ -199,6 +214,9 @@ public class OrganizationExportService {
         String brand = sanitizeColor(org.getBrandColor(), "#7C5CFF");
         String accent = sanitizeColor(org.getSecondaryColor(), "#00D9FF");
         String monogram = buildMonogram(org.getName());
+        String nonce = generateCspNonce();
+        String posterCsp = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'nonce-"
+                + nonce + "'; frame-ancestors 'none'";
 
         StringBuilder html = new StringBuilder();
         html.append("<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"UTF-8\">")
@@ -231,7 +249,7 @@ public class OrganizationExportService {
 
         html.append("<div class=\"toolbar no-print\">")
                 .append("<div><strong>CarviGym Clubs OS</strong> · Cartel A4 listo para recepción y sala</div>")
-                .append("<button class=\"print-btn\" onclick=\"window.print()\">Imprimir / Guardar PDF (A4)</button>")
+                .append("<button id=\"print-btn\" type=\"button\" class=\"print-btn\">Imprimir / Guardar PDF (A4)</button>")
                 .append("</div>");
 
         html.append("<main class=\"poster\">")
@@ -261,9 +279,19 @@ public class OrganizationExportService {
                 .append(locationLine.isEmpty() ? "" : " · " + HtmlUtils.htmlEscape(locationLine))
                 .append("</span>")
                 .append("<span>Powered by CarviGym Clubs OS</span>")
-                .append("</footer></main></body></html>");
+                .append("</footer></main>")
+                .append("<script nonce=\"").append(nonce)
+                .append("\">document.getElementById('print-btn')?.addEventListener('click',function(){window.print();});</script>")
+                .append("</body></html>");
 
-        return new ExportPayload("carvigym-qr-poster-" + org.getSlug() + ".html", html.toString());
+        String safeSlug = OrganizationAccessGuard.sanitizeFilename(org.getSlug(), "org-" + orgId);
+        return new ExportPayload("carvigym-qr-poster-" + safeSlug + ".html", html.toString(), posterCsp);
+    }
+
+    private static String generateCspNonce() {
+        byte[] bytes = new byte[18];
+        NONCE_RANDOM.nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
     }
 
     // ------------------------------------------------------------------ Pure Inline SVG Generators

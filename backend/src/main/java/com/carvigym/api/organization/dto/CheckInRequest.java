@@ -14,4 +14,7 @@ public class CheckInRequest {
 
     @Size(max = 20)
     private String method;
+
+    /** Staff-only audited override when club enforces digital waiver/PAR-Q+ before entry. */
+    private Boolean overrideWaiver;
 }

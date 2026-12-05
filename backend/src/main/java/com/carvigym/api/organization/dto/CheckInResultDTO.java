@@ -30,4 +30,6 @@ public class CheckInResultDTO {
     private Integer currentStreak;
     private String churnRiskLevel;
     private String churnAlert;
+    private Boolean waiverRequired;
+    private String parqClearanceStatus;
 }

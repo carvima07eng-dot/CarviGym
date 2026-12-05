@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../config/exercise_media.dart';
 import '../config/theme.dart';
@@ -94,28 +95,48 @@ class _ExercisePhotoState extends State<ExercisePhoto> {
 
     final Widget baseContent = photos.isEmpty
         ? _buildFallbackTile(brand)
-        : AnimatedSwitcher(
-            duration: _disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 450),
-            // The default layout centres children loosely, which letterboxes the photo.
-            layoutBuilder: (current, previous) => Stack(
-              fit: StackFit.expand,
-              children: [...previous, if (current != null) current],
-            ),
-            child: Image.asset(
-              photos[safeFrame],
-              key: ValueKey('${widget.exerciseName}-$safeFrame'),
-              fit: BoxFit.cover,
-              // Tone the bright gym photos down to sit well on the dark theme.
-              color: Colors.black.withValues(alpha: 0.12),
-              colorBlendMode: BlendMode.darken,
-              errorBuilder: (_, __, ___) => _buildFallbackTile(brand),
-            ),
+        : LayoutBuilder(
+            builder: (context, constraints) {
+              final rawDpr = MediaQuery.devicePixelRatioOf(context);
+              final safeDpr = rawDpr.isFinite && rawDpr > 0 ? rawDpr : 1.0;
+              final logicalW = (widget.width != null &&
+                      widget.width!.isFinite &&
+                      widget.width! > 0)
+                  ? widget.width!
+                  : (constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                      ? constraints.maxWidth
+                      : 220.0);
+              final cacheWidth = (logicalW * safeDpr).round().clamp(96, 640);
+              return AnimatedSwitcher(
+                duration: _disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 450),
+                // The default layout centres children loosely, which letterboxes the photo.
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [...previous, if (current != null) current],
+                ),
+                child: Image.asset(
+                  photos[safeFrame],
+                  key: ValueKey('${widget.exerciseName}-$safeFrame'),
+                  // Explicit scale uses ExactAssetImage (synchronous obtainKey),
+                  // avoiding Flutter's ResizeImage.obtainKey unhandled-error bug
+                  // when AssetManifest lookup fails while preserving cacheWidth.
+                  scale: 1.0,
+                  cacheWidth: cacheWidth,
+                  fit: BoxFit.cover,
+                  // Tone the bright gym photos down to sit well on the dark theme.
+                  color: Colors.black.withValues(alpha: 0.12),
+                  colorBlendMode: BlendMode.darken,
+                  errorBuilder: (_, __, ___) => _buildFallbackTile(brand),
+                ),
+              );
+            },
           );
 
+    final safeRadius = widget.radius.isFinite ? math.max(0.0, widget.radius) : 14.0;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.radius),
+      borderRadius: BorderRadius.circular(safeRadius),
       child: SizedBox(
         width: widget.width,
         height: widget.height,

@@ -30,4 +30,15 @@ public class UserProfileDTO {
     private Integer weeklyGoal;
     private Boolean onboardingCompleted;
     private LocalDate deloadShieldUntil;
+    private String profileVisibility;
+    private String allowDmsFrom;
+    private String avatarMorphology;
+    private Integer customCaloriesTarget;
+    private Integer customProteinTargetG;
+    private Integer customCarbsTargetG;
+    private Integer customFatTargetG;
+    private Integer customWaterTargetMl;
+    private String biologicalSex;
+    private Integer birthYear;
+    private String activityLevel;
 }

@@ -1029,10 +1029,11 @@ void main() {
       expect(find.text('13%'), findsOneWidget);
       expect(find.text('24.0% HP'), findsOneWidget);
 
-      // STOMP overrides occupancy + boss HP and invalidates wallboardProvider (REST now in flight)
+      // STOMP overrides occupancy via public-only channel and debounces wallboardProvider refresh (REST in flight).
+      // Cross-club /topic/boss events MUST be ignored (zero leak!).
       ws.setState(WebSocketConnectionState.connected);
       ws.emit(
-        '/topic/org/2',
+        '/topic/org/2/public',
         jsonEncode({
           'organizationId': 2,
           'eventType': 'CHECK_IN',
@@ -1059,12 +1060,14 @@ void main() {
           'headline': '¡Golpe crítico!',
         }),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
 
-      // While REST fetch is in flight (AsyncLoading), live STOMP overrides MUST stay visible
+      // While REST fetch is in flight (AsyncLoading), live STOMP overrides MUST stay visible,
+      // and /topic/boss must NOT overwrite the club wallboard HP!
       expect(find.text('Aforo 52/80'), findsOneWidget);
       expect(find.text('65%'), findsOneWidget);
-      expect(find.text('8.0% HP'), findsOneWidget);
+      expect(find.text('24.0% HP'), findsOneWidget);
+      expect(find.text('8.0% HP'), findsNothing);
 
       // Fresh authoritative REST snapshot arrives -> clears ALL STOMP overrides without masking!
       nextRestCompleter!.complete(
@@ -1082,11 +1085,10 @@ void main() {
       expect(find.text('60%'), findsOneWidget);
       expect(find.text('5.0% HP'), findsOneWidget);
       expect(find.text('Aforo 52/80'), findsNothing);
-      expect(find.text('8.0% HP'), findsNothing);
 
       // Next STOMP override followed by transient REST error preserves STOMP override safely
       ws.emit(
-        '/topic/org/2',
+        '/topic/org/2/public',
         jsonEncode({
           'organizationId': 2,
           'eventType': 'CHECK_IN',
@@ -1095,7 +1097,7 @@ void main() {
           'occupancyPercent': 75,
         }),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
       expect(find.text('Aforo 60/80'), findsOneWidget);
       expect(find.text('75%'), findsOneWidget);
 
@@ -1123,10 +1125,10 @@ void main() {
       expect(find.text('73%'), findsOneWidget);
       expect(find.text('¡DERROTADO!'), findsOneWidget);
 
-      // STOMP overrides occupancy again, then fresh REST returns a new WallboardData object
+      // STOMP overrides occupancy again via public-only channel, then fresh REST returns a new WallboardData object
       // whose occupancy reverted to 58 (same number, fresh snapshot!) -> clears STOMP override!
       ws.emit(
-        '/topic/org/2',
+        '/topic/org/2/public',
         jsonEncode({
           'organizationId': 2,
           'eventType': 'CHECK_IN',
@@ -1135,7 +1137,7 @@ void main() {
           'occupancyPercent': 88,
         }),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
       expect(find.text('Aforo 70/80'), findsOneWidget);
       expect(find.text('88%'), findsOneWidget);
 

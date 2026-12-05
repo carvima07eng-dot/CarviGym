@@ -9,12 +9,46 @@ import 'api_client.dart';
 final organizationRepositoryProvider =
     Provider((ref) => OrganizationRepository(ref.read(dioProvider)));
 
-Map<String, dynamic> _asMap(dynamic data) =>
-    data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
+List<Map<String, dynamic>> _parseMapList(Response<dynamic> res) =>
+    expectJsonList(res.data, requestOptions: res.requestOptions)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
-List<Map<String, dynamic>> _asMapList(dynamic data) => data is List
-    ? data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
-    : const [];
+DioException _captivePortalExportException(Response<String> res) => DioException(
+      requestOptions: res.requestOptions,
+      type: DioExceptionType.badResponse,
+      response: Response<Map<String, dynamic>>(
+        requestOptions: res.requestOptions,
+        statusCode: res.statusCode ?? 200,
+        data: const {'error': captivePortalErrorMessage},
+      ),
+      error: captivePortalErrorMessage,
+      message: captivePortalErrorMessage,
+    );
+
+String _expectNonHtmlExport(Response<String> res) {
+  final raw = res.data ?? '';
+  final trimmed = raw.trimLeft().toLowerCase();
+  if (trimmed.isEmpty ||
+      trimmed.startsWith('<!doctype') ||
+      trimmed.startsWith('<html') ||
+      trimmed.startsWith('<head') ||
+      trimmed.startsWith('<body') ||
+      trimmed.startsWith('<script') ||
+      trimmed.startsWith('<?xml')) {
+    throw _captivePortalExportException(res);
+  }
+  return raw;
+}
+
+String _expectNonEmptyHtmlExport(Response<String> res) {
+  final raw = res.data ?? '';
+  if (raw.trim().isEmpty) {
+    throw _captivePortalExportException(res);
+  }
+  return raw;
+}
 
 class OrganizationRepository {
   final Dio _dio;
@@ -24,7 +58,7 @@ class OrganizationRepository {
 
   Future<List<SubscriptionPlan>> getPlans() async {
     final res = await _dio.get('/organizations/plans');
-    return _asMapList(res.data).map(SubscriptionPlan.fromJson).toList();
+    return _parseMapList(res).map(SubscriptionPlan.fromJson).toList();
   }
 
   Future<QuoteRequest> createQuote({
@@ -51,24 +85,26 @@ class OrganizationRepository {
       'contactEmail': contactEmail,
       if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
     });
-    return QuoteRequest.fromJson(_asMap(res.data));
+    return QuoteRequest.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<QuoteRequest>> getQuotes(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/quotes');
-    return _asMapList(res.data).map(QuoteRequest.fromJson).toList();
+    return _parseMapList(res).map(QuoteRequest.fromJson).toList();
   }
 
   // ------------------------------------------------------------------ Discovery, Creation & Joining
 
   Future<List<OrganizationSummary>> getMyOrganizations() async {
     final res = await _dio.get('/organizations/mine');
-    return _asMapList(res.data).map(OrganizationSummary.fromJson).toList();
+    return _parseMapList(res).map(OrganizationSummary.fromJson).toList();
   }
 
   Future<List<OrganizationSummary>> getDirectory() async {
     final res = await _dio.get('/organizations/directory');
-    return _asMapList(res.data).map(OrganizationSummary.fromJson).toList();
+    return _parseMapList(res).map(OrganizationSummary.fromJson).toList();
   }
 
   Future<OrganizationSummary> createOrganization({
@@ -113,12 +149,16 @@ class OrganizationRepository {
       if (requireJoinApproval != null) 'requireJoinApproval': requireJoinApproval,
       if (seedStarterContent != null) 'seedStarterContent': seedStarterContent,
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationSummary> createDemoSandbox({String type = 'GYM'}) async {
     final res = await _dio.post('/organizations/demo-sandbox', queryParameters: {'type': type});
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationSummary> joinByCode(String inviteCode, {String? department}) async {
@@ -126,31 +166,41 @@ class OrganizationRepository {
       'inviteCode': inviteCode.trim(),
       if (department != null && department.trim().isNotEmpty) 'department': department.trim(),
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationSummary> joinPublicOrganization(int orgId, {String? department}) async {
     final res = await _dio.post('/organizations/$orgId/join-public', data: {
       if (department != null && department.trim().isNotEmpty) 'department': department.trim(),
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   // ------------------------------------------------------------------ Detail, Dashboard & Wallboard
 
   Future<OrganizationDetail> getDetail(int orgId) async {
     final res = await _dio.get('/organizations/$orgId');
-    return OrganizationDetail.fromJson(_asMap(res.data));
+    return OrganizationDetail.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<B2bDashboard> getB2bDashboard(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/b2b-dashboard');
-    return B2bDashboard.fromJson(_asMap(res.data));
+    return B2bDashboard.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<WallboardData> getWallboard(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/wallboard');
-    return WallboardData.fromJson(_asMap(res.data));
+    return WallboardData.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   // ------------------------------------------------------------------ Kiosk Check-In & Check-Out
@@ -166,7 +216,28 @@ class OrganizationRepository {
       if (memberUserId != null) 'memberUserId': memberUserId,
       if (method != null) 'method': method,
     });
-    return CheckInResult.fromJson(_asMap(res.data));
+    return CheckInResult.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  /// Staff-only audited check-in override when club requires digital waiver/PAR-Q+ before entry.
+  Future<CheckInResult> checkInWithWaiverOverride(
+    int orgId, {
+    String? passCode,
+    int? memberUserId,
+    String? method,
+    bool overrideWaiver = true,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/check-in', data: {
+      if (passCode != null && passCode.isNotEmpty) 'passCode': passCode,
+      if (memberUserId != null) 'memberUserId': memberUserId,
+      if (method != null) 'method': method,
+      'overrideWaiver': overrideWaiver,
+    });
+    return CheckInResult.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<CheckInResult> checkOut(
@@ -180,10 +251,12 @@ class OrganizationRepository {
       if (memberUserId != null) 'memberUserId': memberUserId,
       if (method != null) 'method': method,
     });
-    return CheckInResult.fromJson(_asMap(res.data));
+    return CheckInResult.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
-  // ------------------------------------------------------------------ Classes & Announcements
+  // ------------------------------------------------------------------ Classes & Announcements v2
 
   Future<GymClassItem> createClass(
     int orgId, {
@@ -208,7 +281,9 @@ class OrganizationRepository {
       'durationMinutes': durationMinutes,
       'capacity': capacity,
     });
-    return GymClassItem.fromJson(_asMap(res.data));
+    return GymClassItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<GymClassItem>> createRecurringClasses(
@@ -240,12 +315,14 @@ class OrganizationRepository {
       'daysOfWeek': daysOfWeek,
       'weeks': weeks,
     });
-    return _asMapList(res.data).map(GymClassItem.fromJson).toList();
+    return _parseMapList(res).map(GymClassItem.fromJson).toList();
   }
 
   Future<ClassRoster> getClassRoster(int orgId, int classId) async {
     final res = await _dio.get('/organizations/$orgId/classes/$classId/roster');
-    return ClassRoster.fromJson(_asMap(res.data));
+    return ClassRoster.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<ClassRoster> markClassAttendance(
@@ -261,7 +338,9 @@ class OrganizationRepository {
         'attended': attended,
       },
     );
-    return ClassRoster.fromJson(_asMap(res.data));
+    return ClassRoster.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<void> cancelClass(int orgId, int classId) =>
@@ -269,12 +348,21 @@ class OrganizationRepository {
 
   Future<GymClassItem> bookClass(int orgId, int classId) async {
     final res = await _dio.post('/organizations/$orgId/classes/$classId/book');
-    return GymClassItem.fromJson(_asMap(res.data));
+    return GymClassItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<GymClassItem> cancelBooking(int orgId, int classId) async {
     final res = await _dio.delete('/organizations/$orgId/classes/$classId/book');
-    return GymClassItem.fromJson(_asMap(res.data));
+    return GymClassItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<List<ClubAnnouncement>> listAnnouncements(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/announcements');
+    return _parseMapList(res).map(ClubAnnouncement.fromJson).toList();
   }
 
   Future<ClubAnnouncement> createAnnouncement(
@@ -283,14 +371,359 @@ class OrganizationRepository {
     required String content,
     String category = 'GENERAL',
     bool pinned = false,
+    String? audienceScope,
+    String? targetDepartment,
+    int? targetCoachUserId,
+    String? priority,
+    DateTime? expiresAt,
   }) async {
     final res = await _dio.post('/organizations/$orgId/announcements', data: {
       'title': title,
       'content': content,
       'category': category,
       'pinned': pinned,
+      if (audienceScope != null && audienceScope.trim().isNotEmpty)
+        'audienceScope': audienceScope.trim(),
+      if (targetDepartment != null && targetDepartment.trim().isNotEmpty)
+        'targetDepartment': targetDepartment.trim(),
+      if (targetCoachUserId != null) 'targetCoachUserId': targetCoachUserId,
+      if (priority != null && priority.trim().isNotEmpty) 'priority': priority.trim(),
+      if (expiresAt != null) 'expiresAt': expiresAt.toIso8601String(),
     });
-    return ClubAnnouncement.fromJson(_asMap(res.data));
+    return ClubAnnouncement.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<ClubAnnouncement> updateAnnouncement(
+    int orgId,
+    int announcementId, {
+    String? title,
+    String? content,
+    String? category,
+    bool? pinned,
+    String? audienceScope,
+    String? targetDepartment,
+    int? targetCoachUserId,
+    String? priority,
+    DateTime? expiresAt,
+    bool? clearExpiresAt,
+  }) async {
+    final res = await _dio.put('/organizations/$orgId/announcements/$announcementId', data: {
+      if (title != null) 'title': title,
+      if (content != null) 'content': content,
+      if (category != null) 'category': category,
+      if (pinned != null) 'pinned': pinned,
+      if (audienceScope != null) 'audienceScope': audienceScope,
+      if (targetDepartment != null) 'targetDepartment': targetDepartment,
+      if (targetCoachUserId != null) 'targetCoachUserId': targetCoachUserId,
+      if (priority != null) 'priority': priority,
+      if (expiresAt != null) 'expiresAt': expiresAt.toIso8601String(),
+      if (clearExpiresAt != null) 'clearExpiresAt': clearExpiresAt,
+    });
+    return ClubAnnouncement.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<void> deleteAnnouncement(int orgId, int announcementId) =>
+      _dio.delete('/organizations/$orgId/announcements/$announcementId');
+
+  Future<ClubAnnouncement> markAnnouncementRead(int orgId, int announcementId) async {
+    final res = await _dio.post('/organizations/$orgId/announcements/$announcementId/read');
+    return ClubAnnouncement.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ Digital Waiver / PAR-Q+
+
+  Future<WaiverTemplate> getCurrentWaiver(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/waiver/current');
+    return WaiverTemplate.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<WaiverTemplate> updateWaiverTemplate(
+    int orgId, {
+    required String title,
+    required String legalBody,
+    bool requireParq = true,
+    bool requireEmergencyContact = true,
+    bool? requireWaiverForAccess,
+  }) async {
+    final res = await _dio.put('/organizations/$orgId/waiver/template', data: {
+      'title': title.trim(),
+      'legalBody': legalBody.trim(),
+      'requireParq': requireParq,
+      'requireEmergencyContact': requireEmergencyContact,
+      if (requireWaiverForAccess != null) 'requireWaiverForAccess': requireWaiverForAccess,
+    });
+    return WaiverTemplate.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<WaiverAcceptance> acceptWaiver(
+    int orgId, {
+    required String signedFullName,
+    Map<String, bool>? parqAnswers,
+    String? emergencyContactName,
+    String? emergencyContactPhone,
+    String? emergencyContactRelation,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/waiver/accept', data: {
+      'signedFullName': signedFullName.trim(),
+      if (parqAnswers != null) 'parqAnswers': parqAnswers,
+      if (emergencyContactName != null && emergencyContactName.trim().isNotEmpty)
+        'emergencyContactName': emergencyContactName.trim(),
+      if (emergencyContactPhone != null && emergencyContactPhone.trim().isNotEmpty)
+        'emergencyContactPhone': emergencyContactPhone.trim(),
+      if (emergencyContactRelation != null && emergencyContactRelation.trim().isNotEmpty)
+        'emergencyContactRelation': emergencyContactRelation.trim(),
+    });
+    return WaiverAcceptance.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<WaiverCompliance> getWaiverCompliance(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/waiver/compliance');
+    return WaiverCompliance.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<MemberWaiverStatus> updateMemberClearance(
+    int orgId,
+    int userId, {
+    required String clearanceStatus,
+    String? note,
+  }) async {
+    final res = await _dio.put('/organizations/$orgId/waiver/members/$userId/clearance', data: {
+      'clearanceStatus': clearanceStatus,
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    });
+    return MemberWaiverStatus.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ PT Session Packs & 90d Check-In Analytics
+
+  Future<PtSessionPack> createPtPack(
+    int orgId, {
+    required int userId,
+    int? coachUserId,
+    required String packName,
+    required int totalCredits,
+    required double priceEur,
+    String? expiresAt,
+    String? notes,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/pt-packs', data: {
+      'userId': userId,
+      if (coachUserId != null) 'coachUserId': coachUserId,
+      'packName': packName.trim(),
+      'totalCredits': totalCredits,
+      'priceEur': priceEur,
+      if (expiresAt != null && expiresAt.trim().isNotEmpty) 'expiresAt': expiresAt.trim(),
+      if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+    });
+    return PtSessionPack.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<List<PtSessionPack>> listPtPacks(int orgId, {int? userId}) async {
+    final res = await _dio.get(
+      '/organizations/$orgId/pt-packs',
+      queryParameters: userId == null ? null : {'userId': userId},
+    );
+    return _parseMapList(res).map(PtSessionPack.fromJson).toList();
+  }
+
+  Future<MyPtPacks> getMyPtPacks(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/pt-packs/my');
+    return MyPtPacks.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<PtSessionPack> consumePtCredits(
+    int orgId,
+    int packId, {
+    int credits = 1,
+    String? reason,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/pt-packs/$packId/consume', data: {
+      'credits': credits,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    });
+    return PtSessionPack.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<PtSessionPack> adjustPtCredits(
+    int orgId,
+    int packId, {
+    required int deltaCredits,
+    required String reason,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/pt-packs/$packId/adjust', data: {
+      'deltaCredits': deltaCredits,
+      'reason': reason.trim(),
+    });
+    return PtSessionPack.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<PtRevenueForecast> getPtRevenueForecast(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/pt-packs/revenue-forecast');
+    return PtRevenueForecast.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<MemberCheckInAnalytics> getMemberCheckInAnalytics(int orgId, int userId) async {
+    final res = await _dio.get('/organizations/$orgId/members/$userId/check-in-analytics');
+    return MemberCheckInAnalytics.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ Automated Retention & Win-Back Offers
+
+  Future<RetentionSummary> getRetentionSummary(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/retention/summary');
+    return RetentionSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<RetentionIntervention> sendRetentionOffer(
+    int orgId,
+    int userId, {
+    String offerType = 'FREE_PT_SESSION',
+    String? offerLabel,
+    required String message,
+    int validDays = 14,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/retention/members/$userId/offer', data: {
+      'offerType': offerType,
+      if (offerLabel != null && offerLabel.trim().isNotEmpty) 'offerLabel': offerLabel.trim(),
+      'message': message.trim(),
+      'validDays': validDays,
+    });
+    return RetentionIntervention.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<BatchOutreachResult> sendBatchOutreach(
+    int orgId, {
+    List<int>? userIds,
+    String offerType = 'FREE_PT_SESSION',
+    String? offerLabel,
+    required String message,
+    int validDays = 14,
+  }) async {
+    final res = await _dio.post('/organizations/$orgId/retention/batch-outreach', data: {
+      if (userIds != null && userIds.isNotEmpty) 'userIds': userIds,
+      'offerType': offerType,
+      if (offerLabel != null && offerLabel.trim().isNotEmpty) 'offerLabel': offerLabel.trim(),
+      'message': message.trim(),
+      'validDays': validDays,
+    });
+    return BatchOutreachResult.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<RetentionIntervention> redeemRetentionOffer(int orgId, String offerCode) async {
+    final encoded = Uri.encodeComponent(offerCode.trim().toUpperCase());
+    final res = await _dio.post('/organizations/$orgId/retention/offers/$encoded/redeem');
+    return RetentionIntervention.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<List<RetentionPlaybook>> listRetentionPlaybooks(int orgId) async {
+    final res = await _dio.get('/organizations/$orgId/retention/playbooks');
+    return _parseMapList(res).map(RetentionPlaybook.fromJson).toList();
+  }
+
+  Future<RetentionPlaybook> upsertRetentionPlaybook(
+    int orgId,
+    String triggerType, {
+    required String name,
+    int inactivityDays = 14,
+    String channel = 'CHAT_NUDGE',
+    required String messageTemplate,
+    bool active = true,
+  }) async {
+    final encoded = Uri.encodeComponent(triggerType.trim());
+    final res = await _dio.put('/organizations/$orgId/retention/playbooks/$encoded', data: {
+      'name': name.trim(),
+      'inactivityDays': inactivityDays,
+      'channel': channel,
+      'messageTemplate': messageTemplate.trim(),
+      'active': active,
+    });
+    return RetentionPlaybook.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ Immutable Audit Logs
+
+  Future<AuditLogPage> listAuditLogs(
+    int orgId, {
+    String? action,
+    int? actorUserId,
+    int? days,
+    int page = 0,
+    int size = 25,
+  }) async {
+    final res = await _dio.get(
+      '/organizations/$orgId/audit-logs',
+      queryParameters: {
+        if (action != null && action.trim().isNotEmpty) 'action': action.trim(),
+        if (actorUserId != null) 'actorUserId': actorUserId,
+        if (days != null) 'days': days,
+        'page': page,
+        'size': size,
+      },
+    );
+    return AuditLogPage.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<String> exportAuditLogs(
+    int orgId, {
+    String format = 'csv',
+    String? action,
+    int? days,
+  }) async {
+    final normalizedFormat = format.trim().toLowerCase();
+    final res = await _dio.get<String>(
+      '/organizations/$orgId/audit-logs/export',
+      queryParameters: {
+        'format': normalizedFormat,
+        if (action != null && action.trim().isNotEmpty) 'action': action.trim(),
+        if (days != null) 'days': days,
+      },
+      options: Options(responseType: ResponseType.plain),
+    );
+    if (normalizedFormat == 'json') {
+      expectJsonList(res.data, requestOptions: res.requestOptions);
+      return res.data!;
+    }
+    return _expectNonHtmlExport(res);
   }
 
   // ------------------------------------------------------------------ Members, RBAC & Ownership
@@ -299,12 +732,16 @@ class OrganizationRepository {
     int orgId, {
     String? department,
     bool? shareWellnessAggregate,
+    bool? shareWellnessWithCoach,
   }) async {
     final res = await _dio.put('/organizations/$orgId/my-membership', data: {
       if (department != null) 'department': department,
       if (shareWellnessAggregate != null) 'shareWellnessAggregate': shareWellnessAggregate,
+      if (shareWellnessWithCoach != null) 'shareWellnessWithCoach': shareWellnessWithCoach,
     });
-    return OrganizationMemberItem.fromJson(_asMap(res.data));
+    return OrganizationMemberItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationMemberItem> updateMember(
@@ -325,7 +762,9 @@ class OrganizationRepository {
       if (department != null) 'department': department,
       if (renewalDate != null && renewalDate.isNotEmpty) 'renewalDate': renewalDate,
     });
-    return OrganizationMemberItem.fromJson(_asMap(res.data));
+    return OrganizationMemberItem.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<void> removeMember(int orgId, int memberUserId) =>
@@ -335,7 +774,9 @@ class OrganizationRepository {
     final res = await _dio.post('/organizations/$orgId/transfer-ownership', data: {
       'newOwnerUserId': newOwnerUserId,
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<void> sendOutreach(int orgId, int memberUserId, String message) =>
@@ -356,7 +797,9 @@ class OrganizationRepository {
       if (targetDaysPerWeek != null) 'targetDaysPerWeek': targetDaysPerWeek,
       if (notifyViaChat != null) 'notifyViaChat': notifyViaChat,
     });
-    return Routine.fromJson(_asMap(res.data));
+    return Routine.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   // ------------------------------------------------------------------ Subscription, Trial, Logo & Multi-Site
@@ -375,6 +818,9 @@ class OrganizationRepository {
     String? defaultDepartments,
     bool? isPublicDirectory,
     bool? requireJoinApproval,
+    bool? allowSelfCheckIn,
+    bool? requireWaiverForAccess,
+    int? lateCancelHours,
   }) async {
     final res = await _dio.put('/organizations/$orgId/subscription', data: {
       if (subscriptionTier != null && subscriptionTier.trim().isNotEmpty)
@@ -393,15 +839,22 @@ class OrganizationRepository {
       if (defaultDepartments != null) 'defaultDepartments': defaultDepartments,
       if (isPublicDirectory != null) 'isPublicDirectory': isPublicDirectory,
       if (requireJoinApproval != null) 'requireJoinApproval': requireJoinApproval,
+      if (allowSelfCheckIn != null) 'allowSelfCheckIn': allowSelfCheckIn,
+      if (requireWaiverForAccess != null) 'requireWaiverForAccess': requireWaiverForAccess,
+      if (lateCancelHours != null) 'lateCancelHours': lateCancelHours,
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationSummary> startTrial(int orgId, String trialTier) async {
     final res = await _dio.post('/organizations/$orgId/subscription/start-trial', data: {
       'trialTier': trialTier,
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<OrganizationSummary> uploadLogo(int orgId, XFile file) async {
@@ -409,12 +862,14 @@ class OrganizationRepository {
       'file': await multipartImageFromXFile(file),
     });
     final res = await _dio.post('/organizations/$orgId/logo', data: formData);
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<OrganizationSummary>> getSites(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/sites');
-    return _asMapList(res.data).map(OrganizationSummary.fromJson).toList();
+    return _parseMapList(res).map(OrganizationSummary.fromJson).toList();
   }
 
   Future<OrganizationSummary> createSite(
@@ -434,7 +889,9 @@ class OrganizationRepository {
       if (maxCapacity != null) 'maxCapacity': maxCapacity,
       if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
     });
-    return OrganizationSummary.fromJson(_asMap(res.data));
+    return OrganizationSummary.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   // ------------------------------------------------------------------ Executive Exports
@@ -444,7 +901,7 @@ class OrganizationRepository {
       '/organizations/$orgId/export/kpi.csv',
       options: Options(responseType: ResponseType.plain),
     );
-    return res.data ?? '';
+    return _expectNonHtmlExport(res);
   }
 
   Future<String> exportExecutiveReportHtml(int orgId) async {
@@ -452,7 +909,7 @@ class OrganizationRepository {
       '/organizations/$orgId/export/executive-report.html',
       options: Options(responseType: ResponseType.plain),
     );
-    return res.data ?? '';
+    return _expectNonEmptyHtmlExport(res);
   }
 
   Future<String> exportQrPosterHtml(int orgId) async {
@@ -460,19 +917,19 @@ class OrganizationRepository {
       '/organizations/$orgId/export/qr-poster.html',
       options: Options(responseType: ResponseType.plain),
     );
-    return res.data ?? '';
+    return _expectNonEmptyHtmlExport(res);
   }
 
   // ------------------------------------------------------------------ Corporate Wellness, Departments & HR
 
   Future<List<DepartmentStat>> getDepartmentLeaderboard(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/departments/leaderboard');
-    return _asMapList(res.data).map(DepartmentStat.fromJson).toList();
+    return _parseMapList(res).map(DepartmentStat.fromJson).toList();
   }
 
   Future<List<Challenge>> getOrgChallenges(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/challenges');
-    return _asMapList(res.data).map(Challenge.fromJson).toList();
+    return _parseMapList(res).map(Challenge.fromJson).toList();
   }
 
   Future<Challenge> createOrgChallenge(
@@ -498,7 +955,9 @@ class OrganizationRepository {
       'rewardXp': rewardXp,
       'autoEnrollActiveMembers': autoEnrollActiveMembers,
     });
-    return Challenge.fromJson(_asMap(res.data));
+    return Challenge.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<List<DepartmentChallengeStanding>> getChallengeDepartmentLeaderboard(
@@ -507,12 +966,14 @@ class OrganizationRepository {
   ) async {
     final res = await _dio
         .get('/organizations/$orgId/challenges/$challengeId/department-leaderboard');
-    return _asMapList(res.data).map(DepartmentChallengeStanding.fromJson).toList();
+    return _parseMapList(res).map(DepartmentChallengeStanding.fromJson).toList();
   }
 
   Future<HrDashboard> getHrDashboard(int orgId) async {
     final res = await _dio.get('/organizations/$orgId/hr-dashboard');
-    return HrDashboard.fromJson(_asMap(res.data));
+    return HrDashboard.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<HrDashboard> updateHrSettings(
@@ -535,16 +996,23 @@ class OrganizationRepository {
       if (billingEmail != null && billingEmail.trim().isNotEmpty)
         'billingEmail': billingEmail.trim(),
     });
-    return HrDashboard.fromJson(_asMap(res.data));
+    return HrDashboard.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<String> exportHrReport(int orgId, {String format = 'csv'}) async {
+    final normalizedFormat = format.trim().toLowerCase();
     final res = await _dio.get<String>(
       '/organizations/$orgId/hr-report/export',
-      queryParameters: {'format': format},
+      queryParameters: {'format': normalizedFormat},
       options: Options(responseType: ResponseType.plain),
     );
-    return res.data ?? '';
+    if (normalizedFormat == 'json') {
+      expectJsonMap(res.data, requestOptions: res.requestOptions);
+      return res.data!;
+    }
+    return _expectNonHtmlExport(res);
   }
 
   Future<void> leaveOrganization(int orgId) => _dio.delete('/organizations/$orgId/leave');

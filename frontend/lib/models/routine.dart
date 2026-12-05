@@ -82,6 +82,7 @@ class RoutineExercise {
   final String targetReps;
   final double? targetWeight;
   final int restSeconds;
+  final String? supersetGroup;
   final String? notes;
 
   RoutineExercise({
@@ -94,6 +95,7 @@ class RoutineExercise {
     required this.targetReps,
     this.targetWeight,
     this.restSeconds = 90,
+    this.supersetGroup,
     this.notes,
   });
 
@@ -107,6 +109,7 @@ class RoutineExercise {
         targetReps: json['targetReps']?.toString() ?? '10',
         targetWeight: (json['targetWeight'] as num?)?.toDouble(),
         restSeconds: (json['restSeconds'] as num?)?.toInt() ?? 90,
+        supersetGroup: json['supersetGroup']?.toString(),
         notes: json['notes']?.toString(),
       );
 }

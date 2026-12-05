@@ -1,12 +1,15 @@
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-carvigym}
       POSTGRES_USER: ${POSTGRES_USER:-carvigym}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-carvigym_dev_2024}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,11 +20,14 @@ services:
 
   pgadmin:
     image: dpage/pgadmin4
+    profiles: ["tools"]
+    security_opt:
+      - no-new-privileges:true
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@carvigym.com}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
     ports:
-      - "5050:80"
+      - "127.0.0.1:5050:80"
     depends_on:
       postgres:
         condition: service_healthy
@@ -29,14 +35,22 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
     ports:
       - "8080:8080"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-carvigym}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-carvigym}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-carvigym_dev_2024}
-      # Generate one with `openssl rand -base64 48` and put it in .env
-      JWT_SECRET: ${JWT_SECRET:-}
+      # Required in prod profile: generate with `openssl rand -base64 48` and store in .env
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>= 32 bytes) in .env}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
       UPLOAD_DIR: /uploads
       GROQ_API_KEY: ${GROQ_API_KEY:-}

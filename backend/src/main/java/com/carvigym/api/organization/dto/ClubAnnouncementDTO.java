@@ -17,6 +17,15 @@ public class ClubAnnouncementDTO {
     private String content;
     private String category;
     private boolean pinned;
+    private String audienceScope;
+    private String targetDepartment;
+    private Long targetCoachUserId;
+    private String priority;
+    private LocalDateTime expiresAt;
     private String authorName;
     private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
+    private Boolean readByMe;
+    private Long readCount;
+    private Double readRatePct;
 }

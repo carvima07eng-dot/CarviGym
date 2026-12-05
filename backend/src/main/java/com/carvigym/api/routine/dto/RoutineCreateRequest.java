@@ -21,5 +21,6 @@ public class RoutineCreateRequest {
 
     @Valid
     @NotEmpty(message = "La rutina debe tener al menos un ejercicio")
+    @Size(min = 1, max = 40, message = "La rutina debe tener entre 1 y 40 ejercicios")
     private List<RoutineExerciseRequest> exercises;
 }

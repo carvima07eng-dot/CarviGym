@@ -1,7 +1,9 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import 'animated_counter.dart';
 
 /// Hexagonal tier emblem with the division numeral, e.g. a silver hexagon with "III".
 class RankEmblem extends StatelessWidget {
@@ -21,6 +23,7 @@ class RankEmblem extends StatelessWidget {
     final style = info.style;
     final foreground = foregroundFor(style);
     final isDarkFg = foreground == AppTheme.background;
+    final safeSize = size.isFinite ? math.max(0.0, size) : 48.0;
     final numeralShadow = Shadow(
       color: isDarkFg
           ? Colors.white.withValues(alpha: 0.28)
@@ -29,34 +32,44 @@ class RankEmblem extends StatelessWidget {
       blurRadius: isDarkFg ? 1.0 : 2.5,
     );
     return SizedBox(
-      width: size, height: size,
+      width: safeSize,
+      height: safeSize,
       child: DecoratedBox(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           boxShadow: glow && !locked
-            ? [BoxShadow(color: style.glow.withValues(alpha: 0.45), blurRadius: size * 0.45)]
-            : null,
+              ? [BoxShadow(color: style.glow.withValues(alpha: 0.45), blurRadius: safeSize * 0.45)]
+              : null,
         ),
         child: CustomPaint(
           painter: _HexPainter(
             locked ? const [AppTheme.cardHigh, AppTheme.surface] : style.colors,
             glossy: !locked,
           ),
-          child: Center(child: locked
-            ? Icon(Icons.lock, size: size * 0.36, color: AppTheme.textSecondary)
-            : info.division == 0
-              ? Icon(
-                  info.tier == RankTier.elite ? Icons.auto_awesome : Icons.diamond,
-                  size: size * 0.42,
-                  color: foreground,
-                  shadows: [numeralShadow],
-                )
-              : Text(
-                  info.numeral,
-                  style: AppTheme.display(size * 0.36, color: foreground).copyWith(
-                    shadows: [numeralShadow],
-                  ),
-                )),
+          child: Center(
+            child: locked
+                ? Icon(Icons.lock, size: safeSize * 0.36, color: AppTheme.textSecondary)
+                : info.division == 0
+                    ? Icon(
+                        info.tier == RankTier.elite ? Icons.auto_awesome : Icons.diamond,
+                        size: safeSize * 0.42,
+                        color: foreground,
+                        shadows: [numeralShadow],
+                      )
+                    : Padding(
+                        padding: EdgeInsets.all(safeSize * 0.22),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            info.numeral,
+                            maxLines: 1,
+                            style: AppTheme.display(safeSize * 0.38, color: foreground).copyWith(
+                              shadows: [numeralShadow],
+                            ),
+                          ),
+                        ),
+                      ),
+          ),
         ),
       ),
     );
@@ -103,7 +116,8 @@ class _HexPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_HexPainter old) => old.colors != colors || old.glossy != glossy;
+  bool shouldRepaint(_HexPainter old) =>
+      !listEquals(old.colors, colors) || old.glossy != glossy;
 }
 
 /// Horizontal bar showing progress from the current rank to the next one.
@@ -116,25 +130,30 @@ class RankProgressBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final info = RankInfo.of(rankCode);
     final next = info.next;
-    final progress = next == null ? 1.0
-        : ((points - info.minPoints) / (next.minPoints - info.minPoints)).clamp(0.0, 1.0);
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: progress),
-        duration: const Duration(milliseconds: 900), curve: Curves.easeOutCubic,
-        builder: (_, v, __) => ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Stack(children: [
-            Container(height: 8, color: AppTheme.surface),
-            FractionallySizedBox(widthFactor: v, child: Container(height: 8,
-              decoration: BoxDecoration(gradient: info.style.gradient))),
-          ]),
+    final span = next == null ? 0 : next.minPoints - info.minPoints;
+    final progress = (next == null || span <= 0)
+        ? 1.0
+        : ((points - info.minPoints) / span).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AnimatedProgressBar(
+          value: progress,
+          height: 8,
+          gradient: info.style.gradient,
+          duration: const Duration(milliseconds: 900),
+          semanticLabel: next == null
+              ? 'Rango máximo alcanzado'
+              : 'Progreso hacia ${next.label}',
         ),
-      ),
-      const SizedBox(height: 6),
-      Text(next == null ? 'Rango máximo alcanzado'
-          : '$points / ${next.minPoints} pts · siguiente: ${next.label}',
-        style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
-    ]);
+        const SizedBox(height: 6),
+        Text(
+          next == null
+              ? 'Rango máximo alcanzado'
+              : '$points / ${next.minPoints} pts · siguiente: ${next.label}',
+          style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+        ),
+      ],
+    );
   }
 }

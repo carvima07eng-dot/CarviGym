@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/coaching.dart';
 import '../models/routine.dart';
@@ -12,7 +11,7 @@ typedef CoachingNotesParams = ({int orgId, int? clientUserId});
 final coachingRosterProvider =
     FutureProvider.autoDispose.family<CoachingRoster, CoachingRosterParams>((ref, p) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<CoachingRoster>().future;
+  if (uid == null) throw const UnauthenticatedException();
   return ref.read(coachingRepositoryProvider).getRoster(
         p.orgId,
         coachUserId: p.coachUserId,
@@ -24,7 +23,7 @@ final coachingRosterProvider =
 final clientDossierProvider =
     FutureProvider.autoDispose.family<ClientDossier, ClientDossierParams>((ref, p) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<ClientDossier>().future;
+  if (uid == null) throw const UnauthenticatedException();
   return ref.read(coachingRepositoryProvider).getClientDossier(p.orgId, p.clientUserId);
 });
 
@@ -45,13 +44,13 @@ final coachingTemplatesProvider =
 final coachingAnalyticsProvider =
     FutureProvider.autoDispose.family<CoachingAnalytics, int>((ref, orgId) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<CoachingAnalytics>().future;
+  if (uid == null) throw const UnauthenticatedException();
   return ref.read(coachingRepositoryProvider).getAnalytics(orgId);
 });
 
 final myCoachingPlanProvider =
     FutureProvider.autoDispose.family<MyCoachingPlan, int>((ref, orgId) async {
   final uid = ref.watch(currentUserIdProvider);
-  if (uid == null) return Completer<MyCoachingPlan>().future;
+  if (uid == null) throw const UnauthenticatedException();
   return ref.read(coachingRepositoryProvider).getMyPlan(orgId);
 });

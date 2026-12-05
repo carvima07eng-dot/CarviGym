@@ -1,5 +1,8 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +15,7 @@ import '../../providers/social_provider.dart';
 import '../../providers/stats_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/social_repository.dart';
+import '../../services/report_exporter.dart';
 import '../../widgets/exercise_photo.dart';
 import '../../widgets/ui/ui.dart';
 
@@ -173,17 +177,23 @@ class _Stories extends ConsumerStatefulWidget {
 }
 
 class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderStateMixin {
+  final _summaryCardKey = GlobalKey();
   late List<WidgetBuilder> _slides = _buildSlides();
   late final AnimationController _timer =
       AnimationController(vsync: this, duration: const Duration(seconds: 6))
         ..addStatusListener((s) {
-          if (s == AnimationStatus.completed && !_reduceMotion) _next();
+          if (s == AnimationStatus.completed && !_reduceMotion && !_isSummarySlide) {
+            _next();
+          }
         });
   int _index = 0;
   bool _shared = false;
   bool _sharing = false;
+  bool _exportingPng = false;
   bool _reduceMotion = false;
   bool _didInitTimer = false;
+
+  bool get _isSummarySlide => _index == _slides.length - 1;
 
   @override
   void didChangeDependencies() {
@@ -192,12 +202,12 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
     _reduceMotion = disable;
     if (!_didInitTimer) {
       _didInitTimer = true;
-      if (disable) {
+      if (disable || _isSummarySlide) {
         _timer.value = 1.0;
       } else {
         _timer.forward();
       }
-    } else if (disable && _timer.isAnimating) {
+    } else if ((disable || _isSummarySlide) && _timer.isAnimating) {
       _timer.stop();
       _timer.value = 1.0;
     }
@@ -209,6 +219,10 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
     if (widget.wrapped != oldWidget.wrapped) {
       _slides = _buildSlides();
       if (_index >= _slides.length) _index = _slides.length - 1;
+      if (_isSummarySlide && _timer.isAnimating) {
+        _timer.stop();
+        _timer.value = 1.0;
+      }
     }
   }
 
@@ -222,7 +236,7 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
     if (i < 0 || i >= _slides.length) return;
     AppTheme.tap();
     setState(() => _index = i);
-    if (_reduceMotion) {
+    if (_reduceMotion || i == _slides.length - 1) {
       _timer.stop();
       _timer.value = 1.0;
     } else {
@@ -243,6 +257,7 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
             content:
                 'Mi ${w.monthLabel} en CarviGym Wrapped: ${w.workouts} entrenos · ${_weight(w.volume)} levantados · '
                 '${w.records.length} ${w.records.length == 1 ? 'récord' : 'récords'} · Perfil: ${w.archetype}.',
+            postType: 'ACHIEVEMENT',
           );
       if (!mounted) return;
       ref.invalidate(feedProvider(0));
@@ -255,6 +270,70 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
       }
     }
     if (mounted) setState(() => _sharing = false);
+  }
+
+  Future<void> _exportSummaryPng() async {
+    if (_exportingPng) return;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _exportingPng = true);
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final boundary =
+          _summaryCardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) {
+        messenger.showSnackBar(
+          errorSnackBar('No se pudo capturar la tarjeta de resumen'),
+        );
+        return;
+      }
+      final image = await boundary.toImage(pixelRatio: 3.0);
+      try {
+        final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+        if (byteData == null) {
+          if (mounted) {
+            messenger.showSnackBar(
+              errorSnackBar('Error al generar la imagen PNG HD'),
+            );
+          }
+          return;
+        }
+        final bytes = byteData.buffer.asUint8List();
+        final w = widget.wrapped;
+        final path = await ReportExporter.exportPngBytes(
+          bytes,
+          'carvigym_wrapped_${w.year}_${w.month.toString().padLeft(2, '0')}.png',
+        );
+        if (!mounted) return;
+        if (path != null && path.isNotEmpty) {
+          AppTheme.celebrate();
+          messenger.showSnackBar(
+            SnackBar(content: Text('Resumen HD guardado en $path')),
+          );
+        } else if (kIsWeb) {
+          AppTheme.celebrate();
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('Imagen HD generada (${(bytes.length / 1024).round()} KB)'),
+            ),
+          );
+        } else {
+          messenger.showSnackBar(
+            errorSnackBar('No se pudo guardar la imagen HD en el dispositivo'),
+          );
+        }
+      } finally {
+        image.dispose();
+      }
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(
+          errorSnackBar('No se pudo exportar la imagen HD'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingPng = false);
+    }
   }
 
   List<WidgetBuilder> _buildSlides() {
@@ -282,13 +361,17 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
             : MediaQuery.sizeOf(context).width;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) {
-            d.localPosition.dx < tapWidth * 0.3 ? _go(_index - 1) : _next();
-          },
-          onLongPressStart: (_) => _timer.stop(),
-          onLongPressEnd: (_) {
-            if (!_reduceMotion) _timer.forward();
-          },
+          onTapUp: _isSummarySlide
+              ? null
+              : (d) {
+                  d.localPosition.dx < tapWidth * 0.3 ? _go(_index - 1) : _next();
+                },
+          onLongPressStart: _isSummarySlide ? null : (_) => _timer.stop(),
+          onLongPressEnd: _isSummarySlide
+              ? null
+              : (_) {
+                  if (!_reduceMotion) _timer.forward();
+                },
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -677,6 +760,12 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
           : (Color.lerp(brand.primary, brand.secondary, ratio) ?? brand.primary);
       heatIntensity[norm] = (0.48 + 0.48 * ratio).clamp(0.0, 1.0);
     }
+    if (heatColors.containsKey('BACK') && !heatColors.containsKey('LOWER_BACK')) {
+      heatColors['LOWER_BACK'] = heatColors['BACK']!;
+      if (heatIntensity.containsKey('BACK')) {
+        heatIntensity['LOWER_BACK'] = heatIntensity['BACK']!;
+      }
+    }
 
     return _Frame(
       colors: [
@@ -1048,85 +1137,107 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           _anim(
-            Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(28),
-                gradient: brand.brandGradient,
-                boxShadow: [BoxShadow(color: brand.primary.withValues(alpha: 0.4), blurRadius: 40)],
-              ),
+            RepaintBoundary(
+              key: _summaryCardKey,
               child: Container(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
-                  color: AppTheme.surface,
-                  borderRadius: BorderRadius.circular(26),
+                  borderRadius: BorderRadius.circular(28),
+                  gradient: brand.brandGradient,
+                  boxShadow: [BoxShadow(color: brand.primary.withValues(alpha: 0.4), blurRadius: 40)],
                 ),
-                child: Column(
-                  children: [
-                    Text(
-                      'MI ${w.monthLabel.toUpperCase()}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.label.copyWith(color: brand.secondary),
-                    ),
-                    const SizedBox(height: 4),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(w.archetype, style: AppTheme.display(40)),
-                    ),
-                    const SizedBox(height: 18),
-                    Row(
-                      children: [
-                        _stat('${w.workouts}', 'ENTRENOS'),
-                        _stat('${(w.minutes / 60).toStringAsFixed(1)} h', 'TIEMPO'),
-                        _stat(_weight(w.volume), 'VOLUMEN'),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        _stat('${w.sets}', 'SERIES'),
-                        _stat('${w.records.length}', 'RÉCORDS'),
-                        _stat('+${w.xpEarned}', 'XP'),
-                      ],
-                    ),
-                    if (w.topExercise != null) ...[
-                      const Divider(height: 28, color: AppTheme.border),
+                child: Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface,
+                    borderRadius: BorderRadius.circular(26),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        'MI ${w.monthLabel.toUpperCase()}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.label.copyWith(color: brand.secondary),
+                      ),
+                      const SizedBox(height: 4),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(w.archetype, style: AppTheme.display(40)),
+                      ),
+                      const SizedBox(height: 18),
                       Row(
                         children: [
-                          ExercisePhoto(w.topExercise!, width: 48, height: 48, radius: 12, shade: false),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('EJERCICIO ESTRELLA', style: AppTheme.label.copyWith(fontSize: 9)),
-                                Text(
-                                  w.topExercise!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w700),
-                                ),
-                              ],
-                            ),
-                          ),
+                          _stat('${w.workouts}', 'ENTRENOS'),
+                          _stat('${(w.minutes / 60).toStringAsFixed(1)} h', 'TIEMPO'),
+                          _stat(_weight(w.volume), 'VOLUMEN'),
                         ],
                       ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          _stat('${w.sets}', 'SERIES'),
+                          _stat('${w.records.length}', 'RÉCORDS'),
+                          _stat('+${w.xpEarned}', 'XP'),
+                        ],
+                      ),
+                      if (w.topExercise != null) ...[
+                        const Divider(height: 28, color: AppTheme.border),
+                        Row(
+                          children: [
+                            ExercisePhoto(w.topExercise!, width: 48, height: 48, radius: 12, shade: false),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('EJERCICIO ESTRELLA', style: AppTheme.label.copyWith(fontSize: 11)),
+                                  Text(
+                                    w.topExercise!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
             (c) => c.animate().fadeIn().scale(begin: const Offset(0.9, 0.9), curve: Curves.easeOutBack),
           ),
-          const SizedBox(height: 24),
-          if (w.workouts > 0)
+          const SizedBox(height: 20),
+          if (w.workouts > 0) ...[
             GradientButton(
               label: _shared ? 'Compartido en tu feed' : 'Compartir en el feed',
               icon: _shared ? Icons.check_rounded : Icons.ios_share_rounded,
               loading: _sharing,
               onPressed: (_shared || _sharing) ? null : _share,
             ),
+            const SizedBox(height: 10),
+          ],
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('wrapped_export_png_button'),
+              onPressed: _exportingPng ? null : _exportSummaryPng,
+              icon: _exportingPng
+                  ? AppSpinner(size: 18, strokeWidth: 2.2, color: brand.secondary)
+                  : Icon(Icons.high_quality_rounded, color: brand.secondary),
+              label: Text(
+                _exportingPng
+                    ? 'Generando imagen HD...'
+                    : 'Guardar imagen HD (PNG)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
           const SizedBox(height: 8),
           TextButton(
             style: TextButton.styleFrom(foregroundColor: AppTheme.textSecondary),
@@ -1144,7 +1255,7 @@ class _StoriesState extends ConsumerState<_Stories> with SingleTickerProviderSta
             FittedBox(fit: BoxFit.scaleDown, child: Text(value, style: AppTheme.display(28))),
             FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(label, style: AppTheme.label.copyWith(fontSize: 9)),
+              child: Text(label, style: AppTheme.label.copyWith(fontSize: 11)),
             ),
           ],
         ),
@@ -1218,14 +1329,20 @@ class _Frame extends StatelessWidget {
             ),
             // Dark contrast veil guaranteeing >= 4.5:1 legibility over vibrant story gradients.
             const Positioned.fill(child: ColoredBox(color: Color(0x44000000))),
+            const Positioned.fill(child: HeroAtmosphere(intensity: 0.65)),
             SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 68, 24, 24),
-                child: Center(
-                  child: SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 460),
-                      child: child,
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 68, 24, 24),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: math.max(0.0, constraints.maxHeight - 92),
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: child,
+                      ),
                     ),
                   ),
                 ),

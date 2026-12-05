@@ -129,6 +129,135 @@ abstract final class AnatomyMuscleGroups {
   }
 }
 
+/// Parametric athletic body morphology presets for the 3D anatomical mannequin and exercise rig.
+enum AvatarMorphology {
+  athletic('Atleta'),
+  hypertrophy('Hipertrofia'),
+  fitness('Fitness');
+
+  final String label;
+  const AvatarMorphology(this.label);
+}
+
+class _MorphParams {
+  final double upperTorsoX;
+  final double upperTorsoZ;
+  final double chestX;
+  final double chestZ;
+  final double waistX;
+  final double waistZ;
+  final double hipX;
+  final double hipZ;
+  final double armShiftX;
+  final double deltScale;
+  final double armScale;
+  final double trapZ;
+  final double latX;
+  final double latZ;
+  final double gluteX;
+  final double gluteZ;
+  final double legScale;
+  final double neckScale;
+
+  const _MorphParams({
+    required this.upperTorsoX,
+    required this.upperTorsoZ,
+    required this.chestX,
+    required this.chestZ,
+    required this.waistX,
+    required this.waistZ,
+    required this.hipX,
+    required this.hipZ,
+    required this.armShiftX,
+    required this.deltScale,
+    required this.armScale,
+    required this.trapZ,
+    required this.latX,
+    required this.latZ,
+    required this.gluteX,
+    required this.gluteZ,
+    required this.legScale,
+    required this.neckScale,
+  });
+
+  static _MorphParams of(AvatarMorphology m) => switch (m) {
+        AvatarMorphology.athletic => const _MorphParams(
+            upperTorsoX: 1.0,
+            upperTorsoZ: 1.0,
+            chestX: 1.0,
+            chestZ: 1.0,
+            waistX: 1.0,
+            waistZ: 1.0,
+            hipX: 1.0,
+            hipZ: 1.0,
+            armShiftX: 0.0,
+            deltScale: 1.0,
+            armScale: 1.0,
+            trapZ: 1.0,
+            latX: 1.0,
+            latZ: 1.0,
+            gluteX: 1.0,
+            gluteZ: 1.0,
+            legScale: 1.0,
+            neckScale: 1.0,
+          ),
+        AvatarMorphology.hypertrophy => const _MorphParams(
+            upperTorsoX: 1.10,
+            upperTorsoZ: 1.12,
+            chestX: 1.10,
+            chestZ: 1.15,
+            waistX: 1.06,
+            waistZ: 1.07,
+            hipX: 1.06,
+            hipZ: 1.08,
+            armShiftX: 0.022,
+            deltScale: 1.18,
+            armScale: 1.18,
+            trapZ: 1.14,
+            latX: 1.12,
+            latZ: 1.12,
+            gluteX: 1.08,
+            gluteZ: 1.12,
+            legScale: 1.15,
+            neckScale: 1.08,
+          ),
+        AvatarMorphology.fitness => const _MorphParams(
+            upperTorsoX: 0.90,
+            upperTorsoZ: 0.90,
+            chestX: 0.90,
+            chestZ: 0.88,
+            waistX: 0.84,
+            waistZ: 0.88,
+            hipX: 1.07,
+            hipZ: 1.08,
+            armShiftX: -0.022,
+            deltScale: 0.86,
+            armScale: 0.86,
+            trapZ: 0.90,
+            latX: 0.90,
+            latZ: 0.90,
+            gluteX: 1.10,
+            gluteZ: 1.15,
+            legScale: 0.96,
+            neckScale: 0.93,
+          ),
+      };
+}
+
+class _SurfaceAnchor {
+  final Vec3 position;
+  final Vec3 normal;
+  final double breathWeight;
+  final double breathZDir;
+
+  const _SurfaceAnchor({
+    required this.position,
+    required this.normal,
+    this.breathWeight = 0.0,
+    this.breathZDir = 1.0,
+  });
+}
+
 /// Internal immutable face blueprint cached once for zero-allocation 60fps per-frame shading.
 class _FaceTemplate {
   final List<Vec3> vertices;
@@ -183,10 +312,143 @@ class MuscleMeshBuilder {
   static const Color obsidianHead = Color(0xFF23273E);
   static const Color defaultUntrainedMuscle = Color(0xFF2D314D);
 
-  static final List<_FaceTemplate> _cachedTemplate = _generateTemplate();
+  static final Map<AvatarMorphology, List<_FaceTemplate>> _cachedTemplates = {
+    for (final m in AvatarMorphology.values) m: _generateTemplate(m),
+  };
 
-  /// Total number of faces in the base anatomical mesh.
-  static int get baseFaceCount => _cachedTemplate.length;
+  static final Map<AvatarMorphology, Map<String, _SurfaceAnchor>> _cachedAnchors = {
+    for (final m in AvatarMorphology.values) m: _computeAnchors(_cachedTemplates[m]!),
+  };
+
+  /// Total number of faces in the base anatomical mesh (identical across all 3 morphologies).
+  static int get baseFaceCount => _cachedTemplates[AvatarMorphology.athletic]!.length;
+
+  /// Returns the outward-facing 3D surface anchor & unit normal for [muscleGroup]
+  /// (supports backend aliases like `QUADRICEPS`) matching [morphology] and [breathPhase].
+  static ({Vec3 position, Vec3 normal}) anchorFor(
+    String muscleGroup, {
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+    double breathPhase = 0.0,
+  }) {
+    final norm = AnatomyMuscleGroups.normalize(muscleGroup);
+    final anchor = _cachedAnchors[morphology]![norm];
+    if (anchor == null) {
+      return (position: const Vec3(0, 0.25, 0.14), normal: Vec3.unitZ);
+    }
+    final safeBreath = breathPhase.isFinite ? breathPhase : 0.0;
+    final breath = math.sin(safeBreath);
+    if (anchor.breathWeight != 0.0 && breath != 0.0) {
+      final dy = 0.0085 * breath * anchor.breathWeight;
+      final dz = 0.0115 * breath * anchor.breathWeight * anchor.breathZDir;
+      return (
+        position: Vec3(anchor.position.x, anchor.position.y + dy, anchor.position.z + dz),
+        normal: anchor.normal,
+      );
+    }
+    return (position: anchor.position, normal: anchor.normal);
+  }
+
+  /// Returns the canonical standing [XraySkeleton3D] aligned inside the anatomical mannequin
+  /// for [morphology] and [breathPhase].
+  static XraySkeleton3D canonicalSkeleton({
+    AvatarMorphology morphology = AvatarMorphology.athletic,
+    double breathPhase = 0.0,
+  }) {
+    final p = _MorphParams.of(morphology);
+    final safeBreath = breathPhase.isFinite ? breathPhase : 0.0;
+    final b = math.sin(safeBreath);
+    final chestDy = 0.006 * b;
+    final shX = 0.258 + p.armShiftX;
+    final elX = 0.308 + p.armShiftX;
+    final haX = 0.352 + p.armShiftX;
+    final hipX = 0.108 * p.hipX;
+
+    return XraySkeleton3D(
+      pelvis: const Vec3(0, -0.145, -0.004),
+      torsoMid: Vec3(0, 0.14 + chestDy * 0.4, 0.0),
+      chestCenter: Vec3(0, 0.45 + chestDy, 0.0),
+      neck: Vec3(0, 0.67 + chestDy * 0.5, 0.0),
+      head: Vec3(0, 0.89 + chestDy * 0.3, 0.006),
+      torsoFrontDir: Vec3.unitZ,
+      leftShoulder: Vec3(shX, 0.53 + chestDy * 0.8, 0.0),
+      leftElbow: Vec3(elX, 0.18, -0.002),
+      leftHand: Vec3(haX, -0.19, 0.020),
+      rightShoulder: Vec3(-shX, 0.53 + chestDy * 0.8, 0.0),
+      rightElbow: Vec3(-elX, 0.18, -0.002),
+      rightHand: Vec3(-haX, -0.19, 0.020),
+      leftHip: Vec3(hipX, -0.145, -0.004),
+      leftKnee: const Vec3(0.118, -0.555, 0.008),
+      leftAnkle: const Vec3(0.128, -0.945, 0.004),
+      leftToe: const Vec3(0.132, -1.005, 0.118),
+      rightHip: Vec3(-hipX, -0.145, -0.004),
+      rightKnee: const Vec3(-0.118, -0.555, 0.008),
+      rightAnkle: const Vec3(-0.128, -0.945, 0.004),
+      rightToe: const Vec3(-0.132, -1.005, 0.118),
+    );
+  }
+
+  static Map<String, _SurfaceAnchor> _computeAnchors(List<_FaceTemplate> faces) {
+    // Preferred anatomical callout side & outward direction per canonical muscle group
+    // (balanced left/right placement minimizes callout crowding on front & back views).
+    const prefDir = <String, Vec3>{
+      'CHEST': Vec3(0.25, 0.0, 1.0),
+      'SHOULDERS': Vec3(0.95, 0.15, 0.30),
+      'BICEPS': Vec3(0.45, 0.0, 0.90),
+      'TRICEPS': Vec3(0.45, 0.0, -0.90),
+      'FOREARMS': Vec3(0.85, 0.0, 0.50),
+      'ABS': Vec3(0.15, 0.0, 1.0),
+      'CORE': Vec3(0.85, 0.0, 0.55),
+      'TRAPS': Vec3(0.35, 0.35, -0.85),
+      'LATS': Vec3(0.75, 0.0, -0.68),
+      'BACK': Vec3(0.20, 0.0, -1.0),
+      'LOWER_BACK': Vec3(0.20, 0.0, -1.0),
+      'GLUTES': Vec3(0.25, 0.0, -1.0),
+      'QUADS': Vec3(0.30, 0.0, 0.96),
+      'HAMSTRINGS': Vec3(0.25, 0.0, -0.96),
+      'CALVES': Vec3(0.25, 0.0, -0.96),
+    };
+    const rightSideGroups = {
+      'SHOULDERS',
+      'FOREARMS',
+      'ABS',
+      'LATS',
+      'LOWER_BACK',
+      'QUADS',
+      'CALVES',
+    };
+
+    final anchors = <String, _SurfaceAnchor>{};
+    for (final mg in AnatomyMuscleGroups.all) {
+      final rawDir = prefDir[mg] ?? Vec3.unitZ;
+      final useNegX = rightSideGroups.contains(mg);
+      final targetDir = Vec3(useNegX ? -rawDir.x : rawDir.x, rawDir.y, rawDir.z).normalized();
+
+      _FaceTemplate? best;
+      var bestScore = double.negativeInfinity;
+      for (final f in faces) {
+        if (f.muscleGroup != mg) continue;
+        // Pick anatomical half so bilateral callouts spread neatly across both sides of the viewport.
+        if (useNegX && f.centroid.x > 0.01) continue;
+        if (!useNegX && f.centroid.x < -0.01) continue;
+        final align = f.normal.dot(targetDir);
+        final protrusion = f.centroid.dot(targetDir);
+        final score = align * 1.4 + protrusion * 2.2;
+        if (score > bestScore) {
+          bestScore = score;
+          best = f;
+        }
+      }
+      if (best != null) {
+        anchors[mg] = _SurfaceAnchor(
+          position: best.centroid + best.normal * 0.012,
+          normal: best.normal,
+          breathWeight: best.breathWeight,
+          breathZDir: best.breathZDir,
+        );
+      }
+    }
+    return Map.unmodifiable(anchors);
+  }
 
   /// Builds shaded 3D faces for the anatomical mannequin.
   ///
@@ -195,6 +457,7 @@ class MuscleMeshBuilder {
   /// - [selectedMuscle]: optional selected muscle group boosted with bright rim + neon halo.
   /// - [breathPhase]: radians (`0..2*pi`) for subtle idle chest/shoulder rise & expansion.
   /// - [accentColor]: subtle glow color for the cyber-athlete visor accent.
+  /// - [morphology]: parametric body build (`athletic`, `hypertrophy`, `fitness`).
   static List<MeshFace3D> build({
     Map<String, Color> muscleColors = const {},
     Map<String, double> muscleIntensity = const {},
@@ -202,6 +465,7 @@ class MuscleMeshBuilder {
     double breathPhase = 0.0,
     Color untrainedColor = defaultUntrainedMuscle,
     Color accentColor = const Color(0xFF00D9FF),
+    AvatarMorphology morphology = AvatarMorphology.athletic,
   }) {
     final normSelected =
         selectedMuscle != null ? AnatomyMuscleGroups.normalize(selectedMuscle) : null;
@@ -220,8 +484,9 @@ class MuscleMeshBuilder {
       }
     }
 
+    final template = _cachedTemplates[morphology]!;
     final faces = <MeshFace3D>[];
-    for (final tpl in _cachedTemplate) {
+    for (final tpl in template) {
       final List<Vec3> verts;
       final Vec3 centroid;
       if (tpl.breathWeight != 0.0 && breath != 0.0) {
@@ -316,44 +581,67 @@ class MuscleMeshBuilder {
   // ---------------------------------------------------------------------------
   // Procedural Anatomical Template Construction
 
-  static List<_FaceTemplate> _generateTemplate() {
+  static List<_FaceTemplate> _generateTemplate(AvatarMorphology morphology) {
+    final m = _MorphParams.of(morphology);
     final out = <_FaceTemplate>[];
 
     // 1. Structural obsidian-titanium head, flush visor, neck, inner torso, pelvis, cores, joints, boots.
-    _addHeadAndNeck(out);
-    _addInnerTorsoAndPelvis(out);
-    _addStructuralLimbs(out);
+    _addHeadAndNeck(out, m);
+    _addInnerTorsoAndPelvis(out, m);
+    _addStructuralLimbs(out, m);
 
     // 2. All 15 Sculpted CarviGym Muscle Groups (front, side, & back).
-    _addChest(out);
-    _addShoulders(out);
-    _addBiceps(out);
-    _addTriceps(out);
-    _addForearms(out);
-    _addAbs(out);
-    _addCoreObliques(out);
-    _addTraps(out);
-    _addLats(out);
-    _addMidBack(out);
-    _addLowerBack(out);
-    _addGlutes(out);
-    _addQuads(out);
-    _addHamstrings(out);
-    _addCalves(out);
+    _addChest(out, m);
+    _addShoulders(out, m);
+    _addBiceps(out, m);
+    _addTriceps(out, m);
+    _addForearms(out, m);
+    _addAbs(out, m);
+    _addCoreObliques(out, m);
+    _addTraps(out, m);
+    _addLats(out, m);
+    _addMidBack(out, m);
+    _addLowerBack(out, m);
+    _addGlutes(out, m);
+    _addQuads(out, m);
+    _addHamstrings(out, m);
+    _addCalves(out, m);
 
     return List.unmodifiable(out);
   }
 
-  static void _addHeadAndNeck(List<_FaceTemplate> out) {
+  /// Scales pad/block vertices while keeping medial centerline seam vertices (`x <= 0.015`) anchored.
+  static List<Vec3> _scalePadRing(
+    List<Vec3> pts,
+    double sx,
+    double sz, {
+    double anchorMedialX = 0.015,
+  }) {
+    if (sx == 1.0 && sz == 1.0) return pts;
+    return [
+      for (final v in pts)
+        Vec3(v.x <= anchorMedialX ? v.x : v.x * sx, v.y, v.z * sz),
+    ];
+  }
+
+  static void _addHeadAndNeck(List<_FaceTemplate> out, _MorphParams m) {
     // Muscular neck loft buried cleanly inside upper clavicles (y=0.545) and jaw (y=0.775).
     _addLoft(
       out,
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0, 0.545, -0.005), rx: 0.072, rz: 0.068),
-        _LoftRing(center: Vec3(0, 0.775, 0.006), rx: 0.056, rz: 0.058),
+      rings: [
+        _LoftRing(
+          center: const Vec3(0, 0.545, -0.005),
+          rx: 0.072 * m.neckScale,
+          rz: 0.068 * m.neckScale,
+        ),
+        _LoftRing(
+          center: const Vec3(0, 0.775, 0.006),
+          rx: 0.056 * m.neckScale,
+          rz: 0.058 * m.neckScale,
+        ),
       ],
       structuralColor: obsidianJoint,
       metallic: 0.30,
@@ -420,19 +708,39 @@ class MuscleMeshBuilder {
     _addWithMirror(out, leftVisor);
   }
 
-  static void _addInnerTorsoAndPelvis(List<_FaceTemplate> out) {
+  static void _addInnerTorsoAndPelvis(List<_FaceTemplate> out, _MorphParams m) {
     // Watertight recessed obsidian inner torso chassis (sealed clavicle roof + tapered pelvic floor).
     _addLoft(
       out,
       segments: 6,
       capBottom: true,
       capTop: true,
-      rings: const [
-        _LoftRing(center: Vec3(0, -0.220, -0.008), rx: 0.056, rz: 0.058), // tapered pelvic floor
-        _LoftRing(center: Vec3(0, -0.150, -0.004), rx: 0.126, rz: 0.084), // lower pelvis
-        _LoftRing(center: Vec3(0, 0.060, 0.000), rx: 0.138, rz: 0.090), // waist core
-        _LoftRing(center: Vec3(0, 0.380, 0.000), rx: 0.168, rz: 0.100), // ribcage
-        _LoftRing(center: Vec3(0, 0.585, -0.006), rx: 0.205, rz: 0.082), // sealed clavicles
+      rings: [
+        _LoftRing(
+          center: const Vec3(0, -0.220, -0.008),
+          rx: 0.056 * m.hipX,
+          rz: 0.058 * m.hipZ,
+        ), // tapered pelvic floor
+        _LoftRing(
+          center: const Vec3(0, -0.150, -0.004),
+          rx: 0.126 * m.hipX,
+          rz: 0.084 * m.hipZ,
+        ), // lower pelvis
+        _LoftRing(
+          center: const Vec3(0, 0.060, 0.000),
+          rx: 0.138 * m.waistX,
+          rz: 0.090 * m.waistZ,
+        ), // waist core
+        _LoftRing(
+          center: const Vec3(0, 0.380, 0.000),
+          rx: 0.168 * m.upperTorsoX,
+          rz: 0.100 * m.upperTorsoZ,
+        ), // ribcage
+        _LoftRing(
+          center: const Vec3(0, 0.585, -0.006),
+          rx: 0.205 * m.upperTorsoX,
+          rz: 0.082 * m.upperTorsoZ,
+        ), // sealed clavicles
       ],
       structuralColor: obsidianCore,
       metallic: 0.28,
@@ -443,9 +751,12 @@ class MuscleMeshBuilder {
     );
   }
 
-  static void _addStructuralLimbs(List<_FaceTemplate> out) {
+  static void _addStructuralLimbs(List<_FaceTemplate> out, _MorphParams m) {
     // Left arm & leg structural cores, joints, fists, and sculpted boots, mirrored to right.
     final leftCore = <_FaceTemplate>[];
+    final ax = m.armShiftX;
+    final aS = m.armScale;
+    final lS = m.legScale;
 
     // Recessed shoulder-socket core bridging torso to deltoid (eliminates armpit gap).
     _addLoft(
@@ -453,9 +764,9 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.215, 0.435, -0.002), rx: 0.052, rz: 0.056),
-        _LoftRing(center: Vec3(0.242, 0.548, -0.002), rx: 0.056, rz: 0.058),
+      rings: [
+        _LoftRing(center: Vec3(0.215 + ax, 0.435, -0.002), rx: 0.052 * aS, rz: 0.056 * aS),
+        _LoftRing(center: Vec3(0.242 + ax, 0.548, -0.002), rx: 0.056 * aS, rz: 0.058 * aS),
       ],
       structuralColor: obsidianJoint,
       metallic: 0.26,
@@ -471,9 +782,9 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.306, 0.195, 0.000), rx: 0.036, rz: 0.036),
-        _LoftRing(center: Vec3(0.274, 0.455, 0.000), rx: 0.040, rz: 0.040),
+      rings: [
+        _LoftRing(center: Vec3(0.306 + ax, 0.195, 0.000), rx: 0.036 * aS, rz: 0.036 * aS),
+        _LoftRing(center: Vec3(0.274 + ax, 0.455, 0.000), rx: 0.040 * aS, rz: 0.040 * aS),
       ],
       structuralColor: obsidianCore,
       metallic: 0.24,
@@ -488,9 +799,9 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.312, 0.145, -0.002), rx: 0.044, rz: 0.044),
-        _LoftRing(center: Vec3(0.304, 0.215, -0.004), rx: 0.046, rz: 0.046),
+      rings: [
+        _LoftRing(center: Vec3(0.312 + ax, 0.145, -0.002), rx: 0.044 * aS, rz: 0.044 * aS),
+        _LoftRing(center: Vec3(0.304 + ax, 0.215, -0.004), rx: 0.046 * aS, rz: 0.046 * aS),
       ],
       structuralColor: obsidianJoint,
       metallic: 0.36,
@@ -505,10 +816,10 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: true,
       capTop: true,
-      rings: const [
-        _LoftRing(center: Vec3(0.354, -0.250, 0.024), rx: 0.030, rz: 0.036),
-        _LoftRing(center: Vec3(0.354, -0.185, 0.020), rx: 0.040, rz: 0.044),
-        _LoftRing(center: Vec3(0.348, -0.138, 0.015), rx: 0.034, rz: 0.032),
+      rings: [
+        _LoftRing(center: Vec3(0.354 + ax, -0.250, 0.024), rx: 0.030, rz: 0.036),
+        _LoftRing(center: Vec3(0.354 + ax, -0.185, 0.020), rx: 0.040, rz: 0.044),
+        _LoftRing(center: Vec3(0.348 + ax, -0.138, 0.015), rx: 0.034, rz: 0.032),
       ],
       structuralColor: obsidianHead,
       metallic: 0.34,
@@ -521,9 +832,9 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.116, -0.525, 0.000), rx: 0.052, rz: 0.050),
-        _LoftRing(center: Vec3(0.108, -0.145, -0.004), rx: 0.062, rz: 0.058),
+      rings: [
+        _LoftRing(center: const Vec3(0.116, -0.525, 0.000), rx: 0.052 * lS, rz: 0.050 * lS),
+        _LoftRing(center: const Vec3(0.108, -0.145, -0.004), rx: 0.062 * lS, rz: 0.058 * lS),
       ],
       structuralColor: obsidianCore,
       metallic: 0.24,
@@ -538,10 +849,10 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.118, -0.605, 0.006), rx: 0.058, rz: 0.062),
-        _LoftRing(center: Vec3(0.118, -0.555, 0.015), rx: 0.064, rz: 0.070),
-        _LoftRing(center: Vec3(0.116, -0.505, 0.008), rx: 0.060, rz: 0.062),
+      rings: [
+        _LoftRing(center: const Vec3(0.118, -0.605, 0.006), rx: 0.058 * lS, rz: 0.062 * lS),
+        _LoftRing(center: const Vec3(0.118, -0.555, 0.015), rx: 0.064 * lS, rz: 0.070 * lS),
+        _LoftRing(center: const Vec3(0.116, -0.505, 0.008), rx: 0.060 * lS, rz: 0.062 * lS),
       ],
       structuralColor: obsidianJoint,
       metallic: 0.36,
@@ -555,9 +866,9 @@ class MuscleMeshBuilder {
       segments: 6,
       capBottom: false,
       capTop: false,
-      rings: const [
-        _LoftRing(center: Vec3(0.128, -0.945, -0.004), rx: 0.042, rz: 0.048),
-        _LoftRing(center: Vec3(0.120, -0.590, 0.004), rx: 0.052, rz: 0.054),
+      rings: [
+        _LoftRing(center: const Vec3(0.128, -0.945, -0.004), rx: 0.042 * lS, rz: 0.048 * lS),
+        _LoftRing(center: const Vec3(0.120, -0.590, 0.004), rx: 0.052 * lS, rz: 0.054 * lS),
       ],
       structuralColor: obsidianCore,
       metallic: 0.26,
@@ -597,25 +908,33 @@ class MuscleMeshBuilder {
   // ---------------------------------------------------------------------------
   // Sculpted 3D Muscles (All 15 CarviGym Muscle Groups)
 
-  static void _addChest(List<_FaceTemplate> out) {
+  static void _addChest(List<_FaceTemplate> out, _MorphParams m) {
     // Domed pectoralis major pad with recessed sternal cleft AO.
     final left = _buildSculptedPad(
       muscleGroup: 'CHEST',
-      outerRing: const [
-        Vec3(0.012, 0.545, 0.098), // upper sternum
-        Vec3(0.165, 0.555, 0.088), // clavicle lateral
-        Vec3(0.212, 0.440, 0.084), // anterior deltoid insertion
-        Vec3(0.180, 0.326, 0.104), // lower lateral pec
-        Vec3(0.012, 0.324, 0.114), // lower sternum
-      ],
-      crownRing: const [
-        Vec3(0.032, 0.505, 0.176),
-        Vec3(0.140, 0.508, 0.166),
-        Vec3(0.172, 0.432, 0.162),
-        Vec3(0.145, 0.354, 0.188),
-        Vec3(0.030, 0.356, 0.194),
-      ],
-      centerPeak: const Vec3(0.100, 0.425, 0.205),
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.012, 0.545, 0.098), // upper sternum
+          Vec3(0.165, 0.555, 0.088), // clavicle lateral
+          Vec3(0.212, 0.440, 0.084), // anterior deltoid insertion
+          Vec3(0.180, 0.326, 0.104), // lower lateral pec
+          Vec3(0.012, 0.324, 0.114), // lower sternum
+        ],
+        m.chestX,
+        m.chestZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.032, 0.505, 0.176),
+          Vec3(0.140, 0.508, 0.166),
+          Vec3(0.172, 0.432, 0.162),
+          Vec3(0.145, 0.354, 0.188),
+          Vec3(0.030, 0.356, 0.194),
+        ],
+        m.chestX,
+        m.chestZ,
+      ),
+      centerPeak: Vec3(0.100 * m.chestX, 0.425, 0.205 * m.chestZ),
       outwardSign: 1.0,
       bevelAoByEdge: const [0.84, 0.86, 0.78, 0.76, 0.58], // edge 4->0 is medial sternal cleft
       breathWeight: 1.0,
@@ -625,18 +944,20 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addShoulders(List<_FaceTemplate> out) {
+  static void _addShoulders(List<_FaceTemplate> out, _MorphParams m) {
     // Full 3D rounded anterior/lateral/posterior deltoid cap (capped top).
     final left = <_FaceTemplate>[];
+    final ax = m.armShiftX;
+    final ds = m.deltScale;
     _addLoft(
       left,
       segments: 6,
       capBottom: false,
       capTop: true,
-      rings: const [
-        _LoftRing(center: Vec3(0.278, 0.418, 0.002), rx: 0.054, rz: 0.056),
-        _LoftRing(center: Vec3(0.268, 0.525, 0.001), rx: 0.086, rz: 0.088),
-        _LoftRing(center: Vec3(0.218, 0.618, -0.004), rx: 0.048, rz: 0.050),
+      rings: [
+        _LoftRing(center: Vec3(0.278 + ax, 0.418, 0.002), rx: 0.054 * ds, rz: 0.056 * ds),
+        _LoftRing(center: Vec3(0.268 + ax, 0.525, 0.001), rx: 0.086 * ds, rz: 0.088 * ds),
+        _LoftRing(center: Vec3(0.218 + ax, 0.618, -0.004), rx: 0.048 * ds, rz: 0.050 * ds),
       ],
       muscleGroup: 'SHOULDERS',
       breathWeight: 0.65,
@@ -646,64 +967,70 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addBiceps(List<_FaceTemplate> out) {
+  static void _addBiceps(List<_FaceTemplate> out, _MorphParams m) {
     // Sculpted anterior upper arm belly (capped top).
     final left = <_FaceTemplate>[];
+    final ax = m.armShiftX;
+    final s = m.armScale;
     _addLoft(
       left,
       segments: 6,
       capBottom: false,
       capTop: true,
       muscleGroup: 'BICEPS',
-      rings: const [
-        _LoftRing(center: Vec3(0.304, 0.195, 0.028), rx: 0.036, rz: 0.034),
-        _LoftRing(center: Vec3(0.292, 0.325, 0.048), rx: 0.054, rz: 0.058),
-        _LoftRing(center: Vec3(0.274, 0.445, 0.026), rx: 0.038, rz: 0.034),
+      rings: [
+        _LoftRing(center: Vec3(0.304 + ax, 0.195, 0.028 * s), rx: 0.036 * s, rz: 0.034 * s),
+        _LoftRing(center: Vec3(0.292 + ax, 0.325, 0.048 * s), rx: 0.054 * s, rz: 0.058 * s),
+        _LoftRing(center: Vec3(0.274 + ax, 0.445, 0.026 * s), rx: 0.038 * s, rz: 0.034 * s),
       ],
       sortKey: 2,
     );
     _addWithMirror(out, left);
   }
 
-  static void _addTriceps(List<_FaceTemplate> out) {
+  static void _addTriceps(List<_FaceTemplate> out, _MorphParams m) {
     // Sculpted posterior horseshoe upper arm belly (capped top).
     final left = <_FaceTemplate>[];
+    final ax = m.armShiftX;
+    final s = m.armScale;
     _addLoft(
       left,
       segments: 6,
       capBottom: false,
       capTop: true,
       muscleGroup: 'TRICEPS',
-      rings: const [
-        _LoftRing(center: Vec3(0.306, 0.195, -0.028), rx: 0.038, rz: 0.036),
-        _LoftRing(center: Vec3(0.294, 0.335, -0.050), rx: 0.056, rz: 0.060),
-        _LoftRing(center: Vec3(0.274, 0.455, -0.026), rx: 0.040, rz: 0.036),
+      rings: [
+        _LoftRing(center: Vec3(0.306 + ax, 0.195, -0.028 * s), rx: 0.038 * s, rz: 0.036 * s),
+        _LoftRing(center: Vec3(0.294 + ax, 0.335, -0.050 * s), rx: 0.056 * s, rz: 0.060 * s),
+        _LoftRing(center: Vec3(0.274 + ax, 0.455, -0.026 * s), rx: 0.040 * s, rz: 0.036 * s),
       ],
       sortKey: 2,
     );
     _addWithMirror(out, left);
   }
 
-  static void _addForearms(List<_FaceTemplate> out) {
+  static void _addForearms(List<_FaceTemplate> out, _MorphParams m) {
     // Tapered muscular forearm volume (brachioradialis flare tapering to wrist, capped top).
     final left = <_FaceTemplate>[];
+    final ax = m.armShiftX;
+    final s = m.armScale;
     _addLoft(
       left,
       segments: 6,
       capBottom: false,
       capTop: true,
       muscleGroup: 'FOREARMS',
-      rings: const [
-        _LoftRing(center: Vec3(0.348, -0.145, 0.016), rx: 0.032, rz: 0.030),
-        _LoftRing(center: Vec3(0.326, 0.055, 0.010), rx: 0.054, rz: 0.054),
-        _LoftRing(center: Vec3(0.312, 0.165, 0.002), rx: 0.044, rz: 0.044),
+      rings: [
+        _LoftRing(center: Vec3(0.348 + ax, -0.145, 0.016), rx: 0.032 * s, rz: 0.030 * s),
+        _LoftRing(center: Vec3(0.326 + ax, 0.055, 0.010), rx: 0.054 * s, rz: 0.054 * s),
+        _LoftRing(center: Vec3(0.312 + ax, 0.165, 0.002), rx: 0.044 * s, rz: 0.044 * s),
       ],
       sortKey: 2,
     );
     _addWithMirror(out, left);
   }
 
-  static void _addAbs(List<_FaceTemplate> out) {
+  static void _addAbs(List<_FaceTemplate> out, _MorphParams m) {
     // Chiseled 8-pack rectus abdominis blocks: tapered organic projection (0.146..0.130)
     // + 4th lower-ab V-taper block keeping frontPelvis probe (0.05, -0.11, 0.077) clean!
     final left = <_FaceTemplate>[];
@@ -715,21 +1042,25 @@ class MuscleMeshBuilder {
     ];
     for (final row in rows) {
       const xIn = 0.008;
-      final crownXOutTop = math.max(xIn + 0.018, row.xOutTop - 0.014);
-      final crownXOutBot = math.max(xIn + 0.012, row.xOutBot - 0.010);
+      final xOutTop = row.xOutTop * m.waistX;
+      final xOutBot = row.xOutBot * m.waistX;
+      final zBase = row.zBase * m.waistZ;
+      final zPeak = row.zPeak * m.waistZ;
+      final crownXOutTop = math.max(xIn + 0.018, xOutTop - 0.014);
+      final crownXOutBot = math.max(xIn + 0.012, xOutBot - 0.010);
       left.addAll(_buildBeveledQuadBlock(
         muscleGroup: 'ABS',
         outerRing: [
-          Vec3(xIn, row.yTop, row.zBase),
-          Vec3(row.xOutTop, row.yTop - 0.005, row.zBase - 0.010),
-          Vec3(row.xOutBot, row.yBot + 0.005, row.zBase - 0.012),
-          Vec3(xIn, row.yBot, row.zBase),
+          Vec3(xIn, row.yTop, zBase),
+          Vec3(xOutTop, row.yTop - 0.005, zBase - 0.010),
+          Vec3(xOutBot, row.yBot + 0.005, zBase - 0.012),
+          Vec3(xIn, row.yBot, zBase),
         ],
         crownRing: [
-          Vec3(xIn + 0.010, row.yTop - 0.014, row.zPeak),
-          Vec3(crownXOutTop, row.yTop - 0.016, row.zPeak - 0.010),
-          Vec3(crownXOutBot, row.yBot + 0.014, row.zPeak - 0.010),
-          Vec3(xIn + 0.010, row.yBot + 0.014, row.zPeak),
+          Vec3(xIn + 0.010, row.yTop - 0.014, zPeak),
+          Vec3(crownXOutTop, row.yTop - 0.016, zPeak - 0.010),
+          Vec3(crownXOutBot, row.yBot + 0.014, zPeak - 0.010),
+          Vec3(xIn + 0.010, row.yBot + 0.014, zPeak),
         ],
         outwardSign: 1.0,
         bevelAoByEdge: const [0.72, 0.80, 0.70, 0.62], // edge 3->0 is linea alba furrow
@@ -741,7 +1072,7 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addCoreObliques(List<_FaceTemplate> out) {
+  static void _addCoreObliques(List<_FaceTemplate> out, _MorphParams m) {
     // Sculpted external obliques & serratus wrapping lateral flanks (capped top).
     final left = <_FaceTemplate>[];
     _addLoft(
@@ -750,10 +1081,22 @@ class MuscleMeshBuilder {
       capBottom: false,
       capTop: true,
       muscleGroup: 'CORE',
-      rings: const [
-        _LoftRing(center: Vec3(0.118, -0.025, 0.032), rx: 0.044, rz: 0.064),
-        _LoftRing(center: Vec3(0.132, 0.155, 0.040), rx: 0.048, rz: 0.072),
-        _LoftRing(center: Vec3(0.146, 0.315, 0.044), rx: 0.044, rz: 0.058),
+      rings: [
+        _LoftRing(
+          center: Vec3(0.118 * m.waistX, -0.025, 0.032 * m.waistZ),
+          rx: 0.044 * m.waistX,
+          rz: 0.064 * m.waistZ,
+        ),
+        _LoftRing(
+          center: Vec3(0.132 * m.waistX, 0.155, 0.040 * m.waistZ),
+          rx: 0.048 * m.waistX,
+          rz: 0.072 * m.waistZ,
+        ),
+        _LoftRing(
+          center: Vec3(0.146 * m.upperTorsoX, 0.315, 0.044 * m.upperTorsoZ),
+          rx: 0.044 * m.upperTorsoX,
+          rz: 0.058 * m.upperTorsoZ,
+        ),
       ],
       breathWeight: 0.45,
       breathZDir: 0.4,
@@ -762,24 +1105,32 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addTraps(List<_FaceTemplate> out) {
+  static void _addTraps(List<_FaceTemplate> out, _MorphParams m) {
     // Heroic upper-collar + diamond upper-back trapezius overlapping at z = -0.045 to seal shoulder ridge.
     final left = <_FaceTemplate>[];
     // Posterior upper/mid trap diamond wing (extended forward to z = -0.040 to overlap front collar).
     left.addAll(_buildBeveledQuadBlock(
       muscleGroup: 'TRAPS',
-      outerRing: const [
-        Vec3(0.008, 0.708, -0.040), // upper cervical attachment
-        Vec3(0.208, 0.578, -0.042), // acromion ridge overlap
-        Vec3(0.135, 0.458, -0.108), // mid-scapula
-        Vec3(0.010, 0.375, -0.118), // lower trap apex
-      ],
-      crownRing: const [
-        Vec3(0.026, 0.652, -0.114),
-        Vec3(0.155, 0.556, -0.130),
-        Vec3(0.104, 0.478, -0.168),
-        Vec3(0.026, 0.422, -0.174),
-      ],
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.008, 0.708, -0.040), // upper cervical attachment
+          Vec3(0.208, 0.578, -0.042), // acromion ridge overlap
+          Vec3(0.135, 0.458, -0.108), // mid-scapula
+          Vec3(0.010, 0.375, -0.118), // lower trap apex
+        ],
+        m.upperTorsoX,
+        m.trapZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.026, 0.652, -0.114),
+          Vec3(0.155, 0.556, -0.130),
+          Vec3(0.104, 0.478, -0.168),
+          Vec3(0.026, 0.422, -0.174),
+        ],
+        m.upperTorsoX,
+        m.trapZ,
+      ),
       outwardSign: -1.0,
       bevelAoByEdge: const [0.84, 0.82, 0.80, 0.62],
       breathWeight: 0.55,
@@ -789,18 +1140,26 @@ class MuscleMeshBuilder {
     // Upper front-visible collar crest extending cleanly back to z = -0.052 over z = -0.045 ridge.
     left.addAll(_buildBeveledQuadBlock(
       muscleGroup: 'TRAPS',
-      outerRing: const [
-        Vec3(0.048, 0.715, -0.052),
-        Vec3(0.214, 0.598, -0.052),
-        Vec3(0.190, 0.562, 0.066),
-        Vec3(0.052, 0.590, 0.068),
-      ],
-      crownRing: const [
-        Vec3(0.072, 0.702, 0.016),
-        Vec3(0.180, 0.618, 0.014),
-        Vec3(0.168, 0.592, 0.068),
-        Vec3(0.072, 0.625, 0.070),
-      ],
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.048, 0.715, -0.052),
+          Vec3(0.214, 0.598, -0.052),
+          Vec3(0.190, 0.562, 0.066),
+          Vec3(0.052, 0.590, 0.068),
+        ],
+        m.upperTorsoX,
+        m.upperTorsoZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.072, 0.702, 0.016),
+          Vec3(0.180, 0.618, 0.014),
+          Vec3(0.168, 0.592, 0.068),
+          Vec3(0.072, 0.625, 0.070),
+        ],
+        m.upperTorsoX,
+        m.upperTorsoZ,
+      ),
       outwardSign: 1.0,
       bevelAoByEdge: const [0.88, 0.86, 0.78, 0.74],
       breathWeight: 0.6,
@@ -810,25 +1169,33 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addLats(List<_FaceTemplate> out) {
+  static void _addLats(List<_FaceTemplate> out, _MorphParams m) {
     // Wide V-taper latissimus dorsi wings flaring under deltoids to waist.
     final left = _buildSculptedPad(
       muscleGroup: 'LATS',
-      outerRing: const [
-        Vec3(0.105, 0.468, -0.095),
-        Vec3(0.228, 0.445, -0.042), // wide V-flare under armpit
-        Vec3(0.215, 0.265, -0.036), // lateral wing sweep
-        Vec3(0.148, 0.115, -0.064), // lower taper
-        Vec3(0.092, 0.155, -0.108), // medial lower border
-      ],
-      crownRing: const [
-        Vec3(0.122, 0.422, -0.158),
-        Vec3(0.195, 0.405, -0.126),
-        Vec3(0.185, 0.275, -0.124),
-        Vec3(0.142, 0.160, -0.138),
-        Vec3(0.114, 0.205, -0.160),
-      ],
-      centerPeak: const Vec3(0.158, 0.312, -0.174),
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.105, 0.468, -0.095),
+          Vec3(0.228, 0.445, -0.042), // wide V-flare under armpit
+          Vec3(0.215, 0.265, -0.036), // lateral wing sweep
+          Vec3(0.148, 0.115, -0.064), // lower taper
+          Vec3(0.092, 0.155, -0.108), // medial lower border
+        ],
+        m.latX,
+        m.latZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.122, 0.422, -0.158),
+          Vec3(0.195, 0.405, -0.126),
+          Vec3(0.185, 0.275, -0.124),
+          Vec3(0.142, 0.160, -0.138),
+          Vec3(0.114, 0.205, -0.160),
+        ],
+        m.latX,
+        m.latZ,
+      ),
+      centerPeak: Vec3(0.158 * m.latX, 0.312, -0.174 * m.latZ),
       outwardSign: -1.0,
       bevelAoByEdge: const [0.80, 0.82, 0.80, 0.76, 0.70],
       breathWeight: 0.75,
@@ -838,23 +1205,31 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addMidBack(List<_FaceTemplate> out) {
+  static void _addMidBack(List<_FaceTemplate> out, _MorphParams m) {
     // Domed rhomboids & mid-back posterior plates with recessed spinal furrow AO.
     final left = _buildSculptedPad(
       muscleGroup: 'BACK',
-      outerRing: const [
-        Vec3(0.012, 0.468, -0.112),
-        Vec3(0.112, 0.445, -0.104),
-        Vec3(0.106, 0.242, -0.106),
-        Vec3(0.012, 0.232, -0.110),
-      ],
-      crownRing: const [
-        Vec3(0.026, 0.435, -0.174),
-        Vec3(0.092, 0.418, -0.168),
-        Vec3(0.088, 0.268, -0.168),
-        Vec3(0.026, 0.258, -0.174),
-      ],
-      centerPeak: const Vec3(0.058, 0.346, -0.184),
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.012, 0.468, -0.112),
+          Vec3(0.112, 0.445, -0.104),
+          Vec3(0.106, 0.242, -0.106),
+          Vec3(0.012, 0.232, -0.110),
+        ],
+        m.upperTorsoX,
+        m.upperTorsoZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.026, 0.435, -0.174),
+          Vec3(0.092, 0.418, -0.168),
+          Vec3(0.088, 0.268, -0.168),
+          Vec3(0.026, 0.258, -0.174),
+        ],
+        m.upperTorsoX,
+        m.upperTorsoZ,
+      ),
+      centerPeak: Vec3(0.058 * m.upperTorsoX, 0.346, -0.184 * m.upperTorsoZ),
       outwardSign: -1.0,
       bevelAoByEdge: const [0.80, 0.84, 0.78, 0.60], // edge 3->0 is spinal furrow
       breathWeight: 0.55,
@@ -864,23 +1239,31 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addLowerBack(List<_FaceTemplate> out) {
+  static void _addLowerBack(List<_FaceTemplate> out, _MorphParams m) {
     // Domed twin erector spinae lumbar columns with recessed spinal furrow AO.
     final left = _buildSculptedPad(
       muscleGroup: 'LOWER_BACK',
-      outerRing: const [
-        Vec3(0.012, 0.225, -0.104),
-        Vec3(0.102, 0.215, -0.094),
-        Vec3(0.096, -0.010, -0.094),
-        Vec3(0.012, -0.015, -0.102),
-      ],
-      crownRing: const [
-        Vec3(0.024, 0.195, -0.160),
-        Vec3(0.082, 0.188, -0.152),
-        Vec3(0.078, 0.018, -0.154),
-        Vec3(0.024, 0.012, -0.160),
-      ],
-      centerPeak: const Vec3(0.052, 0.104, -0.168),
+      outerRing: _scalePadRing(
+        const [
+          Vec3(0.012, 0.225, -0.104),
+          Vec3(0.102, 0.215, -0.094),
+          Vec3(0.096, -0.010, -0.094),
+          Vec3(0.012, -0.015, -0.102),
+        ],
+        m.waistX,
+        m.waistZ,
+      ),
+      crownRing: _scalePadRing(
+        const [
+          Vec3(0.024, 0.195, -0.160),
+          Vec3(0.082, 0.188, -0.152),
+          Vec3(0.078, 0.018, -0.154),
+          Vec3(0.024, 0.012, -0.160),
+        ],
+        m.waistX,
+        m.waistZ,
+      ),
+      centerPeak: Vec3(0.052 * m.waistX, 0.104, -0.168 * m.waistZ),
       outwardSign: -1.0,
       bevelAoByEdge: const [0.78, 0.82, 0.76, 0.60], // edge 3->0 is spinal furrow
       breathWeight: 0.2,
@@ -890,7 +1273,7 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addGlutes(List<_FaceTemplate> out) {
+  static void _addGlutes(List<_FaceTemplate> out, _MorphParams m) {
     // Athletic sculpted gluteus maximus volumes (capped top & bottom).
     final left = <_FaceTemplate>[];
     _addLoft(
@@ -899,10 +1282,22 @@ class MuscleMeshBuilder {
       capBottom: true,
       capTop: true,
       muscleGroup: 'GLUTES',
-      rings: const [
-        _LoftRing(center: Vec3(0.092, -0.228, -0.095), rx: 0.064, rz: 0.058),
-        _LoftRing(center: Vec3(0.098, -0.110, -0.120), rx: 0.088, rz: 0.084),
-        _LoftRing(center: Vec3(0.088, 0.018, -0.082), rx: 0.062, rz: 0.050),
+      rings: [
+        _LoftRing(
+          center: Vec3(0.092 * m.hipX, -0.228, -0.095 * m.gluteZ),
+          rx: 0.064 * m.gluteX,
+          rz: 0.058 * m.gluteZ,
+        ),
+        _LoftRing(
+          center: Vec3(0.098 * m.hipX, -0.110, -0.120 * m.gluteZ),
+          rx: 0.088 * m.gluteX,
+          rz: 0.084 * m.gluteZ,
+        ),
+        _LoftRing(
+          center: Vec3(0.088 * m.hipX, 0.018, -0.082 * m.gluteZ),
+          rx: 0.062 * m.gluteX,
+          rz: 0.050 * m.gluteZ,
+        ),
       ],
       aoMod: (ang, ringIdx) {
         // Subtle gluteal cleft crevice AO on medial face (cos < -0.5 on left glute).
@@ -913,20 +1308,21 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addQuads(List<_FaceTemplate> out) {
+  static void _addQuads(List<_FaceTemplate> out, _MorphParams m) {
     // 4-ring x 8-segment sculpted quadriceps: vastus lateralis sweep + medial teardrop near knee.
     final left = <_FaceTemplate>[];
+    final lS = m.legScale;
     _addLoft(
       left,
       segments: 8,
       capBottom: false,
       capTop: true,
       muscleGroup: 'QUADS',
-      rings: const [
-        _LoftRing(center: Vec3(0.116, -0.525, 0.042), rx: 0.058, rz: 0.056), // knee insertion
-        _LoftRing(center: Vec3(0.118, -0.415, 0.056), rx: 0.078, rz: 0.076), // medial teardrop ring
-        _LoftRing(center: Vec3(0.120, -0.275, 0.064), rx: 0.088, rz: 0.090), // vastus lateralis sweep
-        _LoftRing(center: Vec3(0.122, -0.112, 0.042), rx: 0.056, rz: 0.054), // anatomical hip-crease origin (clears pelvis)
+      rings: [
+        _LoftRing(center: Vec3(0.116, -0.525, 0.042 * lS), rx: 0.058 * lS, rz: 0.056 * lS), // knee insertion
+        _LoftRing(center: Vec3(0.118, -0.415, 0.056 * lS), rx: 0.078 * lS, rz: 0.076 * lS), // medial teardrop ring
+        _LoftRing(center: Vec3(0.120, -0.275, 0.064 * lS), rx: 0.088 * lS, rz: 0.090 * lS), // vastus lateralis sweep
+        _LoftRing(center: Vec3(0.122, -0.112, 0.042 * lS), rx: 0.056 * lS, rz: 0.054 * lS), // anatomical hip-crease origin
       ],
       radiusMod: (ang, ringIdx) {
         final c = math.cos(ang); // +X lateral, -X medial
@@ -947,19 +1343,20 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addHamstrings(List<_FaceTemplate> out) {
+  static void _addHamstrings(List<_FaceTemplate> out, _MorphParams m) {
     // Sculpted posterior thigh hamstring bellies (capped top).
     final left = <_FaceTemplate>[];
+    final lS = m.legScale;
     _addLoft(
       left,
       segments: 6,
       capBottom: false,
       capTop: true,
       muscleGroup: 'HAMSTRINGS',
-      rings: const [
-        _LoftRing(center: Vec3(0.118, -0.525, -0.042), rx: 0.054, rz: 0.054),
-        _LoftRing(center: Vec3(0.118, -0.345, -0.066), rx: 0.076, rz: 0.080),
-        _LoftRing(center: Vec3(0.106, -0.175, -0.048), rx: 0.058, rz: 0.054),
+      rings: [
+        _LoftRing(center: Vec3(0.118, -0.525, -0.042 * lS), rx: 0.054 * lS, rz: 0.054 * lS),
+        _LoftRing(center: Vec3(0.118, -0.345, -0.066 * lS), rx: 0.076 * lS, rz: 0.080 * lS),
+        _LoftRing(center: Vec3(0.106, -0.175, -0.048 * lS), rx: 0.058 * lS, rz: 0.054 * lS),
       ],
       aoMod: (ang, ringIdx) => math.cos(ang) < -0.50 ? 0.78 : 1.0,
       sortKey: 2,
@@ -967,20 +1364,21 @@ class MuscleMeshBuilder {
     _addWithMirror(out, left);
   }
 
-  static void _addCalves(List<_FaceTemplate> out) {
+  static void _addCalves(List<_FaceTemplate> out, _MorphParams m) {
     // 4-ring x 8-segment twin-head diamond gastrocnemius + sleek Achilles taper.
     final left = <_FaceTemplate>[];
+    final lS = m.legScale;
     _addLoft(
       left,
       segments: 8,
       capBottom: false,
       capTop: true,
       muscleGroup: 'CALVES',
-      rings: const [
-        _LoftRing(center: Vec3(0.128, -0.915, -0.020), rx: 0.032, rz: 0.036), // Achilles taper
-        _LoftRing(center: Vec3(0.124, -0.785, -0.048), rx: 0.056, rz: 0.064), // lower gastroc diamond
-        _LoftRing(center: Vec3(0.122, -0.695, -0.058), rx: 0.064, rz: 0.076), // twin-head gastroc peak
-        _LoftRing(center: Vec3(0.120, -0.590, -0.034), rx: 0.048, rz: 0.048), // upper tie-in
+      rings: [
+        _LoftRing(center: Vec3(0.128, -0.915, -0.020 * lS), rx: 0.032 * lS, rz: 0.036 * lS), // Achilles taper
+        _LoftRing(center: Vec3(0.124, -0.785, -0.048 * lS), rx: 0.056 * lS, rz: 0.064 * lS), // lower gastroc diamond
+        _LoftRing(center: Vec3(0.122, -0.695, -0.058 * lS), rx: 0.064 * lS, rz: 0.076 * lS), // twin-head gastroc peak
+        _LoftRing(center: Vec3(0.120, -0.590, -0.034 * lS), rx: 0.048 * lS, rz: 0.048 * lS), // upper tie-in
       ],
       radiusMod: (ang, ringIdx) {
         if (ringIdx == 1 || ringIdx == 2) {

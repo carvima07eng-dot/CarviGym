@@ -3,8 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/user.dart';
 import 'api_client.dart';
 
-final friendsRepositoryProvider = Provider((ref) =>
-    FriendsRepository(ref.read(dioProvider)));
+final friendsRepositoryProvider = Provider((ref) => FriendsRepository(ref.read(dioProvider)));
 
 class FriendRequest {
   final int id;
@@ -15,50 +14,78 @@ class FriendRequest {
   final String status;
   final String createdAt;
 
-  FriendRequest({required this.id, required this.senderId,
-    required this.senderUsername, this.senderDisplayName, this.senderProfileImageUrl,
-    required this.status, required this.createdAt});
+  FriendRequest({
+    required this.id,
+    required this.senderId,
+    required this.senderUsername,
+    this.senderDisplayName,
+    this.senderProfileImageUrl,
+    required this.status,
+    required this.createdAt,
+  });
 
-  String get senderName => (senderDisplayName != null && senderDisplayName!.trim().isNotEmpty)
-      ? senderDisplayName! : senderUsername;
+  String get senderName =>
+      (senderDisplayName != null && senderDisplayName!.trim().isNotEmpty)
+          ? senderDisplayName!
+          : senderUsername;
 
   factory FriendRequest.fromJson(Map<String, dynamic> json) => FriendRequest(
-    id: json['id'], senderId: json['senderId'],
-    senderUsername: json['senderUsername'] ?? '',
-    senderDisplayName: json['senderDisplayName'],
-    senderProfileImageUrl: json['senderProfileImageUrl'],
-    status: json['status'] ?? 'PENDING',
-    createdAt: json['createdAt'] ?? '',
-  );
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        senderId: (json['senderId'] as num?)?.toInt() ?? 0,
+        senderUsername: json['senderUsername']?.toString() ?? '',
+        senderDisplayName: json['senderDisplayName']?.toString(),
+        senderProfileImageUrl: json['senderProfileImageUrl']?.toString(),
+        status: json['status']?.toString() ?? 'PENDING',
+        createdAt: json['createdAt']?.toString() ?? '',
+      );
 }
 
 class FriendsRepository {
   final Dio _dio;
   FriendsRepository(this._dio);
 
+  void _guardVoidResponse(Response<dynamic> response) {
+    final data = response.data;
+    if (data is String && data.trim().isNotEmpty) {
+      expectJsonMap(data, requestOptions: response.requestOptions);
+    }
+  }
+
   Future<List<Friend>> getFriends() async {
     final response = await _dio.get('/friends');
-    return (response.data as List).map((e) => Friend.fromJson(e)).toList();
+    final list = expectJsonList(response.data, requestOptions: response.requestOptions);
+    return list
+        .whereType<Map>()
+        .map((e) => Friend.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   Future<void> sendFriendRequest(int userId) async {
-    await _dio.post('/friends/request/$userId');
+    final response = await _dio.post('/friends/request/$userId');
+    _guardVoidResponse(response);
   }
 
   Future<List<FriendRequest>> getPendingRequests() async {
     final response = await _dio.get('/friends/requests');
-    return (response.data as List).map((e) => FriendRequest.fromJson(e)).toList();
+    final list = expectJsonList(response.data, requestOptions: response.requestOptions);
+    return list
+        .whereType<Map>()
+        .map((e) => FriendRequest.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   Future<void> acceptRequest(int requestId) async {
-    await _dio.post('/friends/requests/$requestId/accept');
+    final response = await _dio.post('/friends/requests/$requestId/accept');
+    _guardVoidResponse(response);
   }
 
   Future<void> rejectRequest(int requestId) async {
-    await _dio.post('/friends/requests/$requestId/reject');
+    final response = await _dio.post('/friends/requests/$requestId/reject');
+    _guardVoidResponse(response);
   }
 
   Future<void> removeFriend(int userId) async {
-    await _dio.delete('/friends/$userId');
+    final response = await _dio.delete('/friends/$userId');
+    _guardVoidResponse(response);
   }
 }

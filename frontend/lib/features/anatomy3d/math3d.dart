@@ -394,6 +394,7 @@ class MeshFace3D {
   final bool castHalo;
   final bool isSelected;
   final int sortKey;
+  final int renderLayer;
 
   MeshFace3D({
     required this.vertices,
@@ -410,6 +411,7 @@ class MeshFace3D {
     this.castHalo = false,
     this.isSelected = false,
     this.sortKey = 0,
+    this.renderLayer = 0,
   })  : assert(vertices.length == 3 || vertices.length == 4,
             'MeshFace3D supports triangles (3) or quads (4)'),
         normal = normal ?? computeFaceNormal(vertices),
@@ -430,6 +432,7 @@ class MeshFace3D {
     bool? castHalo,
     bool? isSelected,
     int? sortKey,
+    int? renderLayer,
   }) {
     final nextVerts = vertices ?? this.vertices;
     return MeshFace3D(
@@ -447,6 +450,7 @@ class MeshFace3D {
       castHalo: castHalo ?? this.castHalo,
       isSelected: isSelected ?? this.isSelected,
       sortKey: sortKey ?? this.sortKey,
+      renderLayer: renderLayer ?? this.renderLayer,
     );
   }
 }
@@ -728,8 +732,141 @@ class ProjectedFace3D {
   });
 }
 
+/// 3D anatomical surface callout pin specification for interactive floating HUD labels.
+class CalloutPin3D {
+  final String muscleGroup;
+  final String title;
+  final String? badge;
+  final Vec3 worldAnchor;
+  final Vec3 worldNormal;
+  final Color color;
+  final double priority;
+  final bool isSelected;
+
+  const CalloutPin3D({
+    required this.muscleGroup,
+    required this.title,
+    this.badge,
+    required this.worldAnchor,
+    required this.worldNormal,
+    required this.color,
+    this.priority = 0.5,
+    this.isSelected = false,
+  });
+}
+
+/// Projected screen-space hit rect for an interactive 3D floating callout pin.
+class CalloutHitRect3D {
+  final String muscleGroup;
+  final Rect rect;
+
+  const CalloutHitRect3D({
+    required this.muscleGroup,
+    required this.rect,
+  });
+}
+
+/// Complete 3D joint positions for rendering the holographic interior X-Ray skeleton.
+class XraySkeleton3D {
+  final Vec3 pelvis;
+  final Vec3 torsoMid;
+  final Vec3 chestCenter;
+  final Vec3 neck;
+  final Vec3 head;
+  final Vec3 torsoFrontDir;
+
+  final Vec3 leftShoulder;
+  final Vec3 leftElbow;
+  final Vec3 leftHand;
+
+  final Vec3 rightShoulder;
+  final Vec3 rightElbow;
+  final Vec3 rightHand;
+
+  final Vec3 leftHip;
+  final Vec3 leftKnee;
+  final Vec3 leftAnkle;
+  final Vec3 leftToe;
+
+  final Vec3 rightHip;
+  final Vec3 rightKnee;
+  final Vec3 rightAnkle;
+  final Vec3 rightToe;
+
+  const XraySkeleton3D({
+    required this.pelvis,
+    required this.torsoMid,
+    required this.chestCenter,
+    required this.neck,
+    required this.head,
+    required this.torsoFrontDir,
+    required this.leftShoulder,
+    required this.leftElbow,
+    required this.leftHand,
+    required this.rightShoulder,
+    required this.rightElbow,
+    required this.rightHand,
+    required this.leftHip,
+    required this.leftKnee,
+    required this.leftAnkle,
+    required this.leftToe,
+    required this.rightHip,
+    required this.rightKnee,
+    required this.rightAnkle,
+    required this.rightToe,
+  });
+}
+
+/// Primary joint flexion angle & mechanical torque specification for X-Ray HUD rings.
+class JointTorqueSpec3D {
+  final Vec3 joint;
+  final Vec3 parent;
+  final Vec3 child;
+  final double loadFactor; // 0.0..1.0
+
+  const JointTorqueSpec3D({
+    required this.joint,
+    required this.parent,
+    required this.child,
+    required this.loadFactor,
+  });
+}
+
+/// Visual mode for biomechanical depth, touch, plumb, lockout, or peak-squeeze target planes.
+enum BiomechanicalGuideKind {
+  depthPlane,
+  touchStrip,
+  verticalPlumb,
+  lockoutPlane,
+  squeezeBeacon,
+}
+
+/// World-space 3D biomechanical target guide rendered during animated exercise demos.
+class BiomechanicalGuide3D {
+  final BiomechanicalGuideKind kind;
+  final Vec3 center;
+  final Vec3 axisA;
+  final Vec3 axisB;
+  final double halfExtentA;
+  final double halfExtentB;
+  final bool targetReached;
+  final String label;
+
+  const BiomechanicalGuide3D({
+    required this.kind,
+    required this.center,
+    required this.axisA,
+    required this.axisB,
+    required this.halfExtentA,
+    required this.halfExtentB,
+    required this.targetReached,
+    required this.label,
+  });
+}
+
 /// Pure-Flutter Canvas 3D renderer with Painter's Z-sorting, backface culling,
-/// studio PBR+Rim lighting, volumetric neon glow, muscle striations, 3-path X-Ray,
+/// studio PBR+Rim lighting, volumetric neon glow, muscle striations, 3-path X-Ray
+/// + interior skeleton, joint torque rings, biomechanical target planes, callout pins,
 /// grounded holo-pedestal, and 3D motion trajectory guide.
 class Renderer3D {
   final ShadingRig3D shadingRig;
@@ -827,8 +964,11 @@ class Renderer3D {
       ));
     }
 
-    // Deterministic Painter's algorithm sort: back-to-front (largest depth first).
+    // Deterministic Painter's algorithm sort: renderLayer first (e.g. floor mat -1 behind athlete 0),
+    // then back-to-front by depth, then sortKey, then originalIndex.
     out.sort((a, b) {
+      final dl = a.face.renderLayer.compareTo(b.face.renderLayer);
+      if (dl != 0) return dl;
       final dz = b.depth.compareTo(a.depth);
       if (dz != 0) return dz;
       final kb = a.face.sortKey.compareTo(b.face.sortKey);
@@ -1295,14 +1435,19 @@ class Renderer3D {
   }
 
   /// Renders sorted 3D faces onto [canvas] with capped volumetric neon glow halos,
-  /// occlusion-aware batched 3D muscle-fiber striations, grazing rims, and 3-path X-Ray hierarchy.
-  /// Returns front-to-back [HitPolygon3D] list for 3D tap hit testing.
+  /// occlusion-aware batched 3D muscle-fiber striations (quads + domed crown triangles),
+  /// grazing rims, and 3-path X-Ray hierarchy with optional [onPaintXrayInterior] skeleton hook.
+  ///
+  /// When [collectHitPolygons] is `false` (e.g. `ExerciseDemo3D`), skips per-frame
+  /// `HitPolygon3D` extraction and returns `const []`.
   List<HitPolygon3D> paintFaces(
     Canvas canvas,
     Size size,
     List<ProjectedFace3D> sortedFaces, {
     bool xrayMode = false,
     Color wireColor = const Color(0xFF00D9FF),
+    bool collectHitPolygons = true,
+    VoidCallback? onPaintXrayInterior,
   }) {
     // Batch halo polygons by RGB (capped to <=4 Pass-1 halos + <=2 Pass-3 blooms = <=6 GPU blur passes).
     // Selected muscles carry priority so they are never evicted in worst-case 7-tier Ranks mode.
@@ -1312,6 +1457,7 @@ class Renderer3D {
         <int, ({Color color, double maxInten, bool hasSelected, Path path})>{};
 
     for (final pf in sortedFaces) {
+      if (xrayMode && pf.isBackfacing) continue;
       if (!pf.face.castHalo && !pf.face.isSelected) continue;
       final inten = pf.face.emissiveIntensity;
       if (!inten.isFinite || (!pf.face.isSelected && inten < 0.45)) continue;
@@ -1423,11 +1569,16 @@ class Renderer3D {
     final striationBatches = <int, ({Color color, Path path})>{};
     Path? striationOverflowPath;
 
+    // Reusable scratch Path & AABB candidate buffer eliminate ~680 per-frame allocations!
+    final scratchPath = Path();
+    final closerCandidates = <int>[];
+
     for (var i = 0; i < sortedFaces.length; i++) {
       final pf = sortedFaces[i];
-      final path = _polygonPath(pf.screenPoints);
+      scratchPath.reset();
+      _addPolygonToPath(scratchPath, pf.screenPoints);
       fillPaint.color = pf.shadedColor;
-      canvas.drawPath(path, fillPaint);
+      canvas.drawPath(scratchPath, fillPaint);
 
       if (xrayMode) {
         final isActive = pf.face.muscleGroup != null && pf.face.emissiveIntensity > 0.15;
@@ -1449,20 +1600,21 @@ class Renderer3D {
       } else {
         // Hairline stroke in same shaded tone eliminates sub-pixel polygon seam cracks.
         seamPaint.color = pf.shadedColor;
-        canvas.drawPath(path, seamPaint);
+        canvas.drawPath(scratchPath, seamPaint);
 
         // Grazing-edge neon rim ONLY on silhouette-grazing active facets (ndotv < 0.40),
         // preventing harsh wireframe lines across front-facing muscle interiors.
         if (pf.face.castHalo && pf.face.emissiveIntensity >= 0.72 && pf.ndotv < 0.40) {
           rimWirePaint.color = pf.face.emissiveColor.withValues(alpha: 0.38);
-          canvas.drawPath(path, rimWirePaint);
+          canvas.drawPath(scratchPath, rimWirePaint);
         }
 
-        // Occlusion-aware batched 3D muscle-fiber striations across active front-facing quads.
+        // Occlusion-aware batched 3D muscle-fiber striations across active front-facing quads & crown triangles.
+        final vCount = pf.screenPoints.length;
         if (pf.face.muscleGroup != null &&
             pf.face.emissiveIntensity >= 0.35 &&
-            pf.screenPoints.length == 4 &&
-            pf.face.vertices.length == 4 &&
+            (vCount == 4 || vCount == 3) &&
+            pf.face.vertices.length == vCount &&
             pf.ndotv > 0.25) {
           final rgb = pf.face.emissiveColor.toARGB32() & 0x00FFFFFF;
           Path targetPath;
@@ -1478,20 +1630,37 @@ class Renderer3D {
           } else {
             targetPath = (striationOverflowPath ??= Path());
           }
-          _addQuadStriations(
-            targetPath,
-            pf.screenPoints,
-            pf.face.vertices,
-            sortedFaces: sortedFaces,
+          _collectOverlappingCloserFaces(
+            closerCandidates,
             faceBounds: faceBounds!,
             faceIndex: i,
+            faceCount: sortedFaces.length,
           );
+          if (vCount == 4) {
+            _addQuadStriations(
+              targetPath,
+              pf.screenPoints,
+              pf.face.vertices,
+              sortedFaces: sortedFaces,
+              faceBounds: faceBounds,
+              closerCandidates: closerCandidates,
+            );
+          } else {
+            _addTriangleStriations(
+              targetPath,
+              pf.screenPoints,
+              pf.face.vertices,
+              sortedFaces: sortedFaces,
+              faceBounds: faceBounds,
+              closerCandidates: closerCandidates,
+            );
+          }
         }
       }
     }
 
     if (xrayMode) {
-      // 3-path X-Ray depth hierarchy: back ghost -> front holo -> active muscle highlight.
+      // 3-path X-Ray depth hierarchy: back ghost -> INTERIOR SKELETON -> front holo -> active muscle highlight.
       canvas.drawPath(
         xrayBackGhostPath!,
         Paint()
@@ -1500,6 +1669,7 @@ class Renderer3D {
           ..strokeJoin = StrokeJoin.round
           ..color = wireColor.withValues(alpha: 0.13),
       );
+      onPaintXrayInterior?.call();
       canvas.drawPath(
         xrayFrontHoloPath!,
         Paint()
@@ -1553,7 +1723,723 @@ class Renderer3D {
       }
     }
 
-    return extractHitPolygons(sortedFaces);
+    return collectHitPolygons ? extractHitPolygons(sortedFaces) : const [];
+  }
+
+  /// LRU-bounded [TextPainter] cache helper preventing unbounded native paragraph growth.
+  static TextPainter _getOrPutTextPainter(
+    Map<String, TextPainter> cache,
+    String key,
+    TextPainter Function() builder, {
+    required int maxEntries,
+  }) {
+    final existing = cache.remove(key);
+    if (existing != null) {
+      cache[key] = existing;
+      return existing;
+    }
+    final created = builder();
+    cache[key] = created;
+    while (cache.length > maxEntries) {
+      final oldestKey = cache.keys.first;
+      cache.remove(oldestKey)?.dispose();
+    }
+    return created;
+  }
+
+  /// Paints interactive 3D floating callout pins with 45° elbow leader lines,
+  /// camera-facing occlusion filter, 2-pass vertical separation (`minGap = 30px`),
+  /// and HUD-safe clamping. Returns screen-space [CalloutHitRect3D]s for tap hit-testing.
+  static List<CalloutHitRect3D> paintCalloutPins(
+    Canvas canvas,
+    Size size,
+    Camera3D camera, {
+    required List<CalloutPin3D> pins,
+    required Map<String, TextPainter> textPainterCache,
+    double topSafeInset = 44.0,
+    double bottomSafeInset = 56.0,
+    int maxPins = 3,
+  }) {
+    if (pins.isEmpty || size.width < 140 || size.height < 120) return const [];
+
+    CalloutPin3D? selectedPin;
+    for (final p in pins) {
+      if (p.isSelected) {
+        selectedPin = p;
+        break;
+      }
+    }
+
+    final candidates = <({
+      CalloutPin3D pin,
+      Offset anchor,
+      double facing,
+    })>[];
+
+    final sourcePins = selectedPin != null ? [selectedPin] : pins;
+    final minFacing = selectedPin != null ? 0.05 : 0.10;
+
+    for (final pin in sourcePins) {
+      if (!pin.worldAnchor.isFinite || !pin.worldNormal.isFinite) continue;
+      final viewDir = (camera.position - pin.worldAnchor).normalized();
+      final facing = pin.worldNormal.normalized().dot(viewDir);
+      if (facing <= minFacing) continue;
+      final proj = camera.project(pin.worldAnchor, size);
+      if (proj == null) continue;
+      if (proj.screen.dx < 6 ||
+          proj.screen.dx > size.width - 6 ||
+          proj.screen.dy < 6 ||
+          proj.screen.dy > size.height - 6) {
+        continue;
+      }
+      candidates.add((pin: pin, anchor: proj.screen, facing: facing));
+    }
+    if (candidates.isEmpty) return const [];
+
+    if (selectedPin == null && candidates.length > maxPins) {
+      candidates.sort((a, b) {
+        final dp = b.pin.priority.compareTo(a.pin.priority);
+        if (dp != 0) return dp;
+        return b.facing.compareTo(a.facing);
+      });
+      candidates.removeRange(maxPins, candidates.length);
+    }
+
+    final centerX = size.width * 0.5;
+    const margin = 8.0;
+    const centerGap = 8.0;
+    final maxHalfW = math.max(54.0, (size.width - margin * 2 - centerGap) * 0.5);
+    final maxPillW = math.min(maxHalfW, (size.width * 0.42).clamp(54.0, 156.0));
+    const padX = 7.0;
+    const dotSpace = 10.0;
+    const badgeGap = 5.0;
+
+    TextPainter getPainter(String key, String text, TextStyle style, double maxW) {
+      return _getOrPutTextPainter(
+        textPainterCache,
+        key,
+        () => TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: maxW),
+        maxEntries: 96,
+      );
+    }
+
+    final leftGroup = <_PlacedCallout>[];
+    final rightGroup = <_PlacedCallout>[];
+
+    for (final c in candidates) {
+      final isRight = c.anchor.dx >= centerX;
+      final badge = c.pin.badge;
+      final hasBadge = badge != null && badge.isNotEmpty;
+      final colorHex = c.pin.color.toARGB32().toRadixString(16);
+
+      final badgeMaxW = math.min(56.0, maxPillW * 0.42);
+      TextPainter? badgeTp;
+      if (hasBadge) {
+        badgeTp = getPainter(
+          'cb_${badge}_${colorHex}_${badgeMaxW.round()}',
+          badge,
+          TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w800,
+            color: Color.lerp(c.pin.color, Colors.white, 0.28),
+          ),
+          badgeMaxW,
+        );
+      }
+
+      final titleMaxW = math.max(
+        18.0,
+        maxPillW - padX * 2 - dotSpace - (badgeTp != null ? badgeTp.width + badgeGap : 0.0),
+      );
+      final titleTp = getPainter(
+        'ct_${c.pin.title}_${titleMaxW.round()}',
+        c.pin.title,
+        const TextStyle(
+          fontSize: 10.0,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFFF3F6FF),
+        ),
+        titleMaxW,
+      );
+
+      final pillW = (padX * 2 +
+              dotSpace +
+              titleTp.width +
+              (badgeTp != null ? badgeGap + badgeTp.width : 0.0))
+          .clamp(math.min(54.0, maxPillW), maxPillW)
+          .toDouble();
+      final pillH = math.max(22.0, titleTp.height + 8.0);
+      final placed = _PlacedCallout(
+        pin: c.pin,
+        anchor: c.anchor,
+        isRight: isRight,
+        titleTp: titleTp,
+        badgeTp: badgeTp,
+        pillW: pillW,
+        pillH: pillH,
+        centerY: (c.anchor.dy - 12.0).clamp(
+          topSafeInset + pillH * 0.5,
+          math.max(topSafeInset + pillH * 0.5, size.height - bottomSafeInset - pillH * 0.5),
+        ),
+      );
+      if (isRight) {
+        rightGroup.add(placed);
+      } else {
+        leftGroup.add(placed);
+      }
+    }
+
+    // 2-pass vertical separation per side (minGap = 30px) + HUD-safe vertical clamping
+    // with automatic column-capacity enforcement so pills never stack on short viewports.
+    void resolveColumn(List<_PlacedCallout> col) {
+      if (col.isEmpty) return;
+      const minGap = 30.0;
+      var maxHalfH = 11.0;
+      for (final item in col) {
+        if (item.pillH * 0.5 > maxHalfH) maxHalfH = item.pillH * 0.5;
+      }
+      final minY = topSafeInset + maxHalfH;
+      final maxY = math.max(minY, size.height - bottomSafeInset - maxHalfH);
+      final maxSlots = math.max(1, ((maxY - minY) / minGap).floor() + 1);
+      if (col.length > maxSlots) {
+        col.sort((a, b) => b.pin.priority.compareTo(a.pin.priority));
+        col.removeRange(maxSlots, col.length);
+      }
+      col.sort((a, b) => a.centerY.compareTo(b.centerY));
+      // Pass 1: top-down push
+      col.first.centerY = col.first.centerY.clamp(minY, maxY);
+      for (var i = 1; i < col.length; i++) {
+        final floorY = col[i - 1].centerY + minGap;
+        if (col[i].centerY < floorY) col[i].centerY = floorY;
+      }
+      // Pass 2: bottom-up pull inside HUD-safe ceiling/floor
+      if (col.last.centerY > maxY) {
+        col.last.centerY = maxY;
+        for (var i = col.length - 2; i >= 0; i--) {
+          final ceilY = col[i + 1].centerY - minGap;
+          if (col[i].centerY > ceilY) col[i].centerY = ceilY;
+        }
+      }
+      for (final item in col) {
+        item.centerY = item.centerY.clamp(minY, maxY);
+      }
+    }
+
+    resolveColumn(leftGroup);
+    resolveColumn(rightGroup);
+
+    final hits = <CalloutHitRect3D>[];
+    final allPlaced = [...leftGroup, ...rightGroup];
+
+    for (final item in allPlaced) {
+      final col = item.pin.color;
+      final maxPillLeft = math.max(margin, size.width - item.pillW - margin);
+      final pillLeft = item.isRight
+          ? (size.width - margin - item.pillW).clamp(margin, maxPillLeft)
+          : margin;
+      final pillTop = item.centerY - item.pillH * 0.5;
+      final pillRect = Rect.fromLTWH(pillLeft, pillTop, item.pillW, item.pillH);
+
+      final connectX = item.isRight ? pillRect.left : pillRect.right;
+      final connectPt = Offset(connectX, item.centerY);
+
+      // Monotonic 45° elbow between 3D surface anchor and pill edge (never Z-hooks behind pill).
+      final dy = item.centerY - item.anchor.dy;
+      final elbowStep = math.min(18.0, math.max(8.0, dy.abs() * 0.65));
+      final horizSpan = item.isRight ? (connectX - item.anchor.dx) : (item.anchor.dx - connectX);
+
+      final linePath = Path()..moveTo(item.anchor.dx, item.anchor.dy);
+      if (horizSpan > 6.0) {
+        final elbowX = item.isRight
+            ? math.min(connectX - 4.0, item.anchor.dx + elbowStep)
+            : math.max(connectX + 4.0, item.anchor.dx - elbowStep);
+        linePath.lineTo(elbowX, item.centerY);
+      }
+      linePath.lineTo(connectPt.dx, connectPt.dy);
+      canvas.drawPath(
+        linePath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.0
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round
+          ..color = col.withValues(alpha: 0.22),
+      );
+      canvas.drawPath(
+        linePath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.15
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round
+          ..color = col.withValues(alpha: 0.85),
+      );
+
+      // Glowing 3D surface anchor beacon.
+      canvas.drawCircle(
+        item.anchor,
+        4.6,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1
+          ..color = col.withValues(alpha: 0.55),
+      );
+      canvas.drawCircle(
+        item.anchor,
+        2.3,
+        Paint()..color = Color.lerp(col, Colors.white, 0.45)!,
+      );
+
+      // Dark translucent glass pill with colored rim.
+      final rrect = RRect.fromRectAndRadius(pillRect, const Radius.circular(999));
+      canvas.drawRRect(
+        rrect,
+        Paint()..color = const Color(0xD80D1020),
+      );
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = item.pin.isSelected ? 1.35 : 0.95
+          ..color = col.withValues(alpha: item.pin.isSelected ? 0.90 : 0.62),
+      );
+
+      // Status dot + title + optional badge text.
+      var cursorX = pillRect.left + padX;
+      canvas.drawCircle(
+        Offset(cursorX + 3.0, item.centerY),
+        2.8,
+        Paint()..color = col,
+      );
+      cursorX += dotSpace;
+      item.titleTp.paint(
+        canvas,
+        Offset(cursorX, item.centerY - item.titleTp.height * 0.5),
+      );
+      if (item.badgeTp != null) {
+        cursorX += item.titleTp.width + badgeGap;
+        item.badgeTp!.paint(
+          canvas,
+          Offset(cursorX, item.centerY - item.badgeTp!.height * 0.5),
+        );
+      }
+
+      hits.add(CalloutHitRect3D(
+        muscleGroup: item.pin.muscleGroup,
+        rect: pillRect.inflate(4.0),
+      ));
+    }
+
+    return hits;
+  }
+
+  /// Paints the holographic interior X-Ray skeleton (7 vertebral nodes, spine curve,
+  /// 3 ribcage ellipses, iliac pelvic oval, clavicles, marrow bones & joint sockets).
+  /// Uses zero `MaskFilter.blur` passes for rock-solid 60fps performance.
+  static void paintXraySkeleton(
+    Canvas canvas,
+    Size size,
+    Camera3D camera, {
+    required XraySkeleton3D skeleton,
+    Color boneColor = const Color(0xFF9DF0FF),
+    Color jointColor = const Color(0xFF00D9FF),
+  }) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final scale = (size.height / 340.0).clamp(0.60, 1.20);
+
+    Offset? proj(Vec3 p) => p.isFinite ? camera.project(p, size)?.screen : null;
+
+    final glowBonePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4.0 * scale
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..color = jointColor.withValues(alpha: 0.18);
+    final coreBonePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.55 * scale
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..color = boneColor.withValues(alpha: 0.80);
+    final ribPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.05 * scale
+      ..color = boneColor.withValues(alpha: 0.48);
+
+    void drawBone(Vec3 a, Vec3 b) {
+      final pa = proj(a);
+      final pb = proj(b);
+      if (pa == null || pb == null) return;
+      canvas.drawLine(pa, pb, glowBonePaint);
+      canvas.drawLine(pa, pb, coreBonePaint);
+    }
+
+    // Orthonormal torso basis for ribcage & iliac pelvic rings.
+    final spineAxis = (skeleton.chestCenter - skeleton.pelvis).normalized();
+    final frontHint = skeleton.torsoFrontDir.normalized();
+    var side = frontHint.cross(spineAxis).normalized();
+    if (side.lengthSquared < 0.25) side = Vec3.unitX;
+    var front = spineAxis.cross(side).normalized();
+    if (front.dot(frontHint) < 0) front = -front;
+
+    void drawEllipse3D(Vec3 center, double rx, double rz, Paint paint) {
+      const segs = 16;
+      final path = Path();
+      var started = false;
+      for (var s = 0; s <= segs; s++) {
+        final ang = (s / segs) * math.pi * 2;
+        final w = center + side * (math.cos(ang) * rx) + front * (math.sin(ang) * rz);
+        final pt = proj(w);
+        if (pt == null) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          path.moveTo(pt.dx, pt.dy);
+          started = true;
+        } else {
+          path.lineTo(pt.dx, pt.dy);
+        }
+      }
+      if (started) canvas.drawPath(path, paint);
+    }
+
+    // 1. Spine polyline + 7 glowing vertebral nodes along pelvis -> torsoMid -> chestCenter -> neck.
+    final spinePts = [skeleton.pelvis, skeleton.torsoMid, skeleton.chestCenter, skeleton.neck];
+    final spinePath = Path();
+    var spineStarted = false;
+    for (final sp in spinePts) {
+      final p = proj(sp);
+      if (p == null) continue;
+      if (!spineStarted) {
+        spinePath.moveTo(p.dx, p.dy);
+        spineStarted = true;
+      } else {
+        spinePath.lineTo(p.dx, p.dy);
+      }
+    }
+    if (spineStarted) {
+      canvas.drawPath(spinePath, glowBonePaint);
+      canvas.drawPath(spinePath, coreBonePaint);
+    }
+
+    final nodeFill = Paint()..color = Colors.white.withValues(alpha: 0.85);
+    final nodeGlow = Paint()..color = jointColor.withValues(alpha: 0.30);
+    for (var i = 0; i < 7; i++) {
+      final u = i / 6.0;
+      final Vec3 vPos;
+      if (u < 0.5) {
+        vPos = skeleton.pelvis.lerp(skeleton.torsoMid, u * 2.0);
+      } else if (u < 0.82) {
+        vPos = skeleton.torsoMid.lerp(skeleton.chestCenter, (u - 0.5) / 0.32);
+      } else {
+        vPos = skeleton.chestCenter.lerp(skeleton.neck, (u - 0.82) / 0.18);
+      }
+      final vp = proj(vPos);
+      if (vp == null) continue;
+      canvas.drawCircle(vp, 3.6 * scale, nodeGlow);
+      canvas.drawCircle(vp, 1.8 * scale, nodeFill);
+    }
+
+    // 2. 3 Ribcage ellipses + iliac pelvic oval + cranium ring.
+    drawEllipse3D(skeleton.pelvis.lerp(skeleton.chestCenter, 0.56), 0.132, 0.082, ribPaint);
+    drawEllipse3D(skeleton.pelvis.lerp(skeleton.chestCenter, 0.74), 0.152, 0.094, ribPaint);
+    drawEllipse3D(skeleton.pelvis.lerp(skeleton.chestCenter, 0.90), 0.140, 0.084, ribPaint);
+
+    final hipSpan = (skeleton.leftHip - skeleton.rightHip).length * 0.5;
+    drawEllipse3D(
+      skeleton.pelvis,
+      math.max(0.11, hipSpan + 0.015),
+      0.072,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.25 * scale
+        ..color = boneColor.withValues(alpha: 0.62),
+    );
+    drawEllipse3D(skeleton.head, 0.068, 0.074, ribPaint);
+
+    // 3. Clavicles, spine-to-head, pelvis-to-hips, and all marrow long bones.
+    drawBone(skeleton.neck, skeleton.head);
+    drawBone(skeleton.chestCenter, skeleton.leftShoulder);
+    drawBone(skeleton.chestCenter, skeleton.rightShoulder);
+    drawBone(skeleton.leftShoulder, skeleton.leftElbow);
+    drawBone(skeleton.leftElbow, skeleton.leftHand);
+    drawBone(skeleton.rightShoulder, skeleton.rightElbow);
+    drawBone(skeleton.rightElbow, skeleton.rightHand);
+    drawBone(skeleton.pelvis, skeleton.leftHip);
+    drawBone(skeleton.pelvis, skeleton.rightHip);
+    drawBone(skeleton.leftHip, skeleton.leftKnee);
+    drawBone(skeleton.leftKnee, skeleton.leftAnkle);
+    drawBone(skeleton.leftAnkle, skeleton.leftToe);
+    drawBone(skeleton.rightHip, skeleton.rightKnee);
+    drawBone(skeleton.rightKnee, skeleton.rightAnkle);
+    drawBone(skeleton.rightAnkle, skeleton.rightToe);
+
+    // 4. Glowing hollow joint sockets.
+    final socketRing = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.25 * scale
+      ..color = jointColor.withValues(alpha: 0.82);
+    final socketCore = Paint()..color = Colors.white.withValues(alpha: 0.90);
+    for (final j in [
+      skeleton.leftShoulder,
+      skeleton.rightShoulder,
+      skeleton.leftElbow,
+      skeleton.rightElbow,
+      skeleton.leftHand,
+      skeleton.rightHand,
+      skeleton.leftHip,
+      skeleton.rightHip,
+      skeleton.leftKnee,
+      skeleton.rightKnee,
+      skeleton.leftAnkle,
+      skeleton.rightAnkle,
+    ]) {
+      final p = proj(j);
+      if (p == null) continue;
+      canvas.drawCircle(p, 4.0 * scale, socketRing);
+      canvas.drawCircle(p, 1.5 * scale, socketCore);
+    }
+  }
+
+  /// Paints live X-Ray joint flexion angle readouts (`94°`) and load-ramped torque arcs
+  /// (cyan -> amber -> crimson with `loadFactor`).
+  static void paintJointTorqueRings(
+    Canvas canvas,
+    Size size,
+    Camera3D camera, {
+    required List<JointTorqueSpec3D> joints,
+    required Map<String, TextPainter> textPainterCache,
+  }) {
+    if (joints.isEmpty || size.width < 120 || size.height < 120) return;
+    final scale = (size.height / 310.0).clamp(0.70, 1.15);
+
+    for (final spec in joints) {
+      if (!spec.joint.isFinite || !spec.parent.isFinite || !spec.child.isFinite) continue;
+      final u = (spec.parent - spec.joint).normalized();
+      final v = (spec.child - spec.joint).normalized();
+      if (u.lengthSquared < 0.5 || v.lengthSquared < 0.5) continue;
+
+      final angleRad = math.acos(u.dot(v).clamp(-1.0, 1.0));
+      final angleDeg = (angleRad * 180.0 / math.pi).round();
+
+      final pJoint = camera.project(spec.joint, size)?.screen;
+      final pParent = camera.project(spec.parent, size)?.screen;
+      final pChild = camera.project(spec.child, size)?.screen;
+      if (pJoint == null || pParent == null || pChild == null) continue;
+
+      final load = (spec.loadFactor.isFinite ? spec.loadFactor : 0.0).clamp(0.0, 1.0);
+      final Color torqueColor;
+      if (load <= 0.5) {
+        torqueColor = Color.lerp(const Color(0xFF00D9FF), const Color(0xFFFFB020), load * 2.0)!;
+      } else {
+        torqueColor =
+            Color.lerp(const Color(0xFFFFB020), const Color(0xFFFF3B6B), (load - 0.5) * 2.0)!;
+      }
+
+      final a1 = math.atan2(pParent.dy - pJoint.dy, pParent.dx - pJoint.dx);
+      final a2 = math.atan2(pChild.dy - pJoint.dy, pChild.dx - pJoint.dx);
+      var sweep = a2 - a1;
+      while (sweep > math.pi) {
+        sweep -= math.pi * 2;
+      }
+      while (sweep < -math.pi) {
+        sweep += math.pi * 2;
+      }
+
+      final radius = 15.0 * scale;
+      final arcRect = Rect.fromCircle(center: pJoint, radius: radius);
+
+      // Subtle translucent torque wedge + glowing outer arc.
+      canvas.drawArc(
+        arcRect,
+        a1,
+        sweep,
+        true,
+        Paint()..color = torqueColor.withValues(alpha: 0.16),
+      );
+      canvas.drawArc(
+        arcRect,
+        a1,
+        sweep,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0 * scale
+          ..strokeCap = StrokeCap.round
+          ..color = torqueColor.withValues(alpha: 0.90),
+      );
+
+      // Degree readout pill positioned neatly along arc bisector (16 quantized load buckets + LRU cap).
+      final midAng = a1 + sweep * 0.5;
+      final loadBucket = (load * 15.0).round();
+      final bucketLoad = loadBucket / 15.0;
+      final Color labelColor;
+      if (bucketLoad <= 0.5) {
+        labelColor = Color.lerp(const Color(0xFF00D9FF), const Color(0xFFFFB020), bucketLoad * 2.0)!;
+      } else {
+        labelColor =
+            Color.lerp(const Color(0xFFFFB020), const Color(0xFFFF3B6B), (bucketLoad - 0.5) * 2.0)!;
+      }
+      final labelKey = 'tq_${angleDeg}_$loadBucket';
+      final tp = _getOrPutTextPainter(
+        textPainterCache,
+        labelKey,
+        () => TextPainter(
+          text: TextSpan(
+            text: '$angleDeg°',
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              color: Color.lerp(labelColor, Colors.white, 0.35),
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout(),
+        maxEntries: 64,
+      );
+
+      final pillW = tp.width + 8.0;
+      final pillH = tp.height + 4.0;
+      final rawCx = pJoint.dx + math.cos(midAng) * (radius + 14.0 * scale);
+      final rawCy = pJoint.dy + math.sin(midAng) * (radius + 14.0 * scale);
+      final minCx = pillW * 0.5 + 6.0;
+      final maxCx = math.max(minCx, size.width - pillW * 0.5 - 6.0);
+      final topPad = math.min(36.0, size.height * 0.16);
+      final botPad = math.min(48.0, size.height * 0.22);
+      final minCy = pillH * 0.5 + topPad;
+      final maxCy = math.max(minCy, size.height - pillH * 0.5 - botPad);
+      final cx = rawCx.clamp(minCx, maxCx);
+      final cy = rawCy.clamp(minCy, maxCy);
+      final pillRect = Rect.fromCenter(center: Offset(cx, cy), width: pillW, height: pillH);
+      final rrect = RRect.fromRectAndRadius(pillRect, const Radius.circular(999));
+
+      canvas.drawRRect(rrect, Paint()..color = const Color(0xCC0D1020));
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.9
+          ..color = torqueColor.withValues(alpha: 0.72),
+      );
+      tp.paint(canvas, Offset(cx - tp.width * 0.5, cy - tp.height * 0.5));
+    }
+  }
+
+  /// Paints a 3D biomechanical depth, touch, vertical plumb, lockout, or peak-squeeze plane
+  /// that shifts to vibrant emerald when [guide.targetReached] becomes true.
+  static void paintBiomechanicalGuide(
+    Canvas canvas,
+    Size size,
+    Camera3D camera, {
+    required BiomechanicalGuide3D guide,
+    Color idleColor = const Color(0xFF00D9FF),
+    Color reachedColor = const Color(0xFF00E5A0),
+  }) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final color = guide.targetReached ? reachedColor : idleColor;
+    final scale = (size.height / 310.0).clamp(0.70, 1.15);
+
+    if (guide.kind == BiomechanicalGuideKind.squeezeBeacon) {
+      const segs = 24;
+      final ringPath = Path();
+      var started = false;
+      for (var s = 0; s <= segs; s++) {
+        final ang = (s / segs) * math.pi * 2;
+        final w = guide.center +
+            guide.axisA * (math.cos(ang) * guide.halfExtentA) +
+            guide.axisB * (math.sin(ang) * guide.halfExtentB);
+        final p = camera.project(w, size);
+        if (p == null) {
+          started = false;
+          continue;
+        }
+        if (!started) {
+          ringPath.moveTo(p.screen.dx, p.screen.dy);
+          started = true;
+        } else {
+          ringPath.lineTo(p.screen.dx, p.screen.dy);
+        }
+      }
+      if (started) {
+        canvas.drawPath(
+          ringPath,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (guide.targetReached ? 3.8 : 2.6) * scale
+            ..color = color.withValues(alpha: guide.targetReached ? 0.28 : 0.16),
+        );
+        canvas.drawPath(
+          ringPath,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (guide.targetReached ? 1.7 : 1.15) * scale
+            ..color = color.withValues(alpha: guide.targetReached ? 0.90 : 0.58),
+        );
+      }
+      return;
+    }
+
+    final aVec = guide.axisA * guide.halfExtentA;
+    final bVec = guide.axisB * guide.halfExtentB;
+    final c0 = camera.project(guide.center - aVec - bVec, size)?.screen;
+    final c1 = camera.project(guide.center + aVec - bVec, size)?.screen;
+    final c2 = camera.project(guide.center + aVec + bVec, size)?.screen;
+    final c3 = camera.project(guide.center - aVec + bVec, size)?.screen;
+    if (c0 == null || c1 == null || c2 == null || c3 == null) return;
+
+    final quadPath = Path()
+      ..moveTo(c0.dx, c0.dy)
+      ..lineTo(c1.dx, c1.dy)
+      ..lineTo(c2.dx, c2.dy)
+      ..lineTo(c3.dx, c3.dy)
+      ..close();
+
+    canvas.drawPath(
+      quadPath,
+      Paint()..color = color.withValues(alpha: guide.targetReached ? 0.16 : 0.08),
+    );
+    canvas.drawPath(
+      quadPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (guide.targetReached ? 1.55 : 1.05) * scale
+        ..color = color.withValues(alpha: guide.targetReached ? 0.78 : 0.42),
+    );
+
+    // Center axis alignment line across the plane.
+    final mA = camera.project(guide.center - aVec, size)?.screen;
+    final mB = camera.project(guide.center + aVec, size)?.screen;
+    if (mA != null && mB != null) {
+      canvas.drawLine(
+        mA,
+        mB,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0 * scale
+          ..color = color.withValues(alpha: guide.targetReached ? 0.65 : 0.30),
+      );
+    }
+
+    if (guide.kind == BiomechanicalGuideKind.verticalPlumb) {
+      final tickPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0 * scale
+        ..color = color.withValues(alpha: 0.46);
+      for (final frac in const [-0.5, 0.0, 0.5]) {
+        final tL = camera.project(guide.center + bVec * frac - aVec * 0.45, size)?.screen;
+        final tR = camera.project(guide.center + bVec * frac + aVec * 0.45, size)?.screen;
+        if (tL != null && tR != null) {
+          canvas.drawLine(tL, tR, tickPaint);
+        }
+      }
+    }
   }
 
   static Float64List _computeFaceBounds(List<ProjectedFace3D> faces) {
@@ -1580,6 +2466,31 @@ class Renderer3D {
     return bounds;
   }
 
+  /// Pre-filters closer faces (`j > faceIndex`) whose 2D AABB overlaps face [faceIndex].
+  static void _collectOverlappingCloserFaces(
+    List<int> outIndices, {
+    required Float64List faceBounds,
+    required int faceIndex,
+    required int faceCount,
+  }) {
+    outIndices.clear();
+    final fBase = faceIndex * 4;
+    final fMinX = faceBounds[fBase];
+    final fMinY = faceBounds[fBase + 1];
+    final fMaxX = faceBounds[fBase + 2];
+    final fMaxY = faceBounds[fBase + 3];
+    for (var j = faceIndex + 1; j < faceCount; j++) {
+      final b = j * 4;
+      if (faceBounds[b + 2] < fMinX ||
+          faceBounds[b] > fMaxX ||
+          faceBounds[b + 3] < fMinY ||
+          faceBounds[b + 1] > fMaxY) {
+        continue;
+      }
+      outIndices.add(j);
+    }
+  }
+
   static bool _pointInScreenPoly(double px, double py, List<Offset> pts) {
     var inside = false;
     for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -1601,10 +2512,10 @@ class Renderer3D {
     double py,
     List<ProjectedFace3D> sortedFaces,
     Float64List faceBounds,
-    int faceIndex,
+    List<int> closerCandidates,
   ) {
-    final n = sortedFaces.length;
-    for (var j = faceIndex + 1; j < n; j++) {
+    for (var k = 0; k < closerCandidates.length; k++) {
+      final j = closerCandidates[k];
       final b = j * 4;
       if (px < faceBounds[b] ||
           px > faceBounds[b + 2] ||
@@ -1619,6 +2530,36 @@ class Renderer3D {
     return false;
   }
 
+  static void _appendOccludedSegment(
+    Path path,
+    Offset a,
+    Offset b,
+    List<ProjectedFace3D> sortedFaces,
+    Float64List faceBounds,
+    List<int> closerCandidates,
+  ) {
+    if (closerCandidates.isEmpty) {
+      path.moveTo(a.dx, a.dy);
+      path.lineTo(b.dx, b.dy);
+      return;
+    }
+    final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+    final occA = _isOccludedByCloserFace(a.dx, a.dy, sortedFaces, faceBounds, closerCandidates);
+    final occM = _isOccludedByCloserFace(mid.dx, mid.dy, sortedFaces, faceBounds, closerCandidates);
+    final occB = _isOccludedByCloserFace(b.dx, b.dy, sortedFaces, faceBounds, closerCandidates);
+    if (occA && occM && occB) return;
+    if (!occA && !occM && !occB) {
+      path.moveTo(a.dx, a.dy);
+      path.lineTo(b.dx, b.dy);
+    } else if (!occA && !occM) {
+      path.moveTo(a.dx, a.dy);
+      path.lineTo(mid.dx, mid.dy);
+    } else if (!occM && !occB) {
+      path.moveTo(mid.dx, mid.dy);
+      path.lineTo(b.dx, b.dy);
+    }
+  }
+
   /// Appends 2 inner muscle-fiber striation strokes inset 12% from quad edges along the
   /// quad's camera-invariant 3D longitudinal axis, skipping segments occluded by closer faces.
   static void _addQuadStriations(
@@ -1627,7 +2568,7 @@ class Renderer3D {
     List<Vec3> worldVerts, {
     required List<ProjectedFace3D> sortedFaces,
     required Float64List faceBounds,
-    required int faceIndex,
+    required List<int> closerCandidates,
   }) {
     final p0 = pts[0];
     final p1 = pts[1];
@@ -1659,21 +2600,58 @@ class Renderer3D {
     for (final lane in lanes) {
       final a = alongB ? bilerp(lane, insetLo) : bilerp(insetLo, lane);
       final b = alongB ? bilerp(lane, insetHi) : bilerp(insetHi, lane);
-      final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
-      final occA = _isOccludedByCloserFace(a.dx, a.dy, sortedFaces, faceBounds, faceIndex);
-      final occM = _isOccludedByCloserFace(mid.dx, mid.dy, sortedFaces, faceBounds, faceIndex);
-      final occB = _isOccludedByCloserFace(b.dx, b.dy, sortedFaces, faceBounds, faceIndex);
-      if (occA && occM && occB) continue;
-      if (!occA && !occM && !occB) {
-        path.moveTo(a.dx, a.dy);
-        path.lineTo(b.dx, b.dy);
-      } else if (!occA && !occM) {
-        path.moveTo(a.dx, a.dy);
-        path.lineTo(mid.dx, mid.dy);
-      } else if (!occM && !occB) {
-        path.moveTo(mid.dx, mid.dy);
-        path.lineTo(b.dx, b.dy);
-      }
+      _appendOccludedSegment(path, a, b, sortedFaces, faceBounds, closerCandidates);
+    }
+  }
+
+  /// Appends 2 mirror-symmetric muscle-fiber striation strokes across domed crown triangles
+  /// parallel to the longest 3D world edge (invariant under X-mirror winding reversal!).
+  static void _addTriangleStriations(
+    Path path,
+    List<Offset> pts,
+    List<Vec3> worldVerts, {
+    required List<ProjectedFace3D> sortedFaces,
+    required Float64List faceBounds,
+    required List<int> closerCandidates,
+  }) {
+    final e01 = (worldVerts[1] - worldVerts[0]).lengthSquared;
+    final e12 = (worldVerts[2] - worldVerts[1]).lengthSquared;
+    final e20 = (worldVerts[0] - worldVerts[2]).lengthSquared;
+
+    // Mirror-invariant tie-breaker (uses |midX| + midY so isosceles X-mirrored crown triangles
+    // with reversed winding [v2', v1', v0'] always pick symmetric striation baselines!).
+    double edgeRank(double lenSq, Vec3 a, Vec3 b) =>
+        lenSq + ((a.x + b.x).abs() * 0.5 + (a.y + b.y) * 0.5) * 1e-6;
+    final r01 = edgeRank(e01, worldVerts[0], worldVerts[1]);
+    final r12 = edgeRank(e12, worldVerts[1], worldVerts[2]);
+    final r20 = edgeRank(e20, worldVerts[2], worldVerts[0]);
+
+    final Offset baseA;
+    final Offset baseB;
+    final Offset apex;
+    if (r01 >= r12 && r01 >= r20) {
+      baseA = pts[0];
+      baseB = pts[1];
+      apex = pts[2];
+    } else if (r12 >= r20) {
+      baseA = pts[1];
+      baseB = pts[2];
+      apex = pts[0];
+    } else {
+      baseA = pts[2];
+      baseB = pts[0];
+      apex = pts[1];
+    }
+
+    if ((baseB - baseA).distanceSquared < 25.0) return;
+
+    final edgeLo = Offset.lerp(baseA, baseB, 0.14)!;
+    final edgeHi = Offset.lerp(baseA, baseB, 0.86)!;
+    for (final tier in const [0.46, 0.74]) {
+      final a = Offset.lerp(apex, edgeLo, tier)!;
+      final b = Offset.lerp(apex, edgeHi, tier)!;
+      if ((b - a).distanceSquared < 9.0) continue;
+      _appendOccludedSegment(path, a, b, sortedFaces, faceBounds, closerCandidates);
     }
   }
 
@@ -1684,10 +2662,26 @@ class Renderer3D {
     }
     path.close();
   }
+}
 
-  static Path _polygonPath(List<Offset> pts) {
-    final path = Path();
-    _addPolygonToPath(path, pts);
-    return path;
-  }
+class _PlacedCallout {
+  final CalloutPin3D pin;
+  final Offset anchor;
+  final bool isRight;
+  final TextPainter titleTp;
+  final TextPainter? badgeTp;
+  final double pillW;
+  final double pillH;
+  double centerY;
+
+  _PlacedCallout({
+    required this.pin,
+    required this.anchor,
+    required this.isRight,
+    required this.titleTp,
+    required this.badgeTp,
+    required this.pillW,
+    required this.pillH,
+    required this.centerY,
+  });
 }

@@ -28,6 +28,8 @@ public interface OrganizationRepository extends JpaRepository<Organization, Long
 
     long countByParentOrganizationId(Long parentOrganizationId);
 
+    long countByOwnerIdAndIsDemoTrue(Long ownerId);
+
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("UPDATE Organization o SET o.parentOrganization = null WHERE o.parentOrganization.id = :orgId")
     void clearParentOrganization(@Param("orgId") Long orgId);

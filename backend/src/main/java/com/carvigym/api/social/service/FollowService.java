@@ -25,12 +25,14 @@ public class FollowService {
 
     private final FollowRepository followRepository;
     private final UserRepository userRepository;
+    private final BlockService blockService;
 
     @Transactional
     public void follow(Long followerId, Long followedId) {
         if (followerId.equals(followedId)) {
             throw new BadRequestException("No puedes seguirte a ti mismo");
         }
+        blockService.assertNotBlocked(followerId, followedId, "No puedes seguir a este usuario");
 
         User followed = userRepository.findById(followedId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
@@ -55,15 +57,25 @@ public class FollowService {
 
     @Transactional(readOnly = true)
     public PagedResponse<FollowDTO> getFollowers(Long userId, Long currentUserId, int page, int size) {
+        blockService.assertNotBlocked(currentUserId, userId, "No tienes acceso a esta información");
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(currentUserId);
         Page<Follow> followers = followRepository.findByFollowedId(userId, PaginationUtils.of(page, size));
-        List<User> users = followers.getContent().stream().map(Follow::getFollower).collect(Collectors.toList());
+        List<User> users = followers.getContent().stream()
+                .map(Follow::getFollower)
+                .filter(u -> !blockedIds.contains(u.getId()))
+                .collect(Collectors.toList());
         return toPagedDTO(users, currentUserId, followers);
     }
 
     @Transactional(readOnly = true)
     public PagedResponse<FollowDTO> getFollowing(Long userId, Long currentUserId, int page, int size) {
+        blockService.assertNotBlocked(currentUserId, userId, "No tienes acceso a esta información");
+        Set<Long> blockedIds = blockService.getAllBlockedPeerIds(currentUserId);
         Page<Follow> following = followRepository.findByFollowerId(userId, PaginationUtils.of(page, size));
-        List<User> users = following.getContent().stream().map(Follow::getFollowed).collect(Collectors.toList());
+        List<User> users = following.getContent().stream()
+                .map(Follow::getFollowed)
+                .filter(u -> !blockedIds.contains(u.getId()))
+                .collect(Collectors.toList());
         return toPagedDTO(users, currentUserId, following);
     }
 

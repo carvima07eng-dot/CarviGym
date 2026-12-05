@@ -13,18 +13,17 @@ import com.carvigym.api.user.repository.UserRepository;
 import com.carvigym.api.workout.repository.WorkoutSetRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.EnumMap;
-import java.util.List;
-import java.util.Map;
+import java.time.YearMonth;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -32,34 +31,65 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class RankingService {
 
+    private static final long BENCHMARK_CACHE_TTL_MS = 5 * 60 * 1000L;
+
+    private record CachedBenchmark(double ref1RM, double refVolume, YearMonth month, long cachedAtMs) {}
+    private record UserMuscleKey(Long userId, MuscleGroup muscleGroup) {}
+    private record MonthlyMetrics(double volume, int distinctDays) {}
+
+    private final ConcurrentHashMap<MuscleGroup, CachedBenchmark> benchmarkCache = new ConcurrentHashMap<>();
+
     private final UserMuscleRankRepository rankRepository;
     private final WorkoutSetRepository workoutSetRepository;
     private final UserRepository userRepository;
 
     @Transactional
     public void recalculateRanks(Long userId, List<MuscleGroup> muscleGroups) {
+        if (muscleGroups == null || muscleGroups.isEmpty()) {
+            return;
+        }
+        // Deterministic ordering by Enum::name eliminates AB-BA deadlocks against nightly recalculateAllRanks
+        List<MuscleGroup> ordered = muscleGroups.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted(Comparator.comparing(Enum::name))
+                .toList();
+
         LocalDate now = LocalDate.now();
+        YearMonth currentMonth = YearMonth.from(now);
         LocalDateTime monthStart = now.withDayOfMonth(1).atStartOfDay();
         LocalDateTime monthEnd = now.plusMonths(1).withDayOfMonth(1).atStartOfDay();
+        long nowMs = System.currentTimeMillis();
 
         Map<MuscleGroup, Double> global1RMs = new EnumMap<>(MuscleGroup.class);
         Map<MuscleGroup, Double> globalVolumes = new EnumMap<>(MuscleGroup.class);
-        for (MuscleGroup mg : muscleGroups) {
-            global1RMs.computeIfAbsent(mg, k -> resolveRef1RM(k, workoutSetRepository.findGlobalBest1RMByMuscleGroup(k)));
-            globalVolumes.computeIfAbsent(mg, k -> resolveRefVolume(k,
-                    workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(k, monthStart, monthEnd)));
+        for (MuscleGroup mg : ordered) {
+            CachedBenchmark cached = benchmarkCache.get(mg);
+            if (cached != null
+                    && cached.month().equals(currentMonth)
+                    && (nowMs - cached.cachedAtMs()) < BENCHMARK_CACHE_TTL_MS) {
+                global1RMs.put(mg, cached.ref1RM());
+                globalVolumes.put(mg, cached.refVolume());
+            } else {
+                double r1 = resolveRef1RM(mg, workoutSetRepository.findGlobalBest1RMByMuscleGroup(mg));
+                double rVol = resolveRefVolume(mg,
+                        workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(mg, monthStart, monthEnd));
+                benchmarkCache.put(mg, new CachedBenchmark(r1, rVol, currentMonth, nowMs));
+                global1RMs.put(mg, r1);
+                globalVolumes.put(mg, rVol);
+            }
         }
-        recalculateRanksWithBenchmarks(userId, muscleGroups, monthStart, monthEnd, global1RMs, globalVolumes);
+        recalculateRanksWithBenchmarks(userId, ordered, monthStart, monthEnd, global1RMs, globalVolumes);
     }
 
     private void recalculateRanksWithBenchmarks(Long userId,
-                                                List<MuscleGroup> muscleGroups,
+                                                List<MuscleGroup> orderedMuscleGroups,
                                                 LocalDateTime monthStart,
                                                 LocalDateTime monthEnd,
                                                 Map<MuscleGroup, Double> ref1RMs,
                                                 Map<MuscleGroup, Double> refVolumes) {
         User cachedUser = null;
-        for (MuscleGroup mg : muscleGroups) {
+        for (MuscleGroup mg : orderedMuscleGroups) {
             Double best1RM = workoutSetRepository.findBest1RMByUserAndMuscleGroup(userId, mg);
             if (best1RM == null) best1RM = 0.0;
 
@@ -70,13 +100,13 @@ public class RankingService {
             int daysTrainedThisMonth = workoutSetRepository.countDistinctDaysByUserAndMuscleGroup(
                     userId, mg, monthStart, monthEnd);
 
-            double p99Best1RM = Math.max(ref1RMs.getOrDefault(mg, baseline1RM(mg)), best1RM);
-            double p99Volume = Math.max(refVolumes.getOrDefault(mg, baselineMonthlyVolume(mg)), monthlyVolume);
+            double p99Best1RM = Math.min(maxRealistic1RM(mg), Math.max(ref1RMs.getOrDefault(mg, baseline1RM(mg)), best1RM));
+            double p99Volume = Math.min(maxRealisticMonthlyVolume(mg), Math.max(refVolumes.getOrDefault(mg, baselineMonthlyVolume(mg)), monthlyVolume));
 
             int rankPoints = RankCalculator.calculateRankPoints(best1RM, p99Best1RM, monthlyVolume, p99Volume, daysTrainedThisMonth);
             Rank rank = RankCalculator.getRankFromPoints(rankPoints);
 
-            UserMuscleRank umr = rankRepository.findByUserIdAndMuscleGroup(userId, mg).orElse(null);
+            UserMuscleRank umr = rankRepository.findByUserIdAndMuscleGroupForUpdate(userId, mg).orElse(null);
             if (umr == null) {
                 if (cachedUser == null) {
                     cachedUser = userRepository.findById(userId)
@@ -99,12 +129,18 @@ public class RankingService {
 
     private static double resolveRef1RM(MuscleGroup mg, Double globalBest) {
         double baseline = baseline1RM(mg);
-        return globalBest != null && globalBest > baseline ? globalBest : baseline;
+        if (globalBest == null || globalBest <= baseline) {
+            return baseline;
+        }
+        return Math.min(globalBest, maxRealistic1RM(mg));
     }
 
     private static double resolveRefVolume(MuscleGroup mg, Double globalVol) {
         double baseline = baselineMonthlyVolume(mg);
-        return globalVol != null && globalVol > baseline ? globalVol : baseline;
+        if (globalVol == null || globalVol <= baseline) {
+            return baseline;
+        }
+        return Math.min(globalVol, maxRealisticMonthlyVolume(mg));
     }
 
     /** Realistic elite reference floors so solo/local servers also progress naturally Bronze -> Elite. */
@@ -126,38 +162,107 @@ public class RankingService {
         };
     }
 
+    /** Hard ceiling caps preventing a single forged/outlier set from poisoning everyone else's P99 reference. */
+    static double maxRealistic1RM(MuscleGroup mg) {
+        return switch (mg) {
+            case QUADRICEPS, HAMSTRINGS, GLUTES -> 400.0;
+            case CHEST, BACK, LATS -> 280.0;
+            case SHOULDERS, TRAPS -> 200.0;
+            default -> 150.0;
+        };
+    }
+
+    static double maxRealisticMonthlyVolume(MuscleGroup mg) {
+        return switch (mg) {
+            case QUADRICEPS, HAMSTRINGS, GLUTES -> 200_000.0;
+            case CHEST, BACK, LATS -> 150_000.0;
+            case SHOULDERS, TRAPS -> 90_000.0;
+            default -> 70_000.0;
+        };
+    }
+
     /**
      * Points are relative to the best lifter at the time they are computed, so everyone is
-     * re-scored nightly; otherwise early users keep inflated points as others progress.
+     * re-scored nightly using 3 bulk aggregation queries and deterministic (userId, muscleGroup.name()) order
+     * to prevent N+1 storms and deadlocks against concurrent finishWorkout calls.
      */
     @Scheduled(cron = "0 30 3 * * *")
     @Transactional
     public void recalculateAllRanks() {
-        List<UserMuscleRank> all = rankRepository.findAll().stream()
-                .filter(r -> !Boolean.TRUE.equals(r.getUser().getIsDemo()))
-                .toList();
+        List<UserMuscleRank> all = rankRepository.findAllNonDemoOrderedForUpdate();
         if (all.isEmpty()) {
             return;
         }
+
         LocalDate now = LocalDate.now();
+        YearMonth currentMonth = YearMonth.from(now);
         LocalDateTime monthStart = now.withDayOfMonth(1).atStartOfDay();
         LocalDateTime monthEnd = now.plusMonths(1).withDayOfMonth(1).atStartOfDay();
+        long nowMs = System.currentTimeMillis();
 
-        Map<Long, List<MuscleGroup>> byUser = all.stream()
-                .collect(Collectors.groupingBy(r -> r.getUser().getId(),
-                        Collectors.mapping(UserMuscleRank::getMuscleGroup, Collectors.toList())));
+        // Bulk aggregation 1: best 1RM per (user, muscle) + global max per muscle
+        Map<UserMuscleKey, Double> best1RmByKey = new HashMap<>();
+        Map<MuscleGroup, Double> rawGlobal1Rm = new EnumMap<>(MuscleGroup.class);
+        for (Object[] row : workoutSetRepository.findAllBest1RMByUserAndMuscleGroup()) {
+            Long uid = (Long) row[0];
+            MuscleGroup mg = (MuscleGroup) row[1];
+            double best = row[2] != null ? ((Number) row[2]).doubleValue() : 0.0;
+            best1RmByKey.put(new UserMuscleKey(uid, mg), best);
+            rawGlobal1Rm.merge(mg, best, Math::max);
+        }
+
+        // Bulk aggregation 2: monthly volume & distinct training days per (user, muscle) + global max volume
+        Map<UserMuscleKey, MonthlyMetrics> monthlyByKey = new HashMap<>();
+        Map<MuscleGroup, Double> rawGlobalVol = new EnumMap<>(MuscleGroup.class);
+        for (Object[] row : workoutSetRepository.findAllMonthlyVolumeAndDaysByUserAndMuscleGroup(monthStart, monthEnd)) {
+            Long uid = (Long) row[0];
+            MuscleGroup mg = (MuscleGroup) row[1];
+            double vol = row[2] != null ? ((Number) row[2]).doubleValue() : 0.0;
+            int days = row[3] != null ? ((Number) row[3]).intValue() : 0;
+            monthlyByKey.put(new UserMuscleKey(uid, mg), new MonthlyMetrics(vol, days));
+            rawGlobalVol.merge(mg, vol, Math::max);
+        }
 
         Map<MuscleGroup, Double> ref1RMs = new EnumMap<>(MuscleGroup.class);
         Map<MuscleGroup, Double> refVolumes = new EnumMap<>(MuscleGroup.class);
         for (MuscleGroup mg : MuscleGroup.values()) {
-            ref1RMs.put(mg, resolveRef1RM(mg, workoutSetRepository.findGlobalBest1RMByMuscleGroup(mg)));
-            refVolumes.put(mg, resolveRefVolume(mg,
-                    workoutSetRepository.findGlobalMaxMonthlyVolumeByMuscleGroup(mg, monthStart, monthEnd)));
+            double r1 = resolveRef1RM(mg, rawGlobal1Rm.get(mg));
+            double rVol = resolveRefVolume(mg, rawGlobalVol.get(mg));
+            ref1RMs.put(mg, r1);
+            refVolumes.put(mg, rVol);
+            benchmarkCache.put(mg, new CachedBenchmark(r1, rVol, currentMonth, nowMs));
         }
 
-        byUser.forEach((uid, groups) ->
-                recalculateRanksWithBenchmarks(uid, groups, monthStart, monthEnd, ref1RMs, refVolumes));
-        log.info("Rangos recalculados para {} usuarios", byUser.size());
+        // Deterministic sort by (userId ASC, muscleGroup.name() ASC) matching recalculateRanks lock order
+        List<UserMuscleRank> sorted = new ArrayList<>(all);
+        sorted.sort(Comparator.comparing((UserMuscleRank r) -> r.getUser().getId())
+                .thenComparing(r -> r.getMuscleGroup().name()));
+
+        Set<Long> updatedUsers = new HashSet<>();
+        for (UserMuscleRank umr : sorted) {
+            Long uid = umr.getUser().getId();
+            MuscleGroup mg = umr.getMuscleGroup();
+            UserMuscleKey key = new UserMuscleKey(uid, mg);
+
+            double best1RM = best1RmByKey.getOrDefault(key, 0.0);
+            MonthlyMetrics monthly = monthlyByKey.getOrDefault(key, new MonthlyMetrics(0.0, 0));
+
+            double p99Best1RM = Math.min(maxRealistic1RM(mg), Math.max(ref1RMs.getOrDefault(mg, baseline1RM(mg)), best1RM));
+            double p99Volume = Math.min(maxRealisticMonthlyVolume(mg), Math.max(refVolumes.getOrDefault(mg, baselineMonthlyVolume(mg)), monthly.volume()));
+
+            int rankPoints = RankCalculator.calculateRankPoints(
+                    best1RM, p99Best1RM, monthly.volume(), p99Volume, monthly.distinctDays());
+            Rank rank = RankCalculator.getRankFromPoints(rankPoints);
+
+            umr.setRankPoints(rankPoints);
+            umr.setCurrentRank(rank);
+            umr.setBest1RM(best1RM);
+            umr.setTotalVolume(monthly.volume());
+            updatedUsers.add(uid);
+        }
+
+        rankRepository.saveAll(sorted);
+        log.info("Rangos recalculados en lote para {} usuarios ({} filas)", updatedUsers.size(), sorted.size());
     }
 
     @Transactional(readOnly = true)

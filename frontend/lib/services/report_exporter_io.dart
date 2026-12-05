@@ -1,20 +1,53 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/services.dart';
+import 'dart:typed_data';
 import 'report_exporter.dart';
 
 final RegExp _windowsReservedDevice =
-    RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)', caseSensitive: false);
+    RegExp(r'^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)', caseSensitive: false);
 
-String _sanitizeFilename(String filename) {
+const Set<String> _allowedExtensions = {'.html', '.csv', '.json', '.txt', '.png'};
+const Set<String> _openableExtensions = {'.html', '.txt', '.png'};
+
+/// Optional test/override directory provider so unit tests never pollute
+/// `%USERPROFILE%\Downloads`.
+Directory Function()? outputDirectoryProvider;
+
+String _extractLowerExtension(String pathOrName) {
+  final dot = pathOrName.lastIndexOf('.');
+  if (dot <= 0 || dot >= pathOrName.length - 1) return '';
+  return pathOrName.substring(dot).toLowerCase();
+}
+
+String _sanitizeFilename(String filename, {String fallbackExtension = '.txt'}) {
+  final safeFallbackExt =
+      _allowedExtensions.contains(fallbackExtension) ? fallbackExtension : '.txt';
   var cleaned = filename
-      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_')
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F\x7F]'), '_')
       .replaceAll('..', '_')
       .replaceAll(RegExp(r'^[\s.]+|[\s.]+$'), '')
       .trim();
   if (cleaned.isEmpty || RegExp(r'^_+$').hasMatch(cleaned)) {
-    return 'carvigym_report.txt';
+    return 'carvigym_report$safeFallbackExt';
   }
+
+  final dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && dot < cleaned.length - 1) {
+    final ext = cleaned.substring(dot).toLowerCase();
+    var stem = cleaned.substring(0, dot).replaceAll(RegExp(r'[\s.]+$'), '');
+    if (stem.isEmpty || RegExp(r'^_+$').hasMatch(stem)) {
+      stem = 'carvigym_report';
+    }
+    if (_allowedExtensions.contains(ext)) {
+      cleaned = '$stem$ext';
+    } else {
+      // Block executable / script / shortcut extensions (.exe, .bat, .ps1, .hta, .vbs, .lnk, ...).
+      cleaned = '$stem$safeFallbackExt';
+    }
+  } else {
+    cleaned = '$cleaned$safeFallbackExt';
+  }
+
   if (_windowsReservedDevice.hasMatch(cleaned)) {
     cleaned = '_$cleaned';
   }
@@ -22,6 +55,8 @@ String _sanitizeFilename(String filename) {
 }
 
 Directory _resolveDownloadsDirectory() {
+  final custom = outputDirectoryProvider;
+  if (custom != null) return custom();
   final home = Platform.isWindows
       ? Platform.environment['USERPROFILE']
       : Platform.environment['HOME'];
@@ -51,11 +86,19 @@ Future<File> _writeReportFile(String safeName, String content) async {
 }
 
 Future<bool> _openFileSafely(String filePath) async {
+  final ext = _extractLowerExtension(filePath);
+  if (!_openableExtensions.contains(ext) || !File(filePath).existsSync()) {
+    return false;
+  }
   try {
     if (Platform.isWindows) {
-      // Avoid cmd.exe / runInShell to eliminate shell metacharacter injection.
+      // Resolve absolute System32\rundll32.exe (never unqualified 'rundll32')
+      // and avoid cmd.exe / runInShell to eliminate PATH hijacking and shell injection.
+      final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+      final rundll32 = '$systemRoot\\System32\\rundll32.exe';
+      if (!File(rundll32).existsSync()) return false;
       await Process.start(
-        'rundll32',
+        rundll32,
         ['url.dll,FileProtocolHandler', filePath],
         mode: ProcessStartMode.detached,
         runInShell: false,
@@ -64,7 +107,7 @@ Future<bool> _openFileSafely(String filePath) async {
     }
     if (Platform.isMacOS) {
       await Process.start(
-        'open',
+        '/usr/bin/open',
         [filePath],
         mode: ProcessStartMode.detached,
         runInShell: false,
@@ -86,6 +129,43 @@ Future<bool> _openFileSafely(String filePath) async {
   return false;
 }
 
+/// Writes binary PNG bytes (e.g. 3x HD shareable cards) to disk with a strict
+/// `.png` sanitized filename and returns the saved file path (or `null` on failure).
+Future<String?> exportPngBytes(Uint8List bytes, String filename) async {
+  if (bytes.isEmpty) return null;
+  var safeName = _sanitizeFilename(filename, fallbackExtension: '.png');
+  if (!safeName.toLowerCase().endsWith('.png')) {
+    final dot = safeName.lastIndexOf('.');
+    final stem = dot > 0 ? safeName.substring(0, dot) : safeName;
+    safeName = '$stem.png';
+    if (_windowsReservedDevice.hasMatch(safeName)) {
+      safeName = '_$safeName';
+    }
+  }
+
+  final sep = Platform.pathSeparator;
+  final dir = (Platform.isWindows ||
+          Platform.isMacOS ||
+          Platform.isLinux ||
+          outputDirectoryProvider != null)
+      ? _resolveDownloadsDirectory()
+      : Directory.systemTemp;
+
+  try {
+    final file = File('${dir.path}$sep$safeName');
+    await file.writeAsBytes(bytes, flush: true);
+    return file.path;
+  } catch (_) {
+    try {
+      final fallback = File('${Directory.systemTemp.path}$sep$safeName');
+      await fallback.writeAsBytes(bytes, flush: true);
+      return fallback.path;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 Future<ExportSaveResult> saveAndOpenReportImpl({
   required String filename,
   required String content,
@@ -102,9 +182,8 @@ Future<ExportSaveResult> saveAndOpenReportImpl({
     );
   }
 
-  // Mobile (Android/iOS): copy to clipboard so UI can display an in-app preview modal.
-  try {
-    await Clipboard.setData(ClipboardData(text: content));
-  } catch (_) {}
-  return const ExportSaveResult(savedPath: null, copiedToClipboard: true);
+  // Mobile (Android/iOS): do NOT auto-copy confidential B2B/HR reports into
+  // the shared OS clipboard; the caller opens an in-app preview modal with an
+  // explicit user-initiated Copy button.
+  return const ExportSaveResult(savedPath: null, copiedToClipboard: false);
 }

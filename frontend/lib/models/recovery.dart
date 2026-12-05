@@ -1,10 +1,14 @@
 class MuscleRecovery {
   final String muscleGroup;
+
   /// 0 = just trained hard, 100 = fully fresh.
   final int recovery;
+
   /// FRESH, RECOVERING or FATIGUED.
   final String status;
   final int hoursUntilFresh;
+  final int? hoursUntilFull;
+  final String? readyAtIso;
   final int recentSets;
   final DateTime? lastTrainedAt;
 
@@ -13,19 +17,45 @@ class MuscleRecovery {
     required this.recovery,
     required this.status,
     required this.hoursUntilFresh,
+    this.hoursUntilFull,
+    this.readyAtIso,
     required this.recentSets,
     this.lastTrainedAt,
   });
+
+  int get effectiveHoursUntilFull => hoursUntilFull ?? hoursUntilFresh;
+  DateTime? get parsedReadyAt =>
+      readyAtIso != null ? DateTime.tryParse(readyAtIso!) : null;
 
   factory MuscleRecovery.fromJson(Map<String, dynamic> json) => MuscleRecovery(
         muscleGroup: json['muscleGroup']?.toString() ?? '',
         recovery: (json['recovery'] as num?)?.toInt() ?? 100,
         status: json['status']?.toString() ?? 'FRESH',
         hoursUntilFresh: (json['hoursUntilFresh'] as num?)?.toInt() ?? 0,
+        hoursUntilFull: (json['hoursUntilFull'] as num?)?.toInt(),
+        readyAtIso: json['readyAtIso']?.toString(),
         recentSets: (json['recentSets'] as num?)?.toInt() ?? 0,
         lastTrainedAt: json['lastTrainedAt'] != null
             ? DateTime.tryParse(json['lastTrainedAt'].toString())
             : null,
+      );
+}
+
+class RecoverySummary {
+  final int readyMuscles;
+  final int recoveringSoonMuscles;
+  final int fatiguedMuscles;
+
+  const RecoverySummary({
+    this.readyMuscles = 0,
+    this.recoveringSoonMuscles = 0,
+    this.fatiguedMuscles = 0,
+  });
+
+  factory RecoverySummary.fromJson(Map<String, dynamic> json) => RecoverySummary(
+        readyMuscles: (json['readyMuscles'] as num?)?.toInt() ?? 0,
+        recoveringSoonMuscles: (json['recoveringSoonMuscles'] as num?)?.toInt() ?? 0,
+        fatiguedMuscles: (json['fatiguedMuscles'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -143,12 +173,14 @@ class BiomechanicsReport {
 
 class Recovery {
   final int overall;
+  final RecoverySummary? readinessSummary;
   final List<MuscleRecovery> muscles;
   final WorkoutSuggestion? suggestion;
   final BiomechanicsReport? biomechanics;
 
   const Recovery({
     required this.overall,
+    this.readinessSummary,
     required this.muscles,
     this.suggestion,
     this.biomechanics,
@@ -158,6 +190,9 @@ class Recovery {
 
   factory Recovery.fromJson(Map<String, dynamic> json) => Recovery(
         overall: (json['overall'] as num?)?.toInt() ?? 100,
+        readinessSummary: json['readinessSummary'] is Map
+            ? RecoverySummary.fromJson(Map<String, dynamic>.from(json['readinessSummary'] as Map))
+            : null,
         muscles: (json['muscles'] as List?)
                 ?.whereType<Map>()
                 .map((e) => MuscleRecovery.fromJson(Map<String, dynamic>.from(e)))

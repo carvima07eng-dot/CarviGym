@@ -526,10 +526,19 @@ class VoiceCoach {
     } catch (_) {}
   }
 
+  static void _noopVoid() {}
+  static void _noopError(dynamic _) {}
+
   Future<void> dispose() async {
     final shouldStopNative = _initialized && _available;
     _disposed = true;
     _cancelPendingPluginCalls();
+    try {
+      _tts.setStartHandler(_noopVoid);
+      _tts.setCompletionHandler(_noopVoid);
+      _tts.setCancelHandler(_noopVoid);
+      _tts.setErrorHandler(_noopError);
+    } catch (_) {}
     await _safeStop();
     if (shouldStopNative) {
       try {

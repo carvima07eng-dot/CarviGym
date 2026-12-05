@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/ranks.dart';
 import '../../config/theme.dart';
+import '../../config/tokens.dart';
 import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/boss.dart';
 import '../../models/ranking.dart';
@@ -47,12 +48,14 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
       ],
       bottom: TabBar(controller: _tabs, tabs: const [Tab(text: 'Mis rangos'), Tab(text: 'Clasificación')]),
     ),
-    body: TabBarView(
-      controller: _tabs,
-      children: [
-        _MyRanks(onViewLeaderboard: _openLeaderboard),
-        _leaderboard(),
-      ],
+    body: HeroAtmosphere(
+      child: TabBarView(
+        controller: _tabs,
+        children: [
+          _MyRanks(onViewLeaderboard: _openLeaderboard),
+          _leaderboard(),
+        ],
+      ),
     ),
   );
 
@@ -60,52 +63,96 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
     final lb = ref.watch(leaderboardProvider(_muscle));
     final myId = ref.watch(authStateProvider).valueOrNull?.userId;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    return ResponsiveContainer(
-      maxWidth: 1080,
-      child: Column(children: [
-        SizedBox(height: 58, child: ListView(
-          scrollDirection: Axis.horizontal, padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-          children: [for (final m in muscleNames.keys) Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(muscleName(m), maxLines: 1, overflow: TextOverflow.ellipsis),
-              selected: _muscle == m,
-              onSelected: (_) { AppTheme.tap(); setState(() => _muscle = m); },
-            ),
-          )],
-        )),
-        Expanded(child: lb.when(
-          loading: () => const ListCardsSkeleton(count: 5, height: 74),
-          error: (e, _) => ErrorState(apiErrorMessage(e),
-            onRetry: () => ref.invalidate(leaderboardProvider(_muscle))),
-          data: (list) {
-            if (list.isEmpty) {
-              return EmptyState(icon: Icons.leaderboard_rounded, title: 'Nadie en ${muscleName(_muscle)} aún',
-                message: 'Entrena este músculo y sé el primero de la clasificación.');
-            }
-            final podium = list.take(3).toList();
-            final rest = list.skip(3).toList();
-            return RefreshIndicator(
-              color: BrandTheme.of(context).primary,
-              backgroundColor: AppTheme.card,
-              onRefresh: () => ref.refresh(leaderboardProvider(_muscle).future),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+    return Column(
+      children: [
+        ResponsiveContainer(
+          maxWidth: 1080,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              key: const Key('ranking_muscle_chips_strip'),
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: Row(
                 children: [
-                _Podium(entries: podium, myId: myId),
-                const SizedBox(height: 12),
-                for (final (i, e) in rest.indexed)
-                  if (disableAnimations)
-                    _LeaderRow(entry: e, isMe: e.userId == myId)
-                  else
-                    _LeaderRow(entry: e, isMe: e.userId == myId)
-                      .animate().fadeIn(delay: (40 * i.clamp(0, 8)).ms).slideX(begin: 0.08),
-              ]),
-            );
-          },
-        )),
-      ]),
+                  for (final m in muscleNames.keys)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(muscleName(m), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        selected: _muscle == m,
+                        onSelected: (_) {
+                          AppTheme.tap();
+                          setState(() => _muscle = m);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: lb.when(
+            loading: () => const ResponsiveContainer(
+              maxWidth: 1080,
+              child: ListCardsSkeleton(count: 5, height: 74),
+            ),
+            error: (e, _) => ResponsiveContainer(
+              maxWidth: 1080,
+              child: ErrorState(
+                apiErrorMessage(e),
+                onRetry: () => ref.invalidate(leaderboardProvider(_muscle)),
+              ),
+            ),
+            data: (list) {
+              if (list.isEmpty) {
+                return ResponsiveContainer(
+                  maxWidth: 1080,
+                  child: EmptyState(
+                    icon: Icons.leaderboard_rounded,
+                    title: 'Nadie en ${muscleName(_muscle)} aún',
+                    message: 'Entrena este músculo y sé el primero de la clasificación.',
+                  ),
+                );
+              }
+              final podium = list.take(3).toList();
+              final rest = list.skip(3).toList();
+              return RefreshIndicator(
+                color: BrandTheme.of(context).primary,
+                backgroundColor: AppTheme.card,
+                onRefresh: () => ref
+                    .refresh(leaderboardProvider(_muscle).future)
+                    .then<void>((_) {}, onError: (_) {}),
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+                  children: [
+                    ResponsiveContainer(
+                      maxWidth: 1080,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _Podium(entries: podium, myId: myId),
+                          const SizedBox(height: 12),
+                          for (final (i, e) in rest.indexed)
+                            if (disableAnimations)
+                              _LeaderRow(entry: e, isMe: e.userId == myId)
+                            else
+                              _LeaderRow(entry: e, isMe: e.userId == myId)
+                                  .animate()
+                                  .fadeIn(delay: (40 * i.clamp(0, 8)).ms)
+                                  .slideX(begin: 0.08),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -132,140 +179,207 @@ class _MyRanksState extends ConsumerState<_MyRanks> {
         maxWidth: 1080,
         child: ListCardsSkeleton(count: 5, height: 84),
       ),
-      error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myRanksProvider)),
+      error: (e, _) => ResponsiveContainer(
+        maxWidth: 1080,
+        child: ErrorState(
+          apiErrorMessage(e),
+          onRetry: () => ref.invalidate(myRanksProvider),
+        ),
+      ),
       data: (list) {
         final byMuscle = {for (final r in list) r.muscleGroup: r};
         final ordered = [...muscleNames.keys]..sort((a, b) =>
             (byMuscle[b]?.rankPoints ?? -1).compareTo(byMuscle[a]?.rankPoints ?? -1));
         final tierByMuscle = {for (final r in list) r.muscleGroup: r.currentRank};
+        final isDesktop =
+            MediaQuery.sizeOf(context).width >= AppBreakpoints.desktop;
+
+        Future<void> handleRefresh() async {
+          await Future.wait([
+            ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
+            ref.refresh(currentBossProvider.future).then<void>((_) {}, onError: (_) {}),
+          ]);
+        }
+
+        final mapCard = AppCard(
+          padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    _use3d ? Icons.view_in_ar_rounded : Icons.accessibility_new_rounded,
+                    size: 17,
+                    color: brand.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Mapa de rangos',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _MapModePill(
+                          label: '3D',
+                          active: _use3d,
+                          brand: brand,
+                          onTap: () => setState(() => _use3d = true),
+                        ),
+                        const SizedBox(width: 2),
+                        _MapModePill(
+                          label: '2D',
+                          active: !_use3d,
+                          brand: brand,
+                          onTap: () => setState(() => _use3d = false),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_use3d)
+                AnatomyViewer3D.ranks(
+                  tierByMuscle,
+                  height: isDesktop ? 360 : 310,
+                  accentColor: brand.primary,
+                  onMuscleTap: (m) {
+                    final backendCode = AnatomyMuscleGroups.toBackendCode(m);
+                    showMuscleRankSheet(
+                      context,
+                      backendCode,
+                      byMuscle[backendCode],
+                      onViewLeaderboard: () => widget.onViewLeaderboard(backendCode),
+                    );
+                  },
+                )
+              else
+                BodyMap(
+                  height: isDesktop ? 350 : 300,
+                  ranks: tierByMuscle,
+                  onMuscleTap: (m) => showMuscleRankSheet(
+                    context,
+                    m,
+                    byMuscle[m],
+                    onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              const _TierLegend(),
+            ],
+          ),
+        );
+
+        final muscleTiles = <Widget>[
+          if (list.isEmpty)
+            AppCard(
+              onTap: () => context.go('/workout'),
+              child: const Row(children: [
+                IconBadge(Icons.bolt_rounded),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Text('Completa tu primer entrenamiento para desbloquear tus rangos.'),
+                ),
+              ]),
+            ),
+          for (final (i, m) in ordered.indexed)
+            if (disableAnimations)
+              _MuscleRankTile(
+                muscle: m,
+                rank: byMuscle[m],
+                onTap: () => showMuscleRankSheet(
+                  context,
+                  m,
+                  byMuscle[m],
+                  onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                ),
+              )
+            else
+              _MuscleRankTile(
+                muscle: m,
+                rank: byMuscle[m],
+                onTap: () => showMuscleRankSheet(
+                  context,
+                  m,
+                  byMuscle[m],
+                  onViewLeaderboard: () => widget.onViewLeaderboard(m),
+                ),
+              ).animate().fadeIn(delay: (30 * i.clamp(0, 8)).ms).slideY(begin: 0.1),
+        ];
+
+        if (isDesktop) {
+          return ResponsiveContainer(
+            key: const Key('ranking_desktop_two_col'),
+            maxWidth: 1200,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  flex: 5,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 8, 120),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _BossRaidBanner(boss: boss),
+                        mapCard,
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 7,
+                  child: RefreshIndicator(
+                    color: brand.primary,
+                    backgroundColor: AppTheme.card,
+                    onRefresh: handleRefresh,
+                    child: ListView(
+                      key: const Key('ranking_desktop_muscle_list'),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(8, 16, 16, 120),
+                      children: muscleTiles,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
 
         return RefreshIndicator(
           color: brand.primary,
           backgroundColor: AppTheme.card,
-          onRefresh: () async {
-            await Future.wait([
-              ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(currentBossProvider.future).then<void>((_) {}, onError: (_) {}),
-            ]);
-          },
-          child: ResponsiveContainer(
-            maxWidth: 1080,
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
-              children: [
-              _BossRaidBanner(boss: boss),
-              AppCard(
-                padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
+          onRefresh: handleRefresh,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
+            children: [
+              ResponsiveContainer(
+                maxWidth: 1080,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      children: [
-                        Icon(
-                          _use3d ? Icons.view_in_ar_rounded : Icons.accessibility_new_rounded,
-                          size: 17,
-                          color: brand.primary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Mapa de rangos',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: AppTheme.surface,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppTheme.border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _MapModePill(
-                                label: '3D',
-                                active: _use3d,
-                                brand: brand,
-                                onTap: () => setState(() => _use3d = true),
-                              ),
-                              const SizedBox(width: 2),
-                              _MapModePill(
-                                label: '2D',
-                                active: !_use3d,
-                                brand: brand,
-                                onTap: () => setState(() => _use3d = false),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (_use3d)
-                      AnatomyViewer3D.ranks(
-                        tierByMuscle,
-                        height: 310,
-                        accentColor: brand.primary,
-                        onMuscleTap: (m) {
-                          final backendCode = AnatomyMuscleGroups.toBackendCode(m);
-                          showMuscleRankSheet(
-                            context,
-                            backendCode,
-                            byMuscle[backendCode],
-                            onViewLeaderboard: () => widget.onViewLeaderboard(backendCode),
-                          );
-                        },
-                      )
-                    else
-                      BodyMap(
-                        height: 300,
-                        ranks: tierByMuscle,
-                        onMuscleTap: (m) => showMuscleRankSheet(
-                          context,
-                          m,
-                          byMuscle[m],
-                          onViewLeaderboard: () => widget.onViewLeaderboard(m),
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    const _TierLegend(),
+                    _BossRaidBanner(boss: boss),
+                    mapCard,
+                    ...muscleTiles,
                   ],
                 ),
               ),
-              if (list.isEmpty)
-                AppCard(onTap: () => context.go('/workout'), child: const Row(children: [
-                  IconBadge(Icons.bolt_rounded),
-                  SizedBox(width: 14),
-                  Expanded(child: Text('Completa tu primer entrenamiento para desbloquear tus rangos.')),
-                ])),
-              for (final (i, m) in ordered.indexed)
-                if (disableAnimations)
-                  _MuscleRankTile(
-                    muscle: m,
-                    rank: byMuscle[m],
-                    onTap: () => showMuscleRankSheet(
-                      context,
-                      m,
-                      byMuscle[m],
-                      onViewLeaderboard: () => widget.onViewLeaderboard(m),
-                    ),
-                  )
-                else
-                  _MuscleRankTile(
-                    muscle: m,
-                    rank: byMuscle[m],
-                    onTap: () => showMuscleRankSheet(
-                      context,
-                      m,
-                      byMuscle[m],
-                      onViewLeaderboard: () => widget.onViewLeaderboard(m),
-                    ),
-                  ).animate().fadeIn(delay: (30 * i.clamp(0, 8)).ms).slideY(begin: 0.1),
-            ]),
+            ],
           ),
         );
       },
@@ -535,8 +649,10 @@ class _PodiumSpot extends StatelessWidget {
       padding: const EdgeInsets.only(top: 8),
       child: Text('$place', style: AppTheme.display(34)),
     );
-    return GestureDetector(
+    return Pressable(
       onTap: e == null || isMe ? null : () => context.push('/user/${e.userId}'),
+      borderRadius: BorderRadius.circular(16),
+      semanticLabel: e == null ? null : 'Ver perfil de ${isMe ? 'ti' : e.name}',
       child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.end, children: [
       if (e != null) ...[
         if (place == 1)

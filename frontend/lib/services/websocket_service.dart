@@ -24,26 +24,35 @@ final webSocketServiceProvider = Provider<WebSocketService>((ref) {
 ///
 /// Features:
 /// - Dynamic `ApiConfig.wsUrl` resolved on every connect/reconnect.
-/// - `connectionTimeout: 8s` and exponential backoff with jitter (`2s -> 30s`).
+/// - `connectionTimeout: 8s` and exponential backoff with jitter (`2s -> 30s`),
+///   resetting backoff only after 10s of stable connectivity to prevent reconnect storms.
+/// - STOMP 403/forbidden subscription quarantine so unauthorized topics never
+///   cause infinite tight-loop reconnect storms.
 /// - Proactive JWT `exp` inspection + automatic `/auth/refresh` in `beforeConnect`.
-/// - `WidgetsBindingObserver` pause/resume lifecycle handling.
+/// - `WidgetsBindingObserver` pause/resume lifecycle handling + 15s idle teardown.
 /// - Ref-counted topic subscriptions with automatic re-subscription on reconnect
-///   and an [onReconnect] event stream so screens can resync missed REST state.
+///   and an [onReconnect] event stream that also fires when recovering from an
+///   offline initial connection failure.
 /// - Safe no-op when unauthenticated (`currentUserIdProvider == null`) or in tests.
 class WebSocketService with WidgetsBindingObserver {
   static const Duration connectionTimeout = Duration(seconds: 8);
   static const Duration minBackoff = Duration(seconds: 2);
   static const Duration maxBackoff = Duration(seconds: 30);
+  static const Duration stableConnectionResetDelay = Duration(seconds: 10);
+  static const Duration idleTeardownDelay = Duration(seconds: 15);
 
   final Ref _ref;
   final bool _isTestEnv;
   final Random _random;
   final Duration _minBackoff;
   final Duration _maxBackoff;
+  final Duration _stableResetDelay;
+  final Duration _idleTeardownDelay;
 
   final Map<String, List<TopicMessageCallback>> _listeners = {};
   final Map<String, Map<String, String>?> _topicHeaders = {};
   final Map<String, StompUnsubscribe> _activeStompSubs = {};
+  final Set<String> _quarantinedDestinations = {};
 
   final StreamController<void> _reconnectController =
       StreamController<void>.broadcast();
@@ -53,15 +62,19 @@ class WebSocketService with WidgetsBindingObserver {
   ProviderSubscription<int?>? _authSub;
   StompClient? _client;
   Timer? _reconnectTimer;
+  Timer? _stableConnectionTimer;
+  Timer? _idleTimer;
   WebSocketConnectionState _state = WebSocketConnectionState.disconnected;
 
   bool _observerAttached = false;
   bool _disposed = false;
   bool _paused = false;
   bool _hasConnectedOnce = false;
+  bool _hadFailedAttempt = false;
   bool _forceRefreshOnNextConnect = false;
   int _reconnectAttempt = 0;
   int _connectionGeneration = 0;
+  String? _lastSubscribedDestination;
 
   WebSocketService(
     this._ref, {
@@ -69,10 +82,15 @@ class WebSocketService with WidgetsBindingObserver {
     Random? random,
     Duration? minBackoffOverride,
     Duration? maxBackoffOverride,
+    Duration? stableResetDelayOverride,
+    Duration? idleTeardownDelayOverride,
   })  : _isTestEnv = isTestEnv ?? _detectTestEnvironment(),
         _random = random ?? Random(),
         _minBackoff = minBackoffOverride ?? minBackoff,
-        _maxBackoff = maxBackoffOverride ?? maxBackoff {
+        _maxBackoff = maxBackoffOverride ?? maxBackoff,
+        _stableResetDelay =
+            stableResetDelayOverride ?? stableConnectionResetDelay,
+        _idleTeardownDelay = idleTeardownDelayOverride ?? idleTeardownDelay {
     if (!_isTestEnv) {
       try {
         WidgetsBinding.instance.addObserver(this);
@@ -88,15 +106,15 @@ class WebSocketService with WidgetsBindingObserver {
         _teardownConnection(resetConnectedOnce: true);
       } else if (previous != next) {
         _teardownConnection(resetConnectedOnce: true);
-        if (_listeners.isNotEmpty && !_paused) {
+        if (_hasActiveListeners && !_paused) {
           _connectNow();
         }
       }
     });
   }
 
-  /// Broadcast stream that emits after every *reconnection* (2nd+ connect),
-  /// allowing screens to resync REST data missed while offline or backgrounded.
+  /// Broadcast stream that emits after every reconnection (or recovery from an
+  /// initial offline failure), allowing screens to resync missed REST state.
   Stream<void> get onReconnect => _reconnectController.stream;
 
   /// Connection state updates.
@@ -105,7 +123,17 @@ class WebSocketService with WidgetsBindingObserver {
   WebSocketConnectionState get state => _state;
   bool get isConnected => _state == WebSocketConnectionState.connected;
 
+  @visibleForTesting
+  Set<String> get quarantinedDestinations =>
+      Set.unmodifiable(_quarantinedDestinations);
+
+  @visibleForTesting
+  int get reconnectAttempt => _reconnectAttempt;
+
   bool get _isAuthenticated => _ref.read(currentUserIdProvider) != null;
+
+  bool get _hasActiveListeners =>
+      _listeners.keys.any((d) => !_quarantinedDestinations.contains(d));
 
   static bool _detectTestEnvironment() {
     try {
@@ -170,6 +198,11 @@ class WebSocketService with WidgetsBindingObserver {
   }) {
     if (_disposed) return () {};
 
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    // Explicit fresh subscription lifts any prior quarantine on this destination.
+    _quarantinedDestinations.remove(destination);
+
     final list = _listeners.putIfAbsent(destination, () => []);
     final isNewTopic = list.isEmpty;
     if (!list.contains(callback)) {
@@ -197,7 +230,8 @@ class WebSocketService with WidgetsBindingObserver {
   }
 
   /// Unsubscribes [callback] from [destination]; removes the STOMP subscription
-  /// once the last callback for [destination] leaves.
+  /// once the last callback for [destination] leaves and schedules idle teardown
+  /// when no listeners remain.
   void unsubscribe(String destination, TopicMessageCallback callback) {
     final list = _listeners[destination];
     if (list == null) return;
@@ -205,6 +239,7 @@ class WebSocketService with WidgetsBindingObserver {
     if (list.isEmpty) {
       _listeners.remove(destination);
       _topicHeaders.remove(destination);
+      _quarantinedDestinations.remove(destination);
       final stompUnsub = _activeStompSubs.remove(destination);
       if (stompUnsub != null) {
         try {
@@ -212,6 +247,20 @@ class WebSocketService with WidgetsBindingObserver {
         } catch (_) {}
       }
     }
+    if (!_hasActiveListeners) {
+      _scheduleIdleTeardown();
+    }
+  }
+
+  void _scheduleIdleTeardown() {
+    if (_disposed || _isTestEnv) return;
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_idleTeardownDelay, () {
+      _idleTimer = null;
+      if (!_disposed && !_hasActiveListeners) {
+        _teardownConnection(resetConnectedOnce: false);
+      }
+    });
   }
 
   /// Sends a STOMP message when connected; safely ignored otherwise.
@@ -238,7 +287,9 @@ class WebSocketService with WidgetsBindingObserver {
     if (_disposed || _isTestEnv || _paused || !_isAuthenticated) return;
     _teardownConnection(resetConnectedOnce: false);
     _reconnectAttempt = 0;
-    _connectNow();
+    if (_hasActiveListeners) {
+      _connectNow();
+    }
   }
 
   /// Tears down the active socket and cancels pending retries.
@@ -260,7 +311,7 @@ class WebSocketService with WidgetsBindingObserver {
         if (_paused) {
           _paused = false;
           _reconnectAttempt = 0;
-          if (_isAuthenticated && _listeners.isNotEmpty) {
+          if (_isAuthenticated && _hasActiveListeners) {
             _connectNow();
           }
         }
@@ -274,6 +325,8 @@ class WebSocketService with WidgetsBindingObserver {
     if (_disposed || _isTestEnv || _paused || !_isAuthenticated) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _idleTimer?.cancel();
+    _idleTimer = null;
 
     _detachClientOnly();
     final generation = ++_connectionGeneration;
@@ -372,43 +425,128 @@ class WebSocketService with WidgetsBindingObserver {
   void _abortAttempt(int generation, {required bool scheduleRetry}) {
     if (generation != _connectionGeneration) return;
     _connectionGeneration++;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
     _detachClientOnly();
     _setState(WebSocketConnectionState.disconnected);
     if (scheduleRetry) {
+      _hadFailedAttempt = true;
       _scheduleReconnect();
     }
   }
 
   void _handleConnect(int generation) {
     if (_disposed || generation != _connectionGeneration) return;
-    _reconnectAttempt = 0;
     _forceRefreshOnNextConnect = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _setState(WebSocketConnectionState.connected);
 
-    // Re-attach every registered topic subscription.
+    // Delay resetting exponential backoff until the connection stays healthy
+    // across subscriptions so immediate STOMP 403/ERROR drops cannot storm.
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = Timer(_stableResetDelay, () {
+      _stableConnectionTimer = null;
+      if (!_disposed && generation == _connectionGeneration && isConnected) {
+        _reconnectAttempt = 0;
+      }
+    });
+
+    // Re-attach every registered non-quarantined topic subscription.
     _activeStompSubs.clear();
+    _lastSubscribedDestination = null;
     for (final destination in List<String>.from(_listeners.keys)) {
+      if (_quarantinedDestinations.contains(destination)) continue;
       _attachStompSubscription(destination);
     }
 
-    if (_hasConnectedOnce && !_reconnectController.isClosed) {
+    if ((_hasConnectedOnce || _hadFailedAttempt) &&
+        !_reconnectController.isClosed) {
       _reconnectController.add(null);
     }
     _hasConnectedOnce = true;
+    _hadFailedAttempt = false;
+  }
+
+  static bool _isForbiddenSubscriptionError(String msg) {
+    return msg.contains('403') ||
+        msg.contains('forbidden') ||
+        msg.contains('access denied') ||
+        msg.contains('accessdenied') ||
+        msg.contains('denegado') ||
+        msg.contains('prohibido') ||
+        msg.contains('not authorized') ||
+        msg.contains('no autorizado') ||
+        msg.contains('unauthorized subscription') ||
+        msg.contains('not allowed') ||
+        // Actual CarviGym Spring WebSocketConfig.validateSubscription() messages:
+        msg.contains('no permitido') ||
+        msg.contains('no permitida') ||
+        msg.contains('destino no válido') ||
+        msg.contains('destino no valido') ||
+        msg.contains('pueden suscribirse') ||
+        msg.contains('pueden ver tu entreno') ||
+        msg.contains('solo tus amigos') ||
+        msg.contains('solo los miembros') ||
+        msg.contains('solo el personal');
+  }
+
+  String? _resolveFailingDestination(StompFrame frame, String lowerMsg) {
+    final headerDest = frame.headers['destination']?.trim();
+    if (headerDest != null && _listeners.containsKey(headerDest)) {
+      return headerDest;
+    }
+    for (final dest in _listeners.keys) {
+      if (!_quarantinedDestinations.contains(dest) &&
+          lowerMsg.contains(dest.toLowerCase())) {
+        return dest;
+      }
+    }
+    if (_lastSubscribedDestination != null &&
+        _listeners.containsKey(_lastSubscribedDestination) &&
+        !_quarantinedDestinations.contains(_lastSubscribedDestination)) {
+      return _lastSubscribedDestination;
+    }
+    for (final dest in _listeners.keys.toList().reversed) {
+      if (!_quarantinedDestinations.contains(dest)) return dest;
+    }
+    return null;
   }
 
   void _handleStompError(int generation, StompFrame frame) {
     if (_disposed || generation != _connectionGeneration) return;
     final msg = '${frame.headers['message'] ?? ''} ${frame.body ?? ''}'
         .toLowerCase();
+
+    if (_state == WebSocketConnectionState.connected &&
+        _isForbiddenSubscriptionError(msg)) {
+      // Quarantine the offending destination so a 403 subscription error cannot
+      // trigger an infinite reconnect storm.
+      final offending = _resolveFailingDestination(frame, msg);
+      if (offending != null) {
+        _quarantinedDestinations.add(offending);
+        final unsub = _activeStompSubs.remove(offending);
+        if (unsub != null) {
+          try {
+            unsub();
+          } catch (_) {}
+        }
+      }
+      if (msg.contains('token') || msg.contains('401')) {
+        _forceRefreshOnNextConnect = true;
+      }
+      _handleDrop(generation);
+      return;
+    }
+
     // If CONNECT was rejected before handshake completed (or with an auth error),
     // force a token refresh on the next attempt so a server-revoked JWT never
     // spin-loops forever even when its local `exp` claim is still in the future.
     if (_state != WebSocketConnectionState.connected ||
         msg.contains('token') ||
         msg.contains('unauth') ||
+        msg.contains('revocado') ||
+        msg.contains('revocada') ||
         msg.contains('401')) {
       _forceRefreshOnNextConnect = true;
     }
@@ -418,9 +556,12 @@ class WebSocketService with WidgetsBindingObserver {
   void _handleDrop(int generation) {
     if (_disposed || generation != _connectionGeneration) return;
     _connectionGeneration++;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
+    _hadFailedAttempt = true;
     _detachClientOnly();
     _setState(WebSocketConnectionState.disconnected);
-    if (!_paused && _isAuthenticated && _listeners.isNotEmpty) {
+    if (!_paused && _isAuthenticated && _hasActiveListeners) {
       _scheduleReconnect();
     }
   }
@@ -428,8 +569,10 @@ class WebSocketService with WidgetsBindingObserver {
   void _attachStompSubscription(String destination) {
     final client = _client;
     if (client == null || !isConnected) return;
+    if (_quarantinedDestinations.contains(destination)) return;
     if (_activeStompSubs.containsKey(destination)) return;
     try {
+      _lastSubscribedDestination = destination;
       final unsub = client.subscribe(
         destination: destination,
         headers: _topicHeaders[destination],
@@ -451,7 +594,9 @@ class WebSocketService with WidgetsBindingObserver {
 
   void _scheduleReconnect() {
     if (_disposed || _isTestEnv || _paused || !_isAuthenticated) return;
+    if (!_hasActiveListeners) return;
     if (_reconnectTimer?.isActive ?? false) return;
+    _hadFailedAttempt = true;
     final delay = computeBackoff(
       _reconnectAttempt,
       random: _random,
@@ -461,7 +606,7 @@ class WebSocketService with WidgetsBindingObserver {
     _reconnectAttempt++;
     _reconnectTimer = Timer(delay, () {
       _reconnectTimer = null;
-      if (!_disposed && !_paused && _isAuthenticated && _listeners.isNotEmpty) {
+      if (!_disposed && !_paused && _isAuthenticated && _hasActiveListeners) {
         _connectNow();
       }
     });
@@ -482,11 +627,18 @@ class WebSocketService with WidgetsBindingObserver {
     _connectionGeneration++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
+    _idleTimer?.cancel();
+    _idleTimer = null;
     _detachClientOnly();
     if (resetConnectedOnce) {
       _hasConnectedOnce = false;
+      _hadFailedAttempt = false;
       _reconnectAttempt = 0;
       _forceRefreshOnNextConnect = false;
+      _quarantinedDestinations.clear();
+      _lastSubscribedDestination = null;
     }
     _setState(WebSocketConnectionState.disconnected);
   }
@@ -513,6 +665,7 @@ class WebSocketService with WidgetsBindingObserver {
     }
     _listeners.clear();
     _topicHeaders.clear();
+    _quarantinedDestinations.clear();
     _reconnectController.close();
     _stateController.close();
   }

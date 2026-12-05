@@ -1,6 +1,7 @@
 package com.carvigym.api.organization.dto;
 
 import com.carvigym.api.boss.dto.BossHitDTO;
+import com.carvigym.api.organization.entity.OrganizationType;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -19,6 +20,7 @@ import java.util.List;
 public class WallboardDTO {
     private Long organizationId;
     private String name;
+    private OrganizationType orgType;
     private String tagline;
     private String logoUrl;
     private String brandColor;

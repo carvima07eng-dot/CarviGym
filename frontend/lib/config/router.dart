@@ -44,7 +44,17 @@ import '../screens/workout/active_workout_screen.dart';
 import '../screens/workout/workout_history_screen.dart';
 import '../screens/workout/workout_summary_screen.dart';
 import '../screens/wrapped/wrapped_screen.dart';
+import '../widgets/ui/ui.dart';
 import 'app_prefs.dart';
+import 'tokens.dart';
+
+final _positiveIntPattern = RegExp(r'^[1-9]\d*$');
+
+bool _isPositiveId(String? raw) {
+  if (raw == null || !_positiveIntPattern.hasMatch(raw)) return false;
+  final parsed = int.tryParse(raw);
+  return parsed != null && parsed > 0;
+}
 
 final routerProvider = Provider<GoRouter>((ref) {
   // Created once; auth changes only trigger a redirect re-evaluation, so screens
@@ -53,9 +63,27 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.listen(authStateProvider, (_, __) => authChanges.value++);
   ref.onDispose(authChanges.dispose);
 
-  return GoRouter(
+  final router = GoRouter(
     initialLocation: AppPrefs.introSeen ? '/login' : '/welcome',
     refreshListenable: authChanges,
+    errorPageBuilder: (context, state) => NoTransitionPage<void>(
+      key: state.pageKey,
+      child: Scaffold(
+        body: HeroAtmosphere(
+          child: SafeArea(
+            child: EmptyState(
+              icon: Icons.explore_off_rounded,
+              scene: EmptyScene.searchLens,
+              title: 'Ruta no encontrada',
+              message:
+                  'La pantalla que buscas no existe o el enlace ya no es válido.',
+              actionLabel: 'Volver al inicio',
+              onAction: () => context.go('/'),
+            ),
+          ),
+        ),
+      ),
+    ),
     redirect: (context, state) {
       final authState = ref.read(authStateProvider);
       if (authState.isLoading) return null;
@@ -76,13 +104,20 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/workout/summary',
         redirect: (_, state) => state.extra is WorkoutResult ? null : '/',
-        pageBuilder: (_, state) =>
-            _fadeUp(state, WorkoutSummaryScreen(result: state.extra as WorkoutResult)),
+        pageBuilder: (context, state) => _fadeUp(
+          context,
+          state,
+          WorkoutSummaryScreen(result: state.extra as WorkoutResult),
+        ),
       ),
-      GoRoute(path: '/coach', pageBuilder: (_, state) => _fadeUp(state, const CoachScreen())),
+      GoRoute(
+        path: '/coach',
+        pageBuilder: (context, state) => _fadeUp(context, state, const CoachScreen()),
+      ),
       GoRoute(
         path: '/form-scanner',
-        pageBuilder: (_, state) => _fadeUp(
+        pageBuilder: (context, state) => _fadeUp(
+          context,
           state,
           FormScannerScreen(
             args: state.extra is FormScannerArgs
@@ -94,8 +129,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/club/:orgId/kiosk',
         redirect: (_, state) =>
-            int.tryParse(state.pathParameters['orgId'] ?? '') == null ? '/club' : null,
-        pageBuilder: (_, state) => _fadeUp(
+            !_isPositiveId(state.pathParameters['orgId']) ? '/club' : null,
+        pageBuilder: (context, state) => _fadeUp(
+          context,
           state,
           ReceptionKioskScreen(orgId: int.parse(state.pathParameters['orgId']!)),
         ),
@@ -103,23 +139,27 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/club/:orgId/wallboard',
         redirect: (_, state) =>
-            int.tryParse(state.pathParameters['orgId'] ?? '') == null ? '/club' : null,
-        pageBuilder: (_, state) => _fadeUp(
+            !_isPositiveId(state.pathParameters['orgId']) ? '/club' : null,
+        pageBuilder: (context, state) => _fadeUp(
+          context,
           state,
           GymWallboardScreen(orgId: int.parse(state.pathParameters['orgId']!)),
         ),
       ),
-      GoRoute(path: '/card', pageBuilder: (_, state) => _fadeUp(state, const AthleteCardScreen())),
+      GoRoute(
+        path: '/card',
+        pageBuilder: (context, state) => _fadeUp(context, state, const AthleteCardScreen()),
+      ),
       GoRoute(
         path: '/wrapped',
-        pageBuilder: (_, state) {
+        pageBuilder: (context, state) {
           final fallback = wrappedPeriod();
           final q = state.uri.queryParameters;
           final rawY = int.tryParse(q['y'] ?? '');
           final rawM = int.tryParse(q['m'] ?? '');
           final year = (rawY != null && rawY >= 2020 && rawY <= 2100) ? rawY : fallback.year;
           final month = (rawM != null && rawM >= 1 && rawM <= 12) ? rawM : fallback.month;
-          return _fadeUp(state, WrappedScreen(year: year, month: month));
+          return _fadeUp(context, state, WrappedScreen(year: year, month: month));
         },
       ),
       ShellRoute(
@@ -133,7 +173,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/compare/:userId',
             redirect: (_, state) =>
-                int.tryParse(state.pathParameters['userId'] ?? '') == null ? '/' : null,
+                !_isPositiveId(state.pathParameters['userId']) ? '/' : null,
             builder: (_, state) =>
                 CompareScreen(userId: int.parse(state.pathParameters['userId']!)),
           ),
@@ -143,26 +183,37 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/ranking',
             pageBuilder: (context, state) => _tabFade(context, state, const RankingScreen()),
           ),
-          GoRoute(path: '/boss', pageBuilder: (_, state) => _fadeUp(state, const BossFightScreen())),
-          GoRoute(path: '/league', pageBuilder: (_, state) => _fadeUp(state, const LeagueScreen())),
-          GoRoute(path: '/club', pageBuilder: (_, state) => _fadeUp(state, const ClubHubScreen())),
+          GoRoute(
+            path: '/boss',
+            pageBuilder: (context, state) => _fadeUp(context, state, const BossFightScreen()),
+          ),
+          GoRoute(
+            path: '/league',
+            pageBuilder: (context, state) => _fadeUp(context, state, const LeagueScreen()),
+          ),
+          GoRoute(
+            path: '/club',
+            pageBuilder: (context, state) => _fadeUp(context, state, const ClubHubScreen()),
+          ),
           GoRoute(
             path: '/club/:orgId/b2b',
             redirect: (_, state) =>
-                int.tryParse(state.pathParameters['orgId'] ?? '') == null ? '/club' : null,
-            pageBuilder: (_, state) => _fadeUp(
+                !_isPositiveId(state.pathParameters['orgId']) ? '/club' : null,
+            pageBuilder: (context, state) => _fadeUp(
+              context,
               state,
               B2bDashboardScreen(orgId: int.parse(state.pathParameters['orgId']!)),
             ),
           ),
           GoRoute(
             path: '/club/:orgId/coaching/client/:userId',
-            redirect: (_, state) {
-              final orgId = int.tryParse(state.pathParameters['orgId'] ?? '');
-              final userId = int.tryParse(state.pathParameters['userId'] ?? '');
-              return (orgId == null || userId == null) ? '/club' : null;
-            },
-            pageBuilder: (_, state) => _fadeUp(
+            redirect: (_, state) =>
+                (!_isPositiveId(state.pathParameters['orgId']) ||
+                        !_isPositiveId(state.pathParameters['userId']))
+                    ? '/club'
+                    : null,
+            pageBuilder: (context, state) => _fadeUp(
+              context,
               state,
               ClientDossierScreen(
                 orgId: int.parse(state.pathParameters['orgId']!),
@@ -171,14 +222,19 @@ final routerProvider = Provider<GoRouter>((ref) {
             ),
           ),
           GoRoute(
-              path: '/anatomy',
-              pageBuilder: (_, state) => _fadeUp(state, const AnatomyStudioScreen())),
+            path: '/anatomy',
+            pageBuilder: (context, state) =>
+                _fadeUp(context, state, const AnatomyStudioScreen()),
+          ),
           GoRoute(
-              path: '/programs',
-              pageBuilder: (_, state) => _fadeUp(state, const MesocyclePlannerScreen())),
+            path: '/programs',
+            pageBuilder: (context, state) =>
+                _fadeUp(context, state, const MesocyclePlannerScreen()),
+          ),
           GoRoute(
-              path: '/wellness',
-              pageBuilder: (_, state) => _fadeUp(state, const WellnessScreen())),
+            path: '/wellness',
+            pageBuilder: (context, state) => _fadeUp(context, state, const WellnessScreen()),
+          ),
           GoRoute(path: '/stats', builder: (_, __) => const StatsScreen()),
           GoRoute(path: '/badges', builder: (_, __) => const BadgesScreen()),
           GoRoute(path: '/challenges', builder: (_, __) => const ChallengesScreen()),
@@ -195,7 +251,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/user/:id',
             redirect: (_, state) =>
-                int.tryParse(state.pathParameters['id'] ?? '') == null ? '/' : null,
+                !_isPositiveId(state.pathParameters['id']) ? '/' : null,
             builder: (_, state) => UserProfileScreen(
               userId: int.parse(state.pathParameters['id']!),
             ),
@@ -204,9 +260,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/chat/:userId',
             redirect: (_, state) =>
-                int.tryParse(state.pathParameters['userId'] ?? '') == null
-                    ? '/conversations'
-                    : null,
+                !_isPositiveId(state.pathParameters['userId']) ? '/conversations' : null,
             builder: (_, state) => ChatScreen(
               otherUserId: int.parse(state.pathParameters['userId']!),
             ),
@@ -217,7 +271,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/routines/:id',
             redirect: (_, state) =>
-                int.tryParse(state.pathParameters['id'] ?? '') == null ? '/routines' : null,
+                !_isPositiveId(state.pathParameters['id']) ? '/routines' : null,
             builder: (_, state) => RoutineDetailScreen(
               routineId: int.parse(state.pathParameters['id']!),
             ),
@@ -226,25 +280,39 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+
+  ref.onDispose(router.dispose);
+  return router;
 });
 
-/// Fade with a short rise, for screens opened on top of the app.
-CustomTransitionPage<void> _fadeUp(GoRouterState state, Widget child) => CustomTransitionPage<void>(
-      key: state.pageKey,
-      child: child,
-      transitionDuration: const Duration(milliseconds: 320),
-      reverseTransitionDuration: const Duration(milliseconds: 220),
-      transitionsBuilder: (_, animation, __, child) {
-        final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
-        return FadeTransition(
-          opacity: curved,
-          child: SlideTransition(
-            position: Tween(begin: const Offset(0, 0.05), end: Offset.zero).animate(curved),
-            child: child,
-          ),
-        );
-      },
-    );
+/// Fade with a short rise, honoring platform reduced motion with zero leaked listeners.
+CustomTransitionPage<void> _fadeUp(
+  BuildContext context,
+  GoRouterState state,
+  Widget child,
+) {
+  final disableAnimations = MediaQuery.disableAnimationsOf(context);
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    child: child,
+    transitionDuration: disableAnimations ? Duration.zero : AppMotion.medium,
+    reverseTransitionDuration: disableAnimations ? Duration.zero : AppMotion.normal,
+    transitionsBuilder: (ctx, animation, __, child) {
+      if (disableAnimations || MediaQuery.disableAnimationsOf(ctx)) {
+        return child;
+      }
+      final opacity = animation.drive(CurveTween(curve: AppMotion.curveStandard));
+      final offset = animation.drive(
+        Tween<Offset>(begin: const Offset(0, 0.05), end: Offset.zero)
+            .chain(CurveTween(curve: AppMotion.curveStandard)),
+      );
+      return FadeTransition(
+        opacity: opacity,
+        child: SlideTransition(position: offset, child: child),
+      );
+    },
+  );
+}
 
 /// Sleek 180ms peer-tab cross-fade for top-level shell tabs, honoring reduced motion.
 CustomTransitionPage<void> _tabFade(

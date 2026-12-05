@@ -72,6 +72,7 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   bool get _canContinue => switch (_step) { 0 => _goal != null, 1 => _level != null, _ => true };
 
   Future<void> _next() async {
+    if (_saving) return;
     if (_step < 2) { setState(() => _step++); return; }
     setState(() {
       _saving = true;
@@ -132,7 +133,15 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    return Scaffold(
+    return PopScope(
+      canPop: _step == 0 && !_saving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || _saving) return;
+        if (_step > 0) {
+          setState(() => _step--);
+        }
+      },
+      child: Scaffold(
       body: AuroraBackground(
         child: SafeArea(
           child: ResponsiveContainer(
@@ -202,11 +211,14 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                 GradientButton(
                   label: _step < 2 ? 'Continuar' : '¡Empezar a entrenar!',
                   icon: _step < 2 ? Icons.arrow_forward_rounded : Icons.rocket_launch_rounded,
-                  loading: _saving, onPressed: _canContinue ? _next : null),
+                  loading: _saving,
+                  onPressed: (_canContinue && !_saving) ? _next : null,
+                ),
               ]),
             ),
           ),
         ),
+      ),
       ),
     );
   }

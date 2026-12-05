@@ -1,11 +1,91 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:carvigym/config/exercise_cues.dart';
 import 'package:carvigym/config/theme.dart';
 import 'package:carvigym/features/anatomy3d/anatomy3d.dart';
+import 'package:carvigym/models/exercise.dart';
+import 'package:carvigym/models/ranking.dart';
+import 'package:carvigym/models/recovery.dart';
+import 'package:carvigym/providers/avatar_morphology_provider.dart';
+import 'package:carvigym/providers/exercise_provider.dart';
+import 'package:carvigym/providers/ranking_provider.dart';
+import 'package:carvigym/providers/stats_provider.dart';
+import 'package:carvigym/repositories/api_client.dart';
+import 'package:carvigym/screens/anatomy/anatomy_studio_screen.dart';
+import 'package:carvigym/services/safe_storage.dart';
+import 'package:carvigym/widgets/body_map.dart';
+import 'package:carvigym/widgets/recovery_widgets.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _DelayedMorphologyStorage extends FlutterSecureStorage {
+  final Completer<String?> readCompleter = Completer<String?>();
+  final List<String?> written = [];
+
+  @override
+  Future<String?> read({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) =>
+      readCompleter.future;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    written.add(value);
+  }
+}
+
+class _InMemoryMorphologyStorage extends FlutterSecureStorage {
+  final Map<String, String> _data = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      _data[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    IOSOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    MacOsOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      _data.remove(key);
+    } else {
+      _data[key] = value;
+    }
+  }
+}
 
 Widget _wrapTestApp(
   Widget child, {
@@ -437,29 +517,43 @@ void main() {
   // 3. 3D Articulated Exercise Rig & Spanish/English Catalog Detection
   // =========================================================================
   group('ExerciseRig3D & ExerciseAnimationType', () {
-    test('detect routes Spanish and English exercise names across all 15 animations', () {
+    test('detect routes Spanish and English exercise names across all 27 animations', () {
       final cases = <String, ExerciseAnimationType>{
         'Sentadilla': ExerciseAnimationType.squat,
         'Barbell Back Squat': ExerciseAnimationType.squat,
         'Press Banca': ExerciseAnimationType.benchPress,
-        'Incline Dumbbell Bench Press': ExerciseAnimationType.benchPress,
-        'Peso Muerto Rumano': ExerciseAnimationType.deadlift,
-        'Romanian Deadlift': ExerciseAnimationType.deadlift,
+        'Incline Dumbbell Bench Press': ExerciseAnimationType.inclineBenchPress,
+        'Peso Muerto Rumano': ExerciseAnimationType.romanianDeadlift,
+        'Romanian Deadlift': ExerciseAnimationType.romanianDeadlift,
+        'Hip Thrust': ExerciseAnimationType.hipThrust,
+        'Puente de Glúteos': ExerciseAnimationType.hipThrust,
         'Press Militar': ExerciseAnimationType.overheadPress,
         'Standing Overhead Press': ExerciseAnimationType.overheadPress,
         'Dominadas': ExerciseAnimationType.pullUp,
-        'Jalón al Pecho': ExerciseAnimationType.pullUp,
+        'Jalón al Pecho': ExerciseAnimationType.latPulldown,
+        'Pullover': ExerciseAnimationType.latPulldown,
         'Wide-Grip Pullups': ExerciseAnimationType.pullUp,
         'Remo con Barra': ExerciseAnimationType.barbellRow,
         'Bent Over Barbell Row': ExerciseAnimationType.barbellRow,
+        'Remo Sentado': ExerciseAnimationType.seatedCableRow,
+        'Seated Cable Row': ExerciseAnimationType.seatedCableRow,
+        'Cruces en Polea': ExerciseAnimationType.cableChestFly,
+        'Cable Crossover': ExerciseAnimationType.cableChestFly,
+        'Face Pull': ExerciseAnimationType.facePull,
+        'Fondos en Paralelas': ExerciseAnimationType.parallelBarDips,
+        'Elevación de Piernas': ExerciseAnimationType.hangingLegRaise,
+        'Hanging Leg Raise': ExerciseAnimationType.hangingLegRaise,
+        'Encogimientos con Mancuernas': ExerciseAnimationType.shrugs,
+        'Dumbbell Shrugs': ExerciseAnimationType.shrugs,
         'Curl con Barra': ExerciseAnimationType.bicepCurl,
         'Hammer Curls': ExerciseAnimationType.bicepCurl,
         'Press Francés': ExerciseAnimationType.tricepExtension,
-        'Triceps Pushdown': ExerciseAnimationType.tricepExtension,
+        'Triceps Pushdown': ExerciseAnimationType.cableTricepPushdown,
+        'Extensiones en Polea': ExerciseAnimationType.cableTricepPushdown,
         'Flexiones': ExerciseAnimationType.pushUp,
         'Push-Ups': ExerciseAnimationType.pushUp,
         'Zancadas': ExerciseAnimationType.lunge,
-        'Sentadilla Búlgara': ExerciseAnimationType.lunge,
+        'Sentadilla Búlgara': ExerciseAnimationType.bulgarianSplitSquat,
         'Dumbbell Lunges': ExerciseAnimationType.lunge,
         'Elevaciones Laterales': ExerciseAnimationType.lateralRaise,
         'Side Lateral Raise': ExerciseAnimationType.lateralRaise,
@@ -469,9 +563,13 @@ void main() {
         'Leg Extensions': ExerciseAnimationType.legExtension,
         'Crunch en Máquina': ExerciseAnimationType.corePlankCrunch,
         'Plancha': ExerciseAnimationType.corePlankCrunch,
+        'Pallof Press': ExerciseAnimationType.corePlankCrunch,
+        'Bird Dog': ExerciseAnimationType.corePlankCrunch,
         'Elevación de Gemelos de Pie': ExerciseAnimationType.calfRaise,
         'Standing Calf Raises': ExerciseAnimationType.calfRaise,
       };
+
+      expect(ExerciseAnimationType.values.length, 27);
 
       for (final entry in cases.entries) {
         expect(
@@ -497,13 +595,13 @@ void main() {
         final detected = ExerciseAnimationType.detect(name);
         coveredTypes.add(detected);
       }
-      expect(coveredTypes.length, greaterThanOrEqualTo(14),
-          reason: 'Expected seeded catalog to cover at least 14 distinct 3D animations');
+      expect(coveredTypes.length, greaterThanOrEqualTo(25),
+          reason: 'Expected seeded catalog to cover at least 25 distinct 3D animations');
 
       // Tricky disambiguation cases (must not be hijacked by broad substrings)
       expect(ExerciseAnimationType.detect('Reverse Fly'), ExerciseAnimationType.lateralRaise);
       expect(ExerciseAnimationType.detect('Rear Delt Flyes'), ExerciseAnimationType.lateralRaise);
-      expect(ExerciseAnimationType.detect('Close-Grip Lat Pulldown'), ExerciseAnimationType.pullUp);
+      expect(ExerciseAnimationType.detect('Close-Grip Lat Pulldown'), ExerciseAnimationType.latPulldown);
       expect(ExerciseAnimationType.detect('Close Grip Barbell Row'), ExerciseAnimationType.barbellRow);
       expect(ExerciseAnimationType.detect('Flexión de Bíceps'), ExerciseAnimationType.bicepCurl);
       expect(ExerciseAnimationType.detect('Close-Grip Bench Press'), ExerciseAnimationType.tricepExtension);
@@ -1647,6 +1745,1137 @@ void main() {
             reason: 'Leg extension lever arm stretched at step=$step');
         prevExtRoller = center;
       }
+    });
+  });
+
+  // =========================================================================
+  // 7. Wave 8B — 3D Engine v4.0 Breakthrough Invariants (81 Combos, Mat, Pins, X-Ray)
+  // =========================================================================
+  group('Wave 8B — 3D Engine v4.0 breakthrough', () {
+    test('ALL 27 exercises × ALL 3 morphologies (81 combos): <1.5% stretch, >0.08 ROM & >=floorY-0.004', () {
+      const sampleTs = [0.0, 0.22, 0.48, 0.50, 0.74];
+      var comboCount = 0;
+
+      void checkBone(String label, double actual, double expected) {
+        final stretchPct = ((actual - expected).abs() / expected) * 100.0;
+        expect(
+          stretchPct,
+          lessThan(1.5),
+          reason: '$label stretched ${stretchPct.toStringAsFixed(2)}% '
+              '(actual=${actual.toStringAsFixed(4)}, expected=$expected)',
+        );
+      }
+
+      for (final morph in AvatarMorphology.values) {
+        for (final type in ExerciseAnimationType.values) {
+          comboCount++;
+          ExerciseFrame3D? startF;
+          ExerciseFrame3D? peakF;
+
+          for (final t in sampleTs) {
+            final frame = ExerciseRig3D.buildFrame(type, t, morphology: morph);
+            if (t == 0.0) startF = frame;
+            if (t == 0.50) peakF = frame;
+
+            final pose = frame.pose;
+            checkBone('${morph.name}/${type.name} t=$t L-upperArm',
+                pose.leftShoulder.distanceTo(pose.leftElbow), ExerciseRig3D.upperArmLength);
+            checkBone('${morph.name}/${type.name} t=$t R-upperArm',
+                pose.rightShoulder.distanceTo(pose.rightElbow), ExerciseRig3D.upperArmLength);
+            checkBone('${morph.name}/${type.name} t=$t L-forearm',
+                pose.leftElbow.distanceTo(pose.leftHand), ExerciseRig3D.forearmLength);
+            checkBone('${morph.name}/${type.name} t=$t R-forearm',
+                pose.rightElbow.distanceTo(pose.rightHand), ExerciseRig3D.forearmLength);
+            checkBone('${morph.name}/${type.name} t=$t L-thigh',
+                pose.leftHip.distanceTo(pose.leftKnee), ExerciseRig3D.thighLength);
+            checkBone('${morph.name}/${type.name} t=$t R-thigh',
+                pose.rightHip.distanceTo(pose.rightKnee), ExerciseRig3D.thighLength);
+            checkBone('${morph.name}/${type.name} t=$t L-shin',
+                pose.leftKnee.distanceTo(pose.leftAnkle), ExerciseRig3D.shinLength);
+            checkBone('${morph.name}/${type.name} t=$t R-shin',
+                pose.rightKnee.distanceTo(pose.rightAnkle), ExerciseRig3D.shinLength);
+
+            var minY = double.infinity;
+            for (final f in frame.faces) {
+              expect(f.normal.isFinite, isTrue);
+              for (final v in f.vertices) {
+                expect(v.isFinite, isTrue);
+                if (v.y < minY) minY = v.y;
+              }
+            }
+            expect(
+              minY,
+              greaterThanOrEqualTo(ExerciseRig3D.floorY - 0.004),
+              reason: '${morph.name}/${type.name} t=$t clipped floorY: minY=$minY',
+            );
+          }
+
+          // ROM travel invariant (> 0.08)
+          final sp = startF!.pose;
+          final pp = peakF!.pose;
+          final rom = sp.pelvis.distanceTo(pp.pelvis) +
+              sp.leftHand.distanceTo(pp.leftHand) +
+              sp.leftAnkle.distanceTo(pp.leftAnkle) +
+              sp.head.distanceTo(pp.head);
+          expect(rom, greaterThan(0.08), reason: '${morph.name}/${type.name} ROM too small ($rom)');
+          expect(peakF.repProgress, closeTo(1.0, 1e-6),
+              reason: '${type.name} must anchor peak rep==1.0 at t=0.50');
+          expect(peakF.guide, isNotNull);
+          expect(peakF.torqueJoints, isNotEmpty);
+        }
+
+        // Hypertrophy bicepCurl inner dumbbell bell must still clear wider hypertrophy thigh!
+        final curlHyp = ExerciseRig3D.buildFrame(
+          ExerciseAnimationType.bicepCurl,
+          0.0,
+          morphology: AvatarMorphology.hypertrophy,
+        );
+        expect(
+          curlHyp.pose.leftHand.x - 0.150,
+          greaterThan(0.115 + 0.096 * 1.15),
+          reason: 'Hypertrophy bicepCurl dumbbell clipped wider thigh',
+        );
+      }
+
+      expect(comboCount, 81);
+    });
+
+    test('3 parametric body morphologies preserve face count, boot floor anchor, visor & distinct widths', () {
+      final widths = <AvatarMorphology, double>{};
+      for (final morph in AvatarMorphology.values) {
+        final faces = MuscleMeshBuilder.build(morphology: morph);
+        expect(faces.length, MuscleMeshBuilder.baseFaceCount);
+        var minY = double.infinity;
+        var maxChestX = 0.0;
+        for (final f in faces) {
+          expect(f.normal.isFinite, isTrue);
+          expect(f.normal.length, closeTo(1.0, 0.02));
+          for (final v in f.vertices) {
+            expect(v.isFinite, isTrue);
+            if (v.y < minY) minY = v.y;
+            if (f.muscleGroup == 'CHEST' && v.x > maxChestX) maxChestX = v.x;
+          }
+        }
+        expect(minY, closeTo(-1.040, 0.002), reason: '${morph.name} boot sole drifted from -1.040');
+        widths[morph] = maxChestX;
+
+        // Verify all 15 surface anchors & canonical skeleton are finite
+        for (final mg in AnatomyMuscleGroups.all) {
+          final a = MuscleMeshBuilder.anchorFor(mg, morphology: morph, breathPhase: 0.5);
+          expect(a.position.isFinite, isTrue);
+          expect(a.normal.length, closeTo(1.0, 0.02));
+        }
+        final skel = MuscleMeshBuilder.canonicalSkeleton(morphology: morph, breathPhase: 0.5);
+        expect(skel.head.isFinite, isTrue);
+        expect(skel.pelvis.isFinite, isTrue);
+      }
+      expect(widths[AvatarMorphology.fitness]!, lessThan(widths[AvatarMorphology.athletic]!));
+      expect(widths[AvatarMorphology.athletic]!, lessThan(widths[AvatarMorphology.hypertrophy]!));
+    });
+
+    test('floor exercise mat (renderLayer -1) NEVER occludes athlete at 3/4 or Frente cameras', () {
+      const renderer = Renderer3D();
+      const viewport = Size(360, 320);
+
+      for (final type in const [
+        ExerciseAnimationType.pushUp,
+        ExerciseAnimationType.corePlankCrunch,
+      ]) {
+        final frame = ExerciseRig3D.buildFrame(type, 0.48);
+        final matFaces = frame.faces.where((f) => f.renderLayer == -1).toList();
+        expect(matFaces.length, greaterThanOrEqualTo(20),
+            reason: 'Expected 6-seg subdivided mat on renderLayer -1');
+
+        for (final cam in [
+          Camera3D(yaw: 1.05, pitch: 0.18, distance: 2.95, target: const Vec3(0, -0.68, -0.05)),
+          Camera3D(yaw: 0.0, pitch: 0.12, distance: 2.95, target: const Vec3(0, -0.68, -0.05)),
+        ]) {
+          final sorted = renderer.prepareFaces(faces: frame.faces, camera: cam, viewport: viewport);
+          // Every mat face must precede every athlete face in sorted back-to-front draw order!
+          var sawAthlete = false;
+          for (final pf in sorted) {
+            if (pf.face.renderLayer == 0) {
+              sawAthlete = true;
+            } else if (pf.face.renderLayer == -1) {
+              expect(sawAthlete, isFalse,
+                  reason: 'Mat face sorted AFTER athlete in ${type.name} at yaw=${cam.yaw}');
+            }
+          }
+          // Hit-testing projected torso/pelvis center must land on an athlete face
+          // (renderLayer == 0), NEVER occluded by a renderLayer == -1 floor mat!
+          final probe = type == ExerciseAnimationType.pushUp
+              ? frame.pose.torsoMid + const Vec3(0, 0.06, 0)
+              : frame.pose.pelvis + const Vec3(0, 0.08, 0);
+          final screenPt = cam.project(probe, viewport)!.screen;
+
+          ProjectedFace3D? frontMost;
+          for (var i = sorted.length - 1; i >= 0; i--) {
+            final pf = sorted[i];
+            if (Renderer3D.hitTestPolygons(
+                  screenPt,
+                  [HitPolygon3D(muscleGroup: 'P', points: pf.screenPoints, depth: pf.depth)],
+                ) !=
+                null) {
+              frontMost = pf;
+              break;
+            }
+          }
+          expect(frontMost, isNotNull,
+              reason: 'No projected face covered probe in ${type.name} at yaw=${cam.yaw}');
+          expect(frontMost!.face.renderLayer, 0,
+              reason: 'Floor mat (renderLayer -1) occluded athlete in ${type.name} at yaw=${cam.yaw}');
+
+          // At 3/4 view (yaw=1.05), the torso/pelvis muscle itself is unobstructed & hit-testable.
+          if (cam.yaw > 0.5) {
+            final hits = renderer.extractHitPolygons(sorted);
+            expect(Renderer3D.hitTestPolygons(screenPt, hits), isNotNull,
+                reason: 'Expected muscle hit at 3/4 view in ${type.name}');
+          }
+        }
+      }
+    });
+
+    test('cable machines animate rising weight stack (+0.34*rep) and live dynamic cables', () {
+      for (final cableType in const [
+        ExerciseAnimationType.latPulldown,
+        ExerciseAnimationType.seatedCableRow,
+        ExerciseAnimationType.cableChestFly,
+        ExerciseAnimationType.cableTricepPushdown,
+        ExerciseAnimationType.facePull,
+      ]) {
+        final f0 = ExerciseRig3D.buildFrame(cableType, 0.0);
+        final f1 = ExerciseRig3D.buildFrame(cableType, 0.50);
+        // Find glowing secondaryAccent selector plate stripe (emissiveIntensity == 0.62, muscleGroup == null)
+        double avgStripeY(ExerciseFrame3D f) {
+          final stripes = f.faces
+              .where((face) => face.muscleGroup == null && (face.emissiveIntensity - 0.62).abs() < 0.01)
+              .toList();
+          expect(stripes, isNotEmpty, reason: '${cableType.name} missing weight stack stripe');
+          var sum = 0.0;
+          for (final s in stripes) {
+            sum += s.centroid.y;
+          }
+          return sum / stripes.length;
+        }
+
+        final rise = avgStripeY(f1) - avgStripeY(f0);
+        expect(rise, closeTo(0.34, 0.01),
+            reason: '${cableType.name} weight stack should rise +0.34 from rep=0 to rep=1 (got $rise)');
+      }
+    });
+
+    testWidgets('interactive 3D callout pins render cleanly at 360x640@1.25x & tap fires onMuscleTap',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      String? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(360, 640),
+              textScaler: TextScaler.linear(1.25),
+              disableAnimations: true,
+            ),
+            child: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(16),
+                child: AnatomyViewer3D.recovery(
+                  const {
+                    'CHEST': 28,
+                    'ABS': 52,
+                    'QUADS': 88,
+                    'SHOULDERS': 74,
+                  },
+                  height: 360,
+                  showCallouts: true,
+                  onMuscleTap: (m) => tapped = m,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Compute exact screen-space callout hit rects from the same camera & tap one!
+      final box = tester.getRect(find.byType(AnatomyViewer3D));
+      final cam = Camera3D(yaw: 0.0, pitch: 0.08, distance: 4.25);
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      final cache = <String, TextPainter>{};
+      final chestAnchor = MuscleMeshBuilder.anchorFor('CHEST');
+      final rects = Renderer3D.paintCalloutPins(
+        canvas,
+        box.size,
+        cam,
+        pins: [
+          CalloutPin3D(
+            muscleGroup: 'CHEST',
+            title: 'Pecho',
+            badge: '28%',
+            worldAnchor: chestAnchor.position,
+            worldNormal: chestAnchor.normal,
+            color: AppTheme.error,
+            priority: 2.5,
+          ),
+        ],
+        textPainterCache: cache,
+        topSafeInset: 46.0,
+        bottomSafeInset: 58.0,
+      );
+      rec.endRecording().dispose();
+      for (final tp in cache.values) {
+        tp.dispose();
+      }
+      expect(rects, hasLength(1));
+
+      // Tap right inside the callout pill rect -> callout-first hit-testing fires 'CHEST'!
+      await tester.tapAt(box.topLeft + rects.first.rect.center);
+      await tester.pump();
+      expect(tapped, 'CHEST');
+    });
+
+    testWidgets('rear & side orbit hit-testing hits posterior muscles AND wheel/pinch zoom mutates camera distance',
+        (tester) async {
+      String? tapped;
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: AnatomyViewer3D(
+            height: 380,
+            initialYaw: math.pi,
+            onMuscleTap: (m) => tapped = m,
+          ),
+        ),
+        disableAnimations: true,
+      ));
+      await tester.pumpAndSettle();
+
+      final box = tester.getRect(find.byType(AnatomyViewer3D));
+      final backCam = Camera3D(yaw: math.pi, pitch: 0.08, distance: 4.25);
+      final posteriorTargets = <String, Vec3>{
+        'LATS': const Vec3(0.158, 0.312, -0.174),
+        'GLUTES': const Vec3(0.098, -0.11, -0.204),
+        'HAMSTRINGS': const Vec3(0.118, -0.345, -0.146),
+        'CALVES': const Vec3(0.122, -0.715, -0.134),
+        'LOWER_BACK': const Vec3(0.054, 0.105, -0.164),
+        'TRICEPS': const Vec3(0.294, 0.335, -0.110),
+      };
+      for (final entry in posteriorTargets.entries) {
+        tapped = null;
+        final pt = backCam.project(entry.value, box.size)!.screen;
+        await tester.tapAt(box.topLeft + pt);
+        await tester.pump();
+        expect(tapped, entry.key, reason: 'Rear orbit tap missed ${entry.key}');
+      }
+
+      // Measure initial projected chest Y-distance via CustomPainter camera distance check:
+      // Scroll wheel IN (-360) must zoom camera closer (decrease distance), scroll OUT (+480) zooms farther!
+      final mouse = TestPointer(5, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(box.center));
+
+      // Before zoom: tapping chest at default distance (4.25) hits; zoom way in & verify hit shifts outward!
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: AnatomyViewer3D(
+            height: 380,
+            initialYaw: 0.0,
+            onMuscleTap: (m) => tapped = m,
+          ),
+        ),
+        disableAnimations: true,
+      ));
+      await tester.pumpAndSettle();
+
+      // At distance 4.25, upper chest edge is around y = 0.54. Zoom in heavily via wheel (-600 -> dist ≈ 2.75).
+      final farCam = Camera3D(yaw: 0.0, pitch: 0.08, distance: 4.25);
+      final zoomedInCam = Camera3D(yaw: 0.0, pitch: 0.08, distance: 2.75);
+      final zoomedShoulderScreen =
+          zoomedInCam.project(const Vec3(0.268, 0.525, 0.088), box.size)!.screen;
+      // Before zooming in, that outer screen point lies OUTSIDE the silhouette (misses)!
+      tapped = null;
+      await tester.tapAt(box.topLeft + zoomedShoulderScreen);
+      await tester.pump();
+      expect(tapped, isNull,
+          reason: 'Outer zoomed-in shoulder coordinate should miss before zooming in');
+
+      // Now scroll wheel IN (dy = -600 -> distance drops from 4.25 to 2.75)
+      await tester.sendEventToBinding(mouse.scroll(const Offset(0, -600)));
+      await tester.pump();
+      // Now tapping that exact outer coordinate HITS SHOULDERS -> proves camera distance mutated!
+      tapped = null;
+      await tester.tapAt(box.topLeft + zoomedShoulderScreen);
+      await tester.pump();
+      expect(tapped, 'SHOULDERS',
+          reason: 'Mouse wheel zoom-in must decrease camera distance and enlarge projected mannequin');
+
+      // Now pinch zoom OUT (two pointers moving closer -> scale < 1 -> distance increases back!)
+      final p1 = await tester.startGesture(box.center + const Offset(-70, 0), pointer: 31);
+      final p2 = await tester.startGesture(box.center + const Offset(70, 0), pointer: 32);
+      await tester.pump();
+      await p1.moveBy(const Offset(30, 0));
+      await p2.moveBy(const Offset(-30, 0));
+      await tester.pump();
+      await p1.up();
+      await p2.up();
+      await tester.pumpAndSettle();
+
+      // After zooming back out, farCam CHEST center still hits cleanly and outer zoomed point misses again!
+      tapped = null;
+      await tester.tapAt(box.topLeft + zoomedShoulderScreen);
+      await tester.pump();
+      expect(tapped, isNull, reason: 'Pinch zoom-out should restore smaller silhouette');
+      final chestPt = farCam.project(const Vec3(0.10, 0.425, 0.205), box.size)!.screen;
+      await tester.tapAt(box.topLeft + chestPt);
+      await tester.pump();
+      expect(tapped, 'CHEST');
+    });
+
+    test('X-Ray interior skeleton, joint torque rings & biomechanical guide rasterize within 60-frame budget', () async {
+      const renderer = Renderer3D();
+      const viewport = Size(340, 380);
+      final textCache = <String, TextPainter>{};
+
+      // Verify actual non-empty pixel rasterization of X-Ray skeleton + torque rings + depth plane
+      final sampleFrame = ExerciseRig3D.buildFrame(ExerciseAnimationType.squat, 0.48);
+      final sampleCam = Camera3D(yaw: 0.62, pitch: 0.18, distance: 4.45, target: const Vec3(0, -0.08, 0));
+      final rec0 = ui.PictureRecorder();
+      final c0 = Canvas(rec0);
+      final sorted0 = renderer.prepareFaces(
+        faces: sampleFrame.faces,
+        camera: sampleCam,
+        viewport: viewport,
+        xrayMode: true,
+      );
+      renderer.paintFaces(
+        c0,
+        viewport,
+        sorted0,
+        xrayMode: true,
+        collectHitPolygons: false,
+        onPaintXrayInterior: () => Renderer3D.paintXraySkeleton(
+          c0,
+          viewport,
+          sampleCam,
+          skeleton: sampleFrame.pose.toXraySkeleton,
+        ),
+      );
+      Renderer3D.paintBiomechanicalGuide(c0, viewport, sampleCam, guide: sampleFrame.guide!);
+      Renderer3D.paintJointTorqueRings(
+        c0,
+        viewport,
+        sampleCam,
+        joints: sampleFrame.torqueJoints,
+        textPainterCache: textCache,
+      );
+      final pic0 = rec0.endRecording();
+      final img0 = await pic0.toImage(viewport.width.toInt(), viewport.height.toInt());
+      final bytes0 = (await img0.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
+      img0.dispose();
+      pic0.dispose();
+      var lit = 0;
+      for (var i = 3; i < bytes0.length; i += 4) {
+        if (bytes0[i] > 10) lit++;
+      }
+      expect(lit, greaterThan(3000));
+
+      // 60-frame budget across X-Ray skeleton + torque rings + biomechanical guide + cable machine
+      final sw = Stopwatch()..start();
+      for (var i = 0; i < 60; i++) {
+        final t = i / 60.0;
+        final type = i < 30 ? ExerciseAnimationType.squat : ExerciseAnimationType.latPulldown;
+        final f = ExerciseRig3D.buildFrame(type, t);
+        final cam = Camera3D(yaw: 0.62 + 0.02 * i, pitch: 0.16, distance: 4.65);
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        final s = renderer.prepareFaces(faces: f.faces, camera: cam, viewport: viewport, xrayMode: true);
+        renderer.paintFaces(
+          c,
+          viewport,
+          s,
+          xrayMode: true,
+          collectHitPolygons: false,
+          onPaintXrayInterior: () => Renderer3D.paintXraySkeleton(
+            c,
+            viewport,
+            cam,
+            skeleton: f.pose.toXraySkeleton,
+          ),
+        );
+        if (f.guide != null) {
+          Renderer3D.paintBiomechanicalGuide(c, viewport, cam, guide: f.guide!);
+        }
+        Renderer3D.paintJointTorqueRings(
+          c,
+          viewport,
+          cam,
+          joints: f.torqueJoints,
+          textPainterCache: textCache,
+        );
+        rec.endRecording().dispose();
+      }
+      sw.stop();
+      for (final tp in textCache.values) {
+        tp.dispose();
+      }
+      expect(sw.elapsedMilliseconds, lessThan(2600),
+          reason: '60 X-Ray skeleton + torque + guide frames took ${sw.elapsedMilliseconds}ms');
+    });
+
+    testWidgets('ExerciseDemo3D live tempo clock, scrubbable slider & ambient fatigued pulse work cleanly',
+        (tester) async {
+      // 1. Full ExerciseDemo3D shows tempo digits & scrubbable Slider; compact PiP hides them cleanly.
+      await tester.pumpWidget(_wrapTestApp(
+        const SizedBox(
+          width: 360,
+          child: ExerciseDemo3D(
+            animationType: ExerciseAnimationType.inclineBenchPress,
+            height: 320,
+            autoPlay: true,
+          ),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('·'), findsNWidgets(3)); // 3·1·1·0 tempo separators
+
+      // Dragging slider pauses playback cleanly
+      await tester.drag(find.byType(Slider), const Offset(40, 0));
+      await tester.pump();
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+
+      // Compact PiP hides tempo & slider
+      await tester.pumpWidget(_wrapTestApp(
+        const SizedBox(
+          width: 220,
+          child: ExerciseDemo3D(
+            animationType: ExerciseAnimationType.inclineBenchPress,
+            height: 230,
+            autoPlay: false,
+            showControls: false,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsNothing);
+      expect(find.text('·'), findsNothing);
+
+      // 2. Ambient fatigued pulse ticks cleanly when enabled and disposes with zero leaks
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 340,
+          child: AnatomyViewer3D.recovery(
+            const {'CHEST': 20.0},
+            height: 320,
+            enableAmbientPulse: true,
+          ),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpWidget(_wrapTestApp(const SizedBox.shrink()));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('2D BodyMap covers LOWER_BACK + desktop hover & avatarMorphologyProvider updates cleanly',
+        (tester) async {
+      String? tapped2d;
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: BodyMap(
+            ranks: const {'CHEST': 'GOLD_2', 'BACK': 'PLATINUM_1', 'LOWER_BACK': 'DIAMOND'},
+            onMuscleTap: (m) => tapped2d = m,
+            height: 300,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Tap posterior view right on LOWER_BACK (design coords x=94, y=166 on right half)
+      final bodyRect = tester.getRect(find.byType(BodyMap));
+      final backRect = Rect.fromLTWH(
+        bodyRect.left + bodyRect.width * 0.5,
+        bodyRect.top,
+        bodyRect.width * 0.5,
+        bodyRect.height - 24,
+      );
+      final scale = (backRect.height / 400).clamp(0.0, backRect.width / 200);
+      final dx = (backRect.width - 200 * scale) / 2;
+      final lowerBackOffset = Offset(
+        backRect.left + dx + 94 * scale,
+        backRect.top + 166 * scale,
+      );
+
+      final mouse = TestPointer(7, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(lowerBackOffset));
+      await tester.pump();
+      await tester.tapAt(lowerBackOffset);
+      await tester.pump();
+      expect(tapped2d, 'LOWER_BACK');
+
+      // avatarMorphologyProvider transitions & persists cleanly through SafeStorage
+      final backing = _InMemoryMorphologyStorage();
+      final storage = SafeStorage(backing);
+      final container = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(storage),
+        ],
+      );
+      addTearDown(container.dispose);
+      expect(container.read(avatarMorphologyProvider), AvatarMorphology.athletic);
+      await container
+          .read(avatarMorphologyProvider.notifier)
+          .setMorphology(AvatarMorphology.hypertrophy);
+      expect(container.read(avatarMorphologyProvider), AvatarMorphology.hypertrophy);
+      expect(backing._data[AvatarMorphologyNotifier.storageKey], 'hypertrophy');
+
+      // Reloading in a fresh container restores persisted morphology from SafeStorage!
+      final reloaded = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(SafeStorage(backing)),
+        ],
+      );
+      addTearDown(reloaded.dispose);
+      reloaded.read(avatarMorphologyProvider);
+      await tester.pump();
+      expect(reloaded.read(avatarMorphologyProvider), AvatarMorphology.hypertrophy);
+
+      await reloaded
+          .read(avatarMorphologyProvider.notifier)
+          .setMorphology(AvatarMorphology.fitness);
+      expect(reloaded.read(avatarMorphologyProvider), AvatarMorphology.fitness);
+      expect(backing._data[AvatarMorphologyNotifier.storageKey], 'fitness');
+
+      // BodyMap CustomPainter deep-equality shouldRepaint: equal map -> false, changed map -> true
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: BodyMap(
+            ranks: Map<String, String>.from(const {'CHEST': 'GOLD_2'}),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final p1 = tester
+          .widgetList<CustomPaint>(find.descendant(
+            of: find.byType(BodyMap),
+            matching: find.byType(CustomPaint),
+          ))
+          .first
+          .painter!;
+
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: BodyMap(
+            ranks: Map<String, String>.from(const {'CHEST': 'GOLD_2'}),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final p2 = tester
+          .widgetList<CustomPaint>(find.descendant(
+            of: find.byType(BodyMap),
+            matching: find.byType(CustomPaint),
+          ))
+          .first
+          .painter!;
+      expect(p2.shouldRepaint(p1), isFalse);
+
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 360,
+          child: BodyMap(
+            ranks: Map<String, String>.from(const {'CHEST': 'DIAMOND'}),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final p3 = tester
+          .widgetList<CustomPaint>(find.descendant(
+            of: find.byType(BodyMap),
+            matching: find.byType(CustomPaint),
+          ))
+          .first
+          .painter!;
+      expect(p3.shouldRepaint(p2), isTrue);
+    });
+
+    testWidgets(
+      'AnatomyStudioScreen v4.0: morphology selector persists, mode switch preserves 3D state, Explore hides RecoveryLegend, 5 CORE cues & 27 presets',
+      (tester) async {
+        // 1. All 5 newly added CORE cues & updated hanging Elevación de Piernas cues exist
+        for (final key in const [
+          'Plancha Lateral',
+          'Dead Bug',
+          'Pallof Press',
+          'Bird Dog',
+          'Hollow Body Hold',
+          'Elevación de Piernas',
+        ]) {
+          expect(exerciseCues[key], isNotNull, reason: 'Missing cues for $key');
+          expect(exerciseCues[key]!.length, greaterThanOrEqualTo(3));
+        }
+        expect(
+          exerciseCues['Elevación de Piernas']!.first.toLowerCase(),
+          contains('barra'),
+          reason: 'Elevación de Piernas cues should align with hanging leg raise',
+        );
+
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final backing = _InMemoryMorphologyStorage();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStorageProvider.overrideWithValue(SafeStorage(backing)),
+              recoveryProvider.overrideWith(
+                (_) async => const Recovery(
+                  overall: 76,
+                  muscles: [
+                    MuscleRecovery(
+                      muscleGroup: 'CHEST',
+                      recovery: 32,
+                      status: 'FATIGUED',
+                      hoursUntilFresh: 24,
+                      recentSets: 10,
+                    ),
+                  ],
+                ),
+              ),
+              myRanksProvider.overrideWith(
+                (_) async => [
+                  UserRank(
+                    muscleGroup: 'CHEST',
+                    currentRank: 'GOLD_2',
+                    rankPoints: 1500,
+                    best1RM: 110,
+                    totalVolume: 15000,
+                  ),
+                ],
+              ),
+              allExercisesProvider.overrideWith(
+                (_) async => [
+                  Exercise(
+                    id: 1,
+                    name: 'Hip Thrust',
+                    muscleGroup: 'GLUTES',
+                    category: 'COMPOUND',
+                  ),
+                ],
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.darkTheme,
+              builder: (ctx, c) => MediaQuery(
+                data: MediaQuery.of(ctx).copyWith(
+                  disableAnimations: true,
+                  textScaler: const TextScaler.linear(1.25),
+                ),
+                child: c!,
+              ),
+              home: const AnatomyStudioScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 2. Morphology 3-pill selector updates AnatomyViewer3D & persists to SafeStorage
+        expect(find.text('Atleta'), findsOneWidget);
+        expect(find.text('Hipertrofia'), findsOneWidget);
+        expect(find.text('Fitness'), findsOneWidget);
+        expect(
+          tester.widget<AnatomyViewer3D>(find.byType(AnatomyViewer3D)).morphology,
+          AvatarMorphology.athletic,
+        );
+
+        final stateBefore = tester.state(find.byType(AnatomyViewer3D));
+        await tester.tap(find.text('Hipertrofia'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<AnatomyViewer3D>(find.byType(AnatomyViewer3D)).morphology,
+          AvatarMorphology.hypertrophy,
+        );
+        expect(backing._data[AvatarMorphologyNotifier.storageKey], 'hypertrophy');
+
+        // 3. Recovery mode shows RecoveryLegend; Explore mode hides it AND preserves 3D State (orbit!)
+        expect(find.byType(RecoveryLegend), findsOneWidget);
+        await tester.tap(find.byKey(const Key('anatomy_mode_ranks')));
+        await tester.pumpAndSettle();
+        expect(identical(tester.state(find.byType(AnatomyViewer3D)), stateBefore), isTrue,
+            reason: 'Switching Recuperación -> Rangos must preserve AnatomyViewer3D state/orbit');
+
+        await tester.tap(find.byKey(const Key('anatomy_mode_explore')));
+        await tester.pumpAndSettle();
+        expect(identical(tester.state(find.byType(AnatomyViewer3D)), stateBefore), isTrue,
+            reason: 'Switching Rangos -> Explorar must preserve AnatomyViewer3D state/orbit');
+        expect(find.byType(RecoveryLegend), findsNothing,
+            reason: 'RecoveryLegend must be hidden in Explorar mode');
+
+        // 3b. Selecting posterior muscle (BACK) keeps consistent yaw across Recuperación <-> Explorar!
+        await tester.ensureVisible(find.byKey(const Key('anatomy_muscle_chip_BACK')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('anatomy_muscle_chip_BACK')));
+        await tester.pumpAndSettle();
+        final yawInExplore =
+            tester.widget<AnatomyViewer3D>(find.byType(AnatomyViewer3D)).initialYaw;
+        expect(yawInExplore, closeTo(math.pi, 1e-6));
+        await tester.ensureVisible(find.byKey(const Key('anatomy_mode_recovery')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('anatomy_mode_recovery')));
+        await tester.pumpAndSettle();
+        expect(identical(tester.state(find.byType(AnatomyViewer3D)), stateBefore), isTrue);
+        expect(
+          tester.widget<AnatomyViewer3D>(find.byType(AnatomyViewer3D)).initialYaw,
+          closeTo(math.pi, 1e-6),
+          reason: 'Switching Explorar -> Recuperación with BACK selected must not snap yaw back to front',
+        );
+        final topScroll = tester.state<ScrollableState>(
+          find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first,
+        );
+        topScroll.position.jumpTo(0.0);
+        await tester.pumpAndSettle();
+
+        // 4. Tab 2 (Biomecánica 3D) exposes new v4.0 exercises with zero overflow
+        await tester.tap(find.text('Biomecánica 3D'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ExerciseDemo3D>(find.byType(ExerciseDemo3D)).morphology,
+          AvatarMorphology.hypertrophy,
+        );
+        await tester.enterText(find.byType(TextField), 'Face Pull');
+        await tester.pumpAndSettle();
+        expect(find.text('Face Pull'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test('LRU TextPainter caches stay strictly bounded & tight 120x120 torque rings never throw', () {
+      const viewport = Size(340, 380);
+      final cam = Camera3D(yaw: 0.62, pitch: 0.18, distance: 4.45, target: const Vec3(0, -0.08, 0));
+      final torqueCache = <String, TextPainter>{};
+      final calloutCache = <String, TextPainter>{};
+
+      // 1. 300 continuous contraction frames -> torqueCache must remain <= 64 (zero native leak!)
+      for (var i = 0; i < 300; i++) {
+        final t = i / 300.0;
+        final frame = ExerciseRig3D.buildFrame(ExerciseAnimationType.squat, t);
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        Renderer3D.paintJointTorqueRings(
+          c,
+          viewport,
+          cam,
+          joints: frame.torqueJoints,
+          textPainterCache: torqueCache,
+        );
+        rec.endRecording().dispose();
+      }
+      expect(torqueCache.length, lessThanOrEqualTo(64),
+          reason: 'Torque TextPainter cache grew unbounded: ${torqueCache.length}');
+
+      // Tight 120x120 viewport must clamp cleanly without ArgumentError!
+      final tightRec = ui.PictureRecorder();
+      final tightCanvas = Canvas(tightRec);
+      final squatMid = ExerciseRig3D.buildFrame(ExerciseAnimationType.squat, 0.5);
+      Renderer3D.paintJointTorqueRings(
+        tightCanvas,
+        const Size(120, 120),
+        cam,
+        joints: squatMid.torqueJoints,
+        textPainterCache: torqueCache,
+      );
+      tightRec.endRecording().dispose();
+
+      // 2. 150 dynamic callout badge/width mutations -> calloutCache stays <= 96
+      final chestAnchor = MuscleMeshBuilder.anchorFor('CHEST');
+      for (var i = 0; i < 150; i++) {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        Renderer3D.paintCalloutPins(
+          c,
+          Size(240 + (i % 120).toDouble(), 320),
+          Camera3D(yaw: 0.0, pitch: 0.08, distance: 4.25),
+          pins: [
+            CalloutPin3D(
+              muscleGroup: 'CHEST',
+              title: 'Pecho',
+              badge: '${i % 100}%',
+              worldAnchor: chestAnchor.position,
+              worldNormal: chestAnchor.normal,
+              color: Color(0xFF000000 | ((i * 997) & 0xFFFFFF)),
+            ),
+          ],
+          textPainterCache: calloutCache,
+        );
+        rec.endRecording().dispose();
+      }
+      expect(calloutCache.length, lessThanOrEqualTo(96),
+          reason: 'Callout TextPainter cache grew unbounded: ${calloutCache.length}');
+
+      for (final tp in torqueCache.values) {
+        tp.dispose();
+      }
+      for (final tp in calloutCache.values) {
+        tp.dispose();
+      }
+    });
+
+    test('callout pins never overlap or clip on narrow/short/zoomed viewports across full 360° orbit', () {
+      final cache = <String, TextPainter>{};
+      final all15Pins = [
+        for (final (idx, mg) in AnatomyMuscleGroups.all.indexed)
+          () {
+            final a = MuscleMeshBuilder.anchorFor(mg);
+            return CalloutPin3D(
+              muscleGroup: mg,
+              title: AnatomyMuscleGroups.label(mg),
+              badge: '${(idx * 7) % 100}%',
+              worldAnchor: a.position,
+              worldNormal: a.normal,
+              color: AppTheme.accent,
+              priority: 1.0 - idx * 0.04,
+            );
+          }(),
+      ];
+
+      for (final cfg in const [
+        (size: Size(240, 300), dist: 2.75, top: 46.0, bot: 58.0),
+        (size: Size(320, 170), dist: 4.25, top: 46.0, bot: 58.0),
+        (size: Size(180, 160), dist: 4.25, top: 12.0, bot: 14.0),
+      ]) {
+        for (var step = 0; step < 12; step++) {
+          final yaw = (step / 12) * math.pi * 2;
+          final cam = Camera3D(yaw: yaw, pitch: 0.08, distance: cfg.dist);
+          final rec = ui.PictureRecorder();
+          final canvas = Canvas(rec);
+          final rects = Renderer3D.paintCalloutPins(
+            canvas,
+            cfg.size,
+            cam,
+            pins: all15Pins,
+            textPainterCache: cache,
+            topSafeInset: cfg.top,
+            bottomSafeInset: cfg.bot,
+          );
+          rec.endRecording().dispose();
+
+          // No two callout pills may overlap each other, and all pills stay inside canvas bounds.
+          for (var i = 0; i < rects.length; i++) {
+            final rA = rects[i].rect.deflate(4.0); // remove hit inflation to check visual pill rect
+            expect(rA.left, greaterThanOrEqualTo(0.0));
+            expect(rA.right, lessThanOrEqualTo(cfg.size.width + 0.5));
+            expect(rA.top, greaterThanOrEqualTo(0.0));
+            expect(rA.bottom, lessThanOrEqualTo(cfg.size.height + 0.5));
+            for (var j = i + 1; j < rects.length; j++) {
+              final rB = rects[j].rect.deflate(4.0);
+              expect(
+                rA.overlaps(rB),
+                isFalse,
+                reason: 'Callout pills overlapped at size=${cfg.size}, yaw=$yaw: $rA vs $rB',
+              );
+            }
+          }
+        }
+      }
+      for (final tp in cache.values) {
+        tp.dispose();
+      }
+    });
+
+    test('detect() routes Spanish/English variants cleanly, cable gimbal guard keeps BICEPS continuous & morphology trajectories align', () {
+      // Spanish & English disambiguation regressions
+      expect(ExerciseAnimationType.detect('Press Banca Inclinado'), ExerciseAnimationType.inclineBenchPress);
+      expect(ExerciseAnimationType.detect('Press de Banca Inclinado'), ExerciseAnimationType.inclineBenchPress);
+      expect(ExerciseAnimationType.detect('Incline Chest Press'), ExerciseAnimationType.inclineBenchPress);
+      expect(ExerciseAnimationType.detect('Extensión de Tríceps en Polea'), ExerciseAnimationType.cableTricepPushdown);
+      expect(ExerciseAnimationType.detect('Tríceps en Polea con Cuerda'), ExerciseAnimationType.cableTricepPushdown);
+      expect(ExerciseAnimationType.detect('Cable Tricep Extension'), ExerciseAnimationType.cableTricepPushdown);
+      expect(ExerciseAnimationType.detect('Cruces de Poleas'), ExerciseAnimationType.cableChestFly);
+      expect(ExerciseAnimationType.detect('Pec Deck'), ExerciseAnimationType.cableChestFly);
+      expect(ExerciseAnimationType.detect('Pull-over en Polea'), ExerciseAnimationType.latPulldown);
+      expect(ExerciseAnimationType.detect('Hanging Knee Raise'), ExerciseAnimationType.hangingLegRaise);
+      expect(ExerciseAnimationType.detect('Elevaciones de Rodillas Colgado'), ExerciseAnimationType.hangingLegRaise);
+      expect(ExerciseAnimationType.detect('Hip Dips'), ExerciseAnimationType.corePlankCrunch);
+
+      // Upper-arm Gram-Schmidt gimbal guard keeps EACH arm's BICEPS normal continuous across ALL 27 exercises!
+      // (Test left arm separately so symmetric ±X biceps normals in cableChestFly don't cancel in a L+R sum.)
+      for (final type in ExerciseAnimationType.values) {
+        Vec3? prevLeftBiN;
+        for (var step = 0; step <= 20; step++) {
+          final f = ExerciseRig3D.buildFrame(type, step / 40.0);
+          var sumL = Vec3.zero;
+          for (final face in f.faces) {
+            if (face.muscleGroup == 'BICEPS' && face.centroid.x >= 0) {
+              sumL = sumL + face.normal;
+            }
+          }
+          final avgL = sumL.normalized();
+          if (prevLeftBiN != null) {
+            expect(avgL.dot(prevLeftBiN), greaterThan(0.75),
+                reason: '${type.name} left BICEPS normal snapped at step=$step');
+          }
+          prevLeftBiN = avgL;
+        }
+      }
+
+      // Concentric-first movements with topPause == 0 (shrugs 2-2-1-0, hangingLegRaise 2-1-2-0)
+      // highlight non-zero pause slot (1) at peak hold instead of 0-second slot (3).
+      final shrugPeak = ExerciseRig3D.buildFrame(ExerciseAnimationType.shrugs, 0.48);
+      expect(shrugPeak.tempo.formatted, '2·2·1·0');
+      expect(shrugPeak.activeTempoSlot, 1);
+      final latPeak = ExerciseRig3D.buildFrame(ExerciseAnimationType.latPulldown, 0.48);
+      expect(latPeak.tempo.formatted, '2·1·1·1');
+      expect(latPeak.activeTempoSlot, 3);
+
+      // Morphology-aware trajectoryPath tracks hypertrophy widened bicepCurl hand!
+      final athTraj = ExerciseRig3D.trajectoryPath(
+        ExerciseAnimationType.bicepCurl,
+        morphology: AvatarMorphology.athletic,
+      );
+      final hypTraj = ExerciseRig3D.trajectoryPath(
+        ExerciseAnimationType.bicepCurl,
+        morphology: AvatarMorphology.hypertrophy,
+      );
+      final hypStartHand = ExerciseRig3D.buildFrame(
+        ExerciseAnimationType.bicepCurl,
+        0.0,
+        morphology: AvatarMorphology.hypertrophy,
+      ).pose.leftHand;
+      expect(hypTraj.first.distanceTo(hypStartHand), lessThan(1e-4));
+      expect(hypTraj.first.x, greaterThan(athTraj.first.x + 0.01));
+
+      // All 15 muscle surface anchors hit-test cleanly across ALL 3 morphologies (45 checks)
+      const renderer = Renderer3D();
+      const viewport = Size(360, 420);
+      final frontCam = Camera3D(yaw: 0.0, pitch: 0.06, distance: 4.25);
+      final backCam = Camera3D(yaw: math.pi, pitch: 0.06, distance: 4.25);
+      for (final morph in AvatarMorphology.values) {
+        final faces = MuscleMeshBuilder.build(morphology: morph);
+        for (final mg in AnatomyMuscleGroups.all) {
+          final anchor = MuscleMeshBuilder.anchorFor(mg, morphology: morph);
+          final cam = anchor.normal.z >= 0 ? frontCam : backCam;
+          final pt = cam.project(anchor.position - anchor.normal * 0.012, viewport)!.screen;
+          expect(
+            renderer.hitTestScene(point: pt, faces: faces, camera: cam, viewport: viewport),
+            mg,
+            reason: '${morph.name} anchor hit-test failed for $mg',
+          );
+        }
+      }
+    });
+
+    test('AvatarMorphologyNotifier._load() never overwrites earlier user setMorphology() selection', () async {
+      final delayed = _DelayedMorphologyStorage();
+      final container = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(SafeStorage(delayed)),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Trigger provider construction (_load() is now in-flight awaiting delayed.readCompleter)
+      expect(container.read(avatarMorphologyProvider), AvatarMorphology.athletic);
+
+      // User explicitly selects hypertrophy BEFORE slow storage read returns stale 'fitness'
+      await container
+          .read(avatarMorphologyProvider.notifier)
+          .setMorphology(AvatarMorphology.hypertrophy);
+      expect(container.read(avatarMorphologyProvider), AvatarMorphology.hypertrophy);
+
+      // Now stale read completes -> must NOT clobber user's hypertrophy choice!
+      delayed.readCompleter.complete('fitness');
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(avatarMorphologyProvider), AvatarMorphology.hypertrophy);
+
+      // Also verify selecting the default ('athletic') before slow _load() finishes wins too!
+      final delayed2 = _DelayedMorphologyStorage();
+      final container2 = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(SafeStorage(delayed2)),
+        ],
+      );
+      addTearDown(container2.dispose);
+      container2.read(avatarMorphologyProvider);
+      await container2
+          .read(avatarMorphologyProvider.notifier)
+          .setMorphology(AvatarMorphology.athletic);
+      delayed2.readCompleter.complete('fitness');
+      await Future<void>.delayed(Duration.zero);
+      expect(container2.read(avatarMorphologyProvider), AvatarMorphology.athletic);
+    });
+
+    testWidgets('AnatomyViewer3D repaints when only callout badges change & supports compact showCallouts',
+        (tester) async {
+      await tester.pumpWidget(_wrapTestApp(
+        const SizedBox(
+          width: 340,
+          child: AnatomyViewer3D(
+            height: 320,
+            muscleColors: {'CHEST': AppTheme.accent},
+            showCallouts: true,
+            muscleCalloutBadges: {'CHEST': '80%'},
+          ),
+        ),
+        disableAnimations: true,
+      ));
+      await tester.pumpAndSettle();
+      final painter1 = tester
+          .widget<CustomPaint>(find.descendant(
+            of: find.byType(AnatomyViewer3D),
+            matching: find.byType(CustomPaint),
+          ))
+          .painter!;
+
+      // Update ONLY muscleCalloutBadges (same colors/intensity/selection) -> must trigger repaint!
+      await tester.pumpWidget(_wrapTestApp(
+        const SizedBox(
+          width: 340,
+          child: AnatomyViewer3D(
+            height: 320,
+            muscleColors: {'CHEST': AppTheme.accent},
+            showCallouts: true,
+            muscleCalloutBadges: {'CHEST': '95%'},
+          ),
+        ),
+        disableAnimations: true,
+      ));
+      await tester.pumpAndSettle();
+      final painter2 = tester
+          .widget<CustomPaint>(find.descendant(
+            of: find.byType(AnatomyViewer3D),
+            matching: find.byType(CustomPaint),
+          ))
+          .painter!;
+      expect(painter2.shouldRepaint(painter1), isTrue,
+          reason: 'Updating muscleCalloutBadges must trigger CustomPainter repaint');
+
+      // Explicit compact: true + showCallouts: true renders cleanly with zero error
+      await tester.pumpWidget(_wrapTestApp(
+        SizedBox(
+          width: 200,
+          child: AnatomyViewer3D.recovery(
+            const {'CHEST': 30, 'ABS': 75, 'QUADS': 90},
+            height: 180,
+            compact: true,
+            showCallouts: true,
+          ),
+        ),
+        disableAnimations: true,
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

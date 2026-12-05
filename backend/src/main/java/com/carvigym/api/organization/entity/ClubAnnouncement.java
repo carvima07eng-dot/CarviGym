@@ -41,6 +41,27 @@ public class ClubAnnouncement {
     @Column(nullable = false)
     private Boolean pinned = false;
 
+    @Builder.Default
+    @Column(name = "audience_scope", nullable = false, length = 24)
+    private String audienceScope = "ALL";
+
+    @Column(name = "target_department", length = 80)
+    private String targetDepartment;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "target_coach_user_id")
+    private User targetCoach;
+
+    @Builder.Default
+    @Column(nullable = false, length = 16)
+    private String priority = "NORMAL";
+
+    @Column(name = "expires_at")
+    private LocalDateTime expiresAt;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
+
+    @Column(name = "updated_at")
+    private LocalDateTime updatedAt;
 }

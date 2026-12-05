@@ -21,7 +21,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // A missing key file keeps the coach unconfigured whatever is on this machine
-@SpringBootTest(properties = "carvigym.coach.key-file=target/no-coach-key.txt")
+@SpringBootTest(properties = {
+        "carvigym.coach.key-file=target/no-coach-key.txt",
+        "upload.dir=target/test-uploads-apiflow"
+})
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
@@ -228,10 +231,12 @@ class ApiFlowIntegrationTest {
         assertThat(status.get("configured").asBoolean()).isFalse();
         assertThat(status.get("provider").asText()).isEqualTo("api.groq.com");
 
-        JsonNode error = call(post("/api/coach/messages"), token, Map.of("content", "Hola"), 503);
-        assertThat(error.get("error").asText()).contains("Groq");
+        // v4.0 zero-config LocalAthleteCoach answers chat immediately without cloud key; LLM routine still requires key
+        JsonNode localReply = call(post("/api/coach/messages"), token, Map.of("content", "Hola"), 200);
+        assertThat(localReply.get("source").asText()).isEqualTo("LOCAL_ATHLETE_ENGINE");
+        assertThat(localReply.get("content").asText()).isNotBlank();
         call(post("/api/coach/routine"), token, Map.of("goal", "torso"), 503);
-        assertThat(call(get("/api/coach/messages"), token, null, 200).size()).isZero();
+        assertThat(call(get("/api/coach/messages"), token, null, 200).size()).isEqualTo(2);
     }
 
     @Test
@@ -328,15 +333,19 @@ class ApiFlowIntegrationTest {
 
     @Test
     void logoutClosesOnlyThatDevice() throws Exception {
-        String phone = register("ana").get("refreshToken").asText();
+        String phone1 = register("ana").get("refreshToken").asText();
         String pc = call(post("/api/auth/login"), null,
                 Map.of("username", "ana", "password", "Secret123!"), 200).get("refreshToken").asText();
 
-        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 200);
-        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 200);
-        call(post("/api/auth/logout"), null, Map.of("refreshToken", phone), 204);
+        String phone2 = call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone1), 200)
+                .get("refreshToken").asText();
+        assertThat(phone2).isNotEqualTo(phone1);
+        String phone3 = call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone2), 200)
+                .get("refreshToken").asText();
+        assertThat(phone3).isNotEqualTo(phone2);
+        call(post("/api/auth/logout"), null, Map.of("refreshToken", phone3), 204);
 
-        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone), 401);
+        call(post("/api/auth/refresh"), null, Map.of("refreshToken", phone3), 401);
         call(post("/api/auth/refresh"), null, Map.of("refreshToken", pc), 200);
         call(post("/api/auth/logout"), null, null, 204);
     }
@@ -373,7 +382,10 @@ class ApiFlowIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isBadRequest());
 
-        byte[] validPng = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
+        java.io.ByteArrayOutputStream pngOut = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(
+                new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", pngOut);
+        byte[] validPng = pngOut.toByteArray();
         MockMultipartFile file = new MockMultipartFile("file", "avatar.html", "image/png", validPng);
 
         String response = mvc.perform(multipart("/api/users/me/avatar").file(file)
@@ -405,15 +417,17 @@ class ApiFlowIntegrationTest {
         call(post("/api/social/posts/" + friendsOnlyPostId + "/like"), carlosToken, null, 403);
         call(get("/api/social/posts/" + friendsOnlyPostId + "/comments"), carlosToken, null, 403);
 
-        // Friend request reject -> cannot re-accept rejected -> resend -> accept
+        // Friend request reject -> cannot re-accept rejected -> 7-day anti-harassment cooldown (429) -> reverse invite -> accept
         call(post("/api/friends/request/" + anaId), beaToken, null, 201);
         long firstReqId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
         call(post("/api/friends/requests/" + firstReqId + "/reject"), anaToken, null, 204);
         call(post("/api/friends/requests/" + firstReqId + "/accept"), anaToken, null, 400);
+        call(post("/api/friends/request/" + anaId), beaToken, null, 429);
 
-        call(post("/api/friends/request/" + anaId), beaToken, null, 201);
-        long secondReqId = call(get("/api/friends/requests"), anaToken, null, 200).get(0).get("id").asLong();
-        call(post("/api/friends/requests/" + secondReqId + "/accept"), anaToken, null, 204);
+        long beaId = bea.get("userId").asLong();
+        call(post("/api/friends/request/" + beaId), anaToken, null, 201);
+        long secondReqId = call(get("/api/friends/requests"), beaToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + secondReqId + "/accept"), beaToken, null, 204);
 
         // Now Bea is a real friend and sees the post in /feed/friends, likes and comments
         JsonNode friendsFeed = call(get("/api/social/feed/friends"), beaToken, null, 200);
@@ -496,7 +510,7 @@ class ApiFlowIntegrationTest {
 
     @Test
     void protectedEndpointsRequireToken() throws Exception {
-        mvc.perform(get("/api/users/me")).andExpect(status().is4xxClientError());
+        mvc.perform(get("/api/users/me")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/exercises")).andExpect(status().isOk());
     }
 

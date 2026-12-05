@@ -47,8 +47,7 @@ class CompareScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Duelo 3D', maxLines: 1, overflow: TextOverflow.ellipsis)),
-      body: ResponsiveContainer(
-        maxWidth: 960,
+      body: HeroAtmosphere(
         child: switch ((me, other, myRanks, theirRanks)) {
           (
             AsyncData(value: final a),
@@ -64,16 +63,22 @@ class CompareScreen extends ConsumerWidget {
             ),
           (final m, final o, final r1, final r2)
               when m.hasError || o.hasError || r1.hasError || r2.hasError =>
-            ErrorState(
-              apiErrorMessage(m.error ?? o.error ?? r1.error ?? r2.error!),
-              onRetry: () {
-                ref.invalidate(myProfileProvider);
-                ref.invalidate(userProfileProvider(userId));
-                ref.invalidate(myRanksProvider);
-                ref.invalidate(_opponentRanksProvider(userId));
-              },
+            ResponsiveContainer(
+              maxWidth: 960,
+              child: ErrorState(
+                apiErrorMessage(m.error ?? o.error ?? r1.error ?? r2.error!),
+                onRetry: () {
+                  ref.invalidate(myProfileProvider);
+                  ref.invalidate(userProfileProvider(userId));
+                  ref.invalidate(myRanksProvider);
+                  ref.invalidate(_opponentRanksProvider(userId));
+                },
+              ),
             ),
-          _ => const ListCardsSkeleton(count: 6, height: 92),
+          _ => const ResponsiveContainer(
+              maxWidth: 960,
+              child: ListCardsSkeleton(count: 6, height: 92),
+            ),
         },
       ),
     );
@@ -129,6 +134,12 @@ class _DuelView extends StatelessWidget {
       } else {
         duelColors[norm] = _tieSlate;
         duelIntensity[norm] = pa > 0 ? 0.36 : 0.28;
+      }
+    }
+    if (duelColors.containsKey('BACK') && !duelColors.containsKey('LOWER_BACK')) {
+      duelColors['LOWER_BACK'] = duelColors['BACK']!;
+      if (duelIntensity.containsKey('BACK')) {
+        duelIntensity['LOWER_BACK'] = duelIntensity['BACK']!;
       }
     }
 
@@ -197,7 +208,7 @@ class _DuelView extends StatelessWidget {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Tu simetría',
+                  'Simetría comparada',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
@@ -223,7 +234,13 @@ class _DuelView extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          SymmetryRadar(ranks: mine, size: 220),
+          SymmetryRadar(
+            ranks: mine,
+            compareRanks: theirs,
+            primaryLabel: 'Tú',
+            compareLabel: other.name,
+            size: 220,
+          ),
           const SizedBox(height: 8),
           Text(
             mine.isNotEmpty
@@ -242,78 +259,86 @@ class _DuelView extends StatelessWidget {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
       children: [
-        AppCard(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color.lerp(AppTheme.card, brand.primary, 0.24)!,
-              Color.lerp(AppTheme.card, AppTheme.hot, 0.22)!,
-            ],
-          ),
-          glow: brand.primary,
-          child: Row(
+        ResponsiveContainer(
+          maxWidth: 960,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: _Fighter(
-                  user: me,
-                  label: 'Tú',
-                  crown: myWins > theirWins,
-                  disableAnimations: disableAnimations,
+              AppCard(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(AppTheme.card, brand.primary, 0.24)!,
+                    Color.lerp(AppTheme.card, AppTheme.hot, 0.22)!,
+                  ],
+                ),
+                glow: brand.primary,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _Fighter(
+                        user: me,
+                        label: 'Tú',
+                        crown: myWins > theirWins,
+                        disableAnimations: disableAnimations,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: disableAnimations
+                            ? scoreColumn
+                            : scoreColumn.animate().scale(duration: 500.ms, curve: Curves.elasticOut),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _Fighter(
+                        user: other,
+                        label: other.name,
+                        crown: theirWins > myWins,
+                        disableAnimations: disableAnimations,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: disableAnimations
-                      ? scoreColumn
-                      : scoreColumn.animate().scale(duration: 500.ms, curve: Curves.elasticOut),
+              if (isWide)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: duelMapCard),
+                    const SizedBox(width: 14),
+                    Expanded(flex: 5, child: symmetryCard),
+                  ],
+                )
+              else ...[
+                duelMapCard,
+                symmetryCard,
+              ],
+              if (muscles.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 16),
+                  child: EmptyState(
+                    icon: Icons.sports_mma_rounded,
+                    title: 'Aún no hay nada que comparar',
+                    message:
+                        'Cuando alguno de los dos entrene, aparecerá aquí el duelo músculo a músculo.',
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _Fighter(
-                  user: other,
-                  label: other.name,
-                  crown: theirWins > myWins,
-                  disableAnimations: disableAnimations,
-                ),
-              ),
+              for (final (i, m) in muscles.indexed)
+                if (disableAnimations)
+                  _MuscleRow(muscle: m, mine: a[m], theirs: b[m])
+                else
+                  _MuscleRow(muscle: m, mine: a[m], theirs: b[m])
+                      .animate()
+                      .fadeIn(delay: (40 * i.clamp(0, 10)).ms)
+                      .slideY(begin: 0.1),
             ],
           ),
         ),
-        if (isWide)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(flex: 6, child: duelMapCard),
-              const SizedBox(width: 14),
-              Expanded(flex: 5, child: symmetryCard),
-            ],
-          )
-        else ...[
-          duelMapCard,
-          symmetryCard,
-        ],
-        if (muscles.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 16),
-            child: EmptyState(
-              icon: Icons.sports_mma_rounded,
-              title: 'Aún no hay nada que comparar',
-              message:
-                  'Cuando alguno de los dos entrene, aparecerá aquí el duelo músculo a músculo.',
-            ),
-          ),
-        for (final (i, m) in muscles.indexed)
-          if (disableAnimations)
-            _MuscleRow(muscle: m, mine: a[m], theirs: b[m])
-          else
-            _MuscleRow(muscle: m, mine: a[m], theirs: b[m])
-                .animate()
-                .fadeIn(delay: (40 * i.clamp(0, 10)).ms)
-                .slideY(begin: 0.1),
       ],
     );
   }

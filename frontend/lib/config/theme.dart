@@ -282,6 +282,13 @@ class BrandTheme extends ThemeExtension<BrandTheme> {
   static BrandTheme of(BuildContext context) =>
       Theme.of(context).extension<BrandTheme>() ?? defaultBrand;
 
+  /// WCAG AA (>= 4.5:1) legible text/link variant of [primary] on obsidian cards.
+  Color get primaryText => ensureDarkSurfaceLegibility(
+        primary.withValues(alpha: 1.0),
+        surface: AppTheme.cardHigh,
+        minContrast: 4.5,
+      );
+
   @override
   BrandTheme copyWith({
     Color? primary,
@@ -370,6 +377,9 @@ class AppTheme {
   static const Color textPrimary = Color(0xFFF5F6FA);
   static const Color textSecondary = Color(0xFF9A9BB5);
   static const Color textMuted = Color(0xFF6B6C85);
+
+  /// WCAG AA muted text color: 4.92:1 on [cardHigh], 5.49:1 on [card], 5.90:1 on [surface].
+  static const Color textMutedAccessible = Color(0xFF8E90AC);
 
   static const String fontBody = 'Poppins';
   static const String fontDisplay = 'BarlowCondensed';
@@ -648,6 +658,8 @@ class AppTheme {
       pageTransitionsTheme: const PageTransitionsTheme(builders: {
         TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
         TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.macOS: FadeForwardsPageTransitionsBuilder(),
       }),
       extensions: <ThemeExtension<dynamic>>[effectiveBrand],
     );

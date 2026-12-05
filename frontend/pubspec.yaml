@@ -1,7 +1,7 @@
 name: carvigym
 description: CarviGym - Tu compañero de entrenamiento
 publish_to: 'none'
-version: 3.0.0+6
+version: 4.0.0+7
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -21,7 +21,6 @@ dependencies:
   intl: ^0.20.3
   stomp_dart_client: ^2.0.0
   timeago: ^3.6.1
-  shimmer: ^3.0.0
   flutter_animate: ^4.5.0
   confetti: ^0.8.0
   qr_flutter: ^4.1.0

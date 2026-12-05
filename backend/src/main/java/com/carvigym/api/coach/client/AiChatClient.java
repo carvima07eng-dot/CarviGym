@@ -2,7 +2,9 @@ package com.carvigym.api.coach.client;
 
 import com.carvigym.api.coach.CoachUnavailableException;
 import com.carvigym.api.common.exception.BadRequestException;
+import com.carvigym.api.config.SecureFilePermissions;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -14,22 +16,29 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
  * Minimal client for any OpenAI-compatible chat completions API. Defaults to Groq's free tier;
- * provides a dedicated low-latency client/model path for live Spotter voice interactions.
+ * provides a dedicated low-latency client/model path for live Spotter voice interactions (1.5s/3.2s)
+ * and real-time SSE token streaming.
  */
 @Component
 @Slf4j
@@ -42,12 +51,18 @@ public class AiChatClient {
 
     public record ChatMessage(String role, String content) {}
 
+    private record CachedFileKey(String value, FileTime mtime, long size) {}
+
     private final String baseUrl;
     private final String model;
     private final String spotterModel;
     private final Path keyFile;
     private final RestClient http;
     private final RestClient spotterHttp;
+    private final HttpClient streamingHttp;
+    private final ObjectMapper json = new ObjectMapper();
+
+    private volatile CachedFileKey cachedFileKey;
 
     public AiChatClient(@Value("${carvigym.coach.base-url:https://api.groq.com/openai/v1}") String baseUrl,
                         @Value("${carvigym.coach.model:openai/gpt-oss-120b}") String model,
@@ -64,9 +79,13 @@ public class AiChatClient {
         this.http = RestClient.builder().requestFactory(factory).build();
 
         SimpleClientHttpRequestFactory fastFactory = new SimpleClientHttpRequestFactory();
-        fastFactory.setConnectTimeout(Duration.ofSeconds(2));
-        fastFactory.setReadTimeout(Duration.ofSeconds(4));
+        fastFactory.setConnectTimeout(Duration.ofMillis(1500));
+        fastFactory.setReadTimeout(Duration.ofMillis(3200));
         this.spotterHttp = RestClient.builder().requestFactory(fastFactory).build();
+
+        this.streamingHttp = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
     }
 
     Optional<String> apiKey() {
@@ -76,8 +95,17 @@ public class AiChatClient {
         }
         try {
             if (Files.isRegularFile(keyFile)) {
-                String value = Files.readString(keyFile).trim();
+                FileTime mtime = Files.getLastModifiedTime(keyFile);
+                long size = Files.size(keyFile);
+                CachedFileKey snapshot = this.cachedFileKey;
+                if (snapshot != null && snapshot.size() == size && snapshot.mtime().equals(mtime)) {
+                    return snapshot.value().isEmpty() ? Optional.empty() : Optional.of(snapshot.value());
+                }
+                String value = Files.readString(keyFile, StandardCharsets.UTF_8).trim();
+                this.cachedFileKey = new CachedFileKey(value, mtime, size);
                 if (!value.isEmpty()) return Optional.of(value);
+            } else {
+                this.cachedFileKey = null;
             }
         } catch (IOException e) {
             log.warn("No se pudo leer el archivo de la API key del coach: {}", e.getMessage());
@@ -106,7 +134,7 @@ public class AiChatClient {
         return keyFile;
     }
 
-    /** Checks the key against the provider and, if it works, stores it in the key file. */
+    /** Checks the key against the provider and, if it works, stores it with owner-only OS permissions. */
     public void saveKey(String key) {
         String trimmed = key == null ? "" : key.trim();
         if (!VALID_KEY_PATTERN.matcher(trimmed).matches()) {
@@ -131,26 +159,13 @@ public class AiChatClient {
         } catch (RestClientException e) {
             throw new CoachUnavailableException("Respuesta inesperada del proveedor de IA al comprobar la clave.");
         }
-        Path tmp = null;
         try {
-            Path abs = keyFile.toAbsolutePath();
-            Path parent = abs.getParent();
-            Files.createDirectories(parent);
-            tmp = Files.createTempFile(parent, "coach-key-", ".tmp");
-            Files.writeString(tmp, trimmed + System.lineSeparator());
-            try {
-                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
-            } catch (UnsupportedOperationException ignored) {
-                // Windows uses profile ACLs instead of POSIX permissions
-            }
-            Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
-            tmp = null;
+            Path abs = keyFile.toAbsolutePath().normalize();
+            SecureFilePermissions.writeRestrictedAtomically(abs, trimmed + System.lineSeparator());
+            FileTime mtime = Files.getLastModifiedTime(abs);
+            long size = Files.size(abs);
+            this.cachedFileKey = new CachedFileKey(trimmed, mtime, size);
         } catch (IOException e) {
-            if (tmp != null) {
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException ignored) {}
-            }
             log.error("No se pudo guardar la API key del coach en {}", keyFile, e);
             throw new CoachUnavailableException("No se pudo guardar la clave en el servidor");
         }
@@ -162,15 +177,104 @@ public class AiChatClient {
         return doComplete(http, model, messages, jsonOutput, maxTokens);
     }
 
-    /** Low-latency completion for live Spotter voice feedback (2s connect / 4s read timeout). */
+    /** Low-latency completion for live Spotter voice feedback (1.5s connect / 3.2s read timeout). */
     public String completeFast(List<ChatMessage> messages, int maxTokens) {
         return doComplete(spotterHttp, spotterModel, messages, false, maxTokens);
     }
 
-    private String doComplete(RestClient client, String targetModel, List<ChatMessage> messages,
-                              boolean jsonOutput, int maxTokens) {
+    /**
+     * Streams chat completion deltas via OpenAI-compatible SSE (`stream: true`).
+     * Falls back transparently if the server returns a non-SSE JSON response (e.g. test stubs).
+     */
+    public String streamComplete(List<ChatMessage> messages, int maxTokens, Consumer<String> onToken) {
         String key = apiKey().orElseThrow(() -> new CoachUnavailableException(NOT_CONFIGURED));
 
+        Map<String, Object> body = buildRequestBody(model, messages, false, maxTokens);
+        body.put("stream", true);
+
+        try {
+            String payload = json.writeValueAsString(body);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/chat/completions"))
+                    .timeout(Duration.ofSeconds(60))
+                    .header("Authorization", "Bearer " + key)
+                    .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                    .header("Accept", "text/event-stream, application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<java.io.InputStream> response =
+                    streamingHttp.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (java.io.InputStream bodyStream = response.body()) {
+                int status = response.statusCode();
+                if (status == 401 || status == 403) {
+                    throw new CoachUnavailableException("La API key del coach no es válida. Revisa la configuración.");
+                }
+                if (status == 429) {
+                    throw new CoachUnavailableException(
+                            "Has llegado al límite gratuito de la IA por ahora. Prueba de nuevo en un minuto.");
+                }
+                if (status >= 400) {
+                    throw new CoachUnavailableException("El servicio de IA rechazó la petición (" + status + ").");
+                }
+
+                String contentType = response.headers().firstValue("Content-Type").orElse("");
+                if (contentType.contains("application/json")) {
+                    JsonNode root = json.readTree(bodyStream);
+                    String full = root.path("choices").path(0).path("message").path("content").asText("").trim();
+                    if (full.isBlank()) {
+                        throw new CoachUnavailableException("El coach no ha podido responder. Inténtalo de nuevo.");
+                    }
+                    emitChunked(full, onToken);
+                    return full;
+                }
+
+                StringBuilder full = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(bodyStream, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if (data.isEmpty() || "[DONE]".equals(data)) {
+                            if ("[DONE]".equals(data)) break;
+                            continue;
+                        }
+                        JsonNode chunk = json.readTree(data);
+                        String token = chunk.path("choices").path(0).path("delta").path("content").asText("");
+                        if (!token.isEmpty()) {
+                            full.append(token);
+                            if (onToken != null) onToken.accept(token);
+                        }
+                    }
+                }
+                String result = full.toString().trim();
+                if (result.isBlank()) {
+                    throw new CoachUnavailableException("El coach no devolvió contenido.");
+                }
+                return result;
+            }
+        } catch (CoachUnavailableException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CoachUnavailableException("Conexión interrumpida con el servicio de IA.");
+        } catch (Exception e) {
+            log.warn("Error en streaming de IA: {}", e.getMessage());
+            throw new CoachUnavailableException("El servicio de IA no responde en streaming ahora mismo.");
+        }
+    }
+
+    public static void emitChunked(String text, Consumer<String> onToken) {
+        if (onToken == null || text == null || text.isEmpty()) return;
+        int chunkSize = 24;
+        for (int i = 0; i < text.length(); i += chunkSize) {
+            onToken.accept(text.substring(i, Math.min(text.length(), i + chunkSize)));
+        }
+    }
+
+    private Map<String, Object> buildRequestBody(String targetModel, List<ChatMessage> messages,
+                                                 boolean jsonOutput, int maxTokens) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", targetModel);
         body.put("messages", messages);
@@ -181,6 +285,13 @@ public class AiChatClient {
             body.put("include_reasoning", false);
         }
         if (jsonOutput) body.put("response_format", Map.of("type", "json_object"));
+        return body;
+    }
+
+    private String doComplete(RestClient client, String targetModel, List<ChatMessage> messages,
+                              boolean jsonOutput, int maxTokens) {
+        String key = apiKey().orElseThrow(() -> new CoachUnavailableException(NOT_CONFIGURED));
+        Map<String, Object> body = buildRequestBody(targetModel, messages, jsonOutput, maxTokens);
 
         try {
             JsonNode response = client.post()

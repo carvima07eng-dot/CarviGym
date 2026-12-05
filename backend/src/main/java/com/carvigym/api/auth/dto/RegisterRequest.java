@@ -21,7 +21,9 @@ public class RegisterRequest {
     private String email;
 
     @NotBlank(message = "La contraseña es obligatoria")
-    @Size(min = 6, max = 72, message = "La contraseña debe tener entre 6 y 72 caracteres")
+    @Size(min = 8, max = 72, message = "La contraseña debe tener entre 8 y 72 caracteres")
+    @Pattern(regexp = "^(?=.*\\p{L})(?=.*\\d).{8,72}$",
+            message = "La contraseña debe contener al menos una letra y un número")
     private String password;
 
     @Size(max = 50)

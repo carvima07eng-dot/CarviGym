@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../config/leagues.dart';
 import '../../config/theme.dart';
 import '../../models/progress.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/progress_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../widgets/common/avatar_widget.dart';
@@ -27,17 +28,26 @@ class LeagueScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final brand = BrandTheme.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final myId = ref.watch(currentUserIdProvider);
     final table = ref.watch(leagueProvider);
     final progress = ref.watch(progressProvider).valueOrNull;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Liga semanal', maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
-      body: ResponsiveContainer(
-        maxWidth: 960,
+      body: HeroAtmosphere(
         child: table.when(
-          loading: () => const ListCardsSkeleton(count: 5, height: 80),
-          error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(leagueProvider)),
+          loading: () => const ResponsiveContainer(
+            maxWidth: 960,
+            child: ListCardsSkeleton(count: 5, height: 80),
+          ),
+          error: (e, _) => ResponsiveContainer(
+            maxWidth: 960,
+            child: ErrorState(
+              apiErrorMessage(e),
+              onRetry: () => ref.invalidate(leagueProvider),
+            ),
+          ),
           data: (t) {
             final style = leagueStyle(t.league);
             return RefreshIndicator(
@@ -53,22 +63,39 @@ class LeagueScreen extends ConsumerWidget {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 120),
                 children: [
-                _LeagueHeader(table: t, style: style),
-                const SizedBox(height: 18),
-                _Ladder(current: t.league),
-                if (progress != null) ...[
-                  const SizedBox(height: 18),
-                  _LevelCard(progress: progress),
+                  ResponsiveContainer(
+                    maxWidth: 960,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _LeagueHeader(table: t, style: style),
+                        const SizedBox(height: 18),
+                        _Ladder(current: t.league),
+                        if (progress != null) ...[
+                          const SizedBox(height: 18),
+                          _LevelCard(progress: progress),
+                        ],
+                        SectionHeader('Clasificación', action: '${t.standings.length} atletas'),
+                        if (t.standings.isEmpty)
+                          const EmptyState(
+                            icon: Icons.groups_rounded,
+                            title: 'Liga vacía',
+                            message: 'Entrena para sumar XP y aparecer en la clasificación.',
+                          )
+                        else
+                          ..._rows(
+                            context,
+                            t,
+                            myId: myId,
+                            disableAnimations: disableAnimations,
+                          ),
+                        const SectionHeader('Cómo ganar XP'),
+                        const _XpGuide(),
+                      ],
+                    ),
+                  ),
                 ],
-                SectionHeader('Clasificación', action: '${t.standings.length} atletas'),
-                if (t.standings.isEmpty)
-                  const EmptyState(icon: Icons.groups_rounded, title: 'Liga vacía',
-                    message: 'Entrena para sumar XP y aparecer en la clasificación.')
-                else
-                  ..._rows(context, t, disableAnimations: disableAnimations),
-                const SectionHeader('Cómo ganar XP'),
-                const _XpGuide(),
-              ]),
+              ),
             );
           },
         ),
@@ -79,12 +106,25 @@ class LeagueScreen extends ConsumerWidget {
   List<Widget> _rows(
     BuildContext context,
     LeagueTable t, {
+    required int? myId,
     required bool disableAnimations,
   }) {
     final out = <Widget>[];
+    final firstDemoteIdx =
+        t.standings.indexWhere((s) => s.zone.toUpperCase() == 'DEMOTE');
     String? lastZone;
+
     for (final (i, s) in t.standings.indexed) {
       final zone = s.zone.toUpperCase();
+      final shieldedInRelegation =
+          firstDemoteIdx >= 0 && i > firstDemoteIdx && zone == 'SAFE';
+      final shieldedAtBottom = firstDemoteIdx < 0 &&
+          t.demoteCount > 0 &&
+          t.league != 'BRONZE' &&
+          t.standings.length >= t.promoteCount + t.demoteCount &&
+          i >= t.standings.length - t.demoteCount &&
+          zone == 'SAFE';
+
       if (zone != lastZone) {
         final (label, color) = switch (zone) {
           'PROMOTE' => ('ZONA DE ASCENSO', AppTheme.success),
@@ -94,14 +134,20 @@ class LeagueScreen extends ConsumerWidget {
         out.add(_ZoneLabel(label, color));
         lastZone = zone;
       }
+
+      final isMe = s.me || (myId != null && s.userId == myId);
       final row = _StandingRow(
         standing: s,
-        onTap: s.me ? null : () => context.push('/user/${s.userId}'),
+        shieldProtected: shieldedInRelegation || shieldedAtBottom,
+        onTap: isMe ? null : () => context.push('/user/${s.userId}'),
       );
       out.add(
         disableAnimations
             ? row
-            : row.animate().fadeIn(delay: (60 * i.clamp(0, 8)).ms, duration: 300.ms).slideX(begin: 0.08),
+            : row
+                .animate()
+                .fadeIn(delay: (60 * i.clamp(0, 8)).ms, duration: 300.ms)
+                .slideX(begin: 0.08),
       );
     }
     return out;
@@ -172,7 +218,14 @@ class _LeagueHeader extends StatelessWidget {
     child: Row(mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, size: 14, color: color),
       const SizedBox(width: 4),
-      Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color)),
+      Flexible(
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color),
+        ),
+      ),
     ]),
   );
 }
@@ -185,31 +238,49 @@ class _Ladder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final at = leagueIndex(current);
-    return SizedBox(height: 104, child: ListView.separated(
-      scrollDirection: Axis.horizontal,
-      itemCount: leagues.length,
-      separatorBuilder: (_, __) => const SizedBox(width: 6),
-      itemBuilder: (_, i) {
-        final l = leagues[i];
-        final isCurrent = i == at;
-        return SizedBox(width: 76, child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-          LeagueEmblem(l.code, size: isCurrent ? 48 : 36, glow: isCurrent, locked: i > at),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              l.label,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w500,
-                color: isCurrent ? AppTheme.textPrimary : AppTheme.textMuted,
-              ),
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(11) / 11.0).clamp(1.0, 2.0);
+    final ladderHeight = 82.0 + 26.0 * textScale;
+    final tileWidth = (76.0 * (0.85 + 0.15 * textScale)).clamp(76.0, 96.0);
+    return SizedBox(
+      height: ladderHeight,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: leagues.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (_, i) {
+          final l = leagues[i];
+          final isCurrent = i == at;
+          return SizedBox(
+            width: tileWidth,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                LeagueEmblem(
+                  l.code,
+                  size: isCurrent ? 48 : 36,
+                  glow: isCurrent,
+                  locked: i > at,
+                ),
+                const SizedBox(height: 6),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    l.label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w500,
+                      color: isCurrent ? AppTheme.textPrimary : AppTheme.textMuted,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ]));
-      },
-    ));
+          );
+        },
+      ),
+    );
   }
 }
 
@@ -291,8 +362,13 @@ class _ZoneLabel extends StatelessWidget {
 
 class _StandingRow extends StatelessWidget {
   final LeagueStanding standing;
+  final bool shieldProtected;
   final VoidCallback? onTap;
-  const _StandingRow({required this.standing, this.onTap});
+  const _StandingRow({
+    required this.standing,
+    this.shieldProtected = false,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -302,7 +378,7 @@ class _StandingRow extends StatelessWidget {
     final zoneColor = switch (zone) {
       'PROMOTE' => AppTheme.success,
       'DEMOTE' => AppTheme.error,
-      _ => AppTheme.textSecondary,
+      _ => shieldProtected ? AppTheme.success : AppTheme.textSecondary,
     };
     final medal = switch (s.position) {
       1 => const [Color(0xFFFFE27A), Color(0xFFE09A00)],
@@ -334,21 +410,62 @@ class _StandingRow extends StatelessWidget {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(s.me ? '${s.name} (tú)' : s.name, maxLines: 1, overflow: TextOverflow.ellipsis,
             style: TextStyle(fontWeight: FontWeight.w700, color: s.me ? brand.secondary : AppTheme.textPrimary)),
-          Text('Nivel ${s.level}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Nivel ${s.level}', style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+              if (shieldProtected)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.success.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppTheme.success.withValues(alpha: 0.45)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.shield_rounded, size: 11, color: AppTheme.success),
+                      SizedBox(width: 3),
+                      Flexible(
+                        child: Text(
+                          'Escudo Deload',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.success,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ])),
         const SizedBox(width: 8),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Text('${s.weekXp}', style: AppTheme.display(22).copyWith(
             fontFeatures: const [FontFeature.tabularFigures()],
           )),
-          Text('XP', style: AppTheme.label.copyWith(fontSize: 9)),
+          Text('XP', style: AppTheme.label.copyWith(fontSize: 11)),
         ]),
         const SizedBox(width: 6),
-        Icon(switch (zone) {
-          'PROMOTE' => Icons.keyboard_double_arrow_up_rounded,
-          'DEMOTE' => Icons.keyboard_double_arrow_down_rounded,
-          _ => Icons.remove_rounded,
-        }, size: 18, color: zoneColor),
+        Icon(
+          shieldProtected
+              ? Icons.shield_rounded
+              : switch (zone) {
+                  'PROMOTE' => Icons.keyboard_double_arrow_up_rounded,
+                  'DEMOTE' => Icons.keyboard_double_arrow_down_rounded,
+                  _ => Icons.remove_rounded,
+                },
+          size: 18,
+          color: zoneColor,
+        ),
       ]),
     );
   }
@@ -367,7 +484,7 @@ class _XpGuide extends StatelessWidget {
     (Icons.spa_rounded, 'Hábitos de bienestar', 'hasta +60 XP/día'),
     (Icons.flag_rounded, 'Cumplir tu objetivo semanal', '+100 XP'),
     (Icons.workspace_premium_rounded, 'Desbloquear una insignia', '+100 XP'),
-    (Icons.local_fire_department_rounded, 'Racha: multiplica todo', 'x2 máx.'),
+    (Icons.local_fire_department_rounded, 'Racha: multiplica XP de entrenos y PRs', 'x2 máx.'),
   ];
 
   @override
@@ -379,9 +496,26 @@ class _XpGuide extends StatelessWidget {
         child: Row(children: [
           GradientIcon(icon, size: 20),
           const SizedBox(width: 12),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
           const SizedBox(width: 8),
-          Text(xp, style: AppTheme.display(17, color: brand.secondary)),
+          Flexible(
+            flex: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 116),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(xp, style: AppTheme.display(17, color: brand.secondary)),
+              ),
+            ),
+          ),
         ]),
       ),
     ]));

@@ -8,10 +8,17 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface ClubAnnouncementRepository extends JpaRepository<ClubAnnouncement, Long> {
-    @EntityGraph(attributePaths = {"author"})
+    @EntityGraph(attributePaths = {"author", "targetCoach"})
     List<ClubAnnouncement> findTop15ByOrganizationIdOrderByPinnedDescCreatedAtDesc(Long organizationId);
+
+    @EntityGraph(attributePaths = {"author", "targetCoach"})
+    List<ClubAnnouncement> findByOrganizationIdOrderByPinnedDescCreatedAtDesc(Long organizationId);
+
+    @EntityGraph(attributePaths = {"author", "targetCoach"})
+    Optional<ClubAnnouncement> findByIdAndOrganizationId(Long id, Long organizationId);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("DELETE FROM ClubAnnouncement a WHERE a.organization.id = :orgId")

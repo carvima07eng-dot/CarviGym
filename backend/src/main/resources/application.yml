@@ -4,6 +4,9 @@ spring:
     username: ${SPRING_DATASOURCE_USERNAME:carvigym}
     password: ${SPRING_DATASOURCE_PASSWORD:carvigym_dev_2024}
     driver-class-name: org.postgresql.Driver
+  h2:
+    console:
+      enabled: false
   jpa:
     hibernate:
       ddl-auto: validate
@@ -22,6 +25,8 @@ spring:
     locations: classpath:db/migration/{vendor}
     baseline-on-migrate: true
     baseline-version: 1
+  lifecycle:
+    timeout-per-shutdown-phase: 5s
   servlet:
     multipart:
       max-file-size: 10MB
@@ -29,20 +34,20 @@ spring:
 
 server:
   port: 8080
+  shutdown: graceful
   error:
     include-message: never
     include-stacktrace: never
   compression:
     enabled: true
-    mime-types: application/json,text/html,text/css,application/javascript,image/svg+xml
+    mime-types: application/json,application/problem+json,text/html,text/css,text/plain,text/csv,application/javascript,image/svg+xml
     min-response-size: 1024
 
 jwt:
-  # Define JWT_SECRET with at least 32 characters (e.g. `openssl rand -base64 48`).
-  # If empty, the local profile persists a random key in ~/.carvigym/jwt-secret and
-  # other profiles generate a temporary key, logging a warning.
+  # Define JWT_SECRET with at least 32 high-entropy bytes (e.g. `openssl rand -base64 48`).
+  # Outside local/h2/test profiles, startup fails fast if JWT_SECRET is missing or weak.
   secret: ${JWT_SECRET:}
-  access-token-expiration: ${JWT_ACCESS_EXPIRATION:86400000}
+  access-token-expiration: ${JWT_ACCESS_EXPIRATION:900000}
   refresh-token-expiration: ${JWT_REFRESH_EXPIRATION:604800000}
 
 cors:
@@ -59,8 +64,18 @@ springdoc:
     operations-sorter: method
 
 carvigym:
+  security:
+    bcrypt-strength: ${BCRYPT_STRENGTH:12}
+    trusted-proxies: ${TRUSTED_PROXIES:}
+  rate-limit:
+    enabled: ${CARVIGYM_RATE_LIMIT_ENABLED:true}
+  openapi:
+    public-enabled: ${CARVIGYM_OPENAPI_PUBLIC:false}
+    contact-email: ${CARVIGYM_CONTACT_EMAIL:security@carvigym.app}
+  apk-download:
+    enabled: ${CARVIGYM_APK_DOWNLOAD_ENABLED:false}
   coach:
     allow-local-key-write: ${CARVIGYM_COACH_ALLOW_LOCAL_KEY_WRITE:false}
     spotter-model: ${CARVIGYM_SPOTTER_MODEL:llama-3.3-70b-versatile}
   billing:
-    self-serve-tier-switching: ${CARVIGYM_BILLING_SELF_SERVE_TIER_SWITCHING:true}
+    self-serve-tier-switching: ${CARVIGYM_BILLING_SELF_SERVE_TIER_SWITCHING:false}

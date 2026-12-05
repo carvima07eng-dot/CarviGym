@@ -6,11 +6,15 @@ import io.swagger.v3.oas.models.info.Contact;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class OpenApiConfig {
+
+    @Value("${carvigym.openapi.contact-email:security@carvigym.app}")
+    private String contactEmail;
 
     @Bean
     public OpenAPI carviGymOpenAPI() {
@@ -18,10 +22,10 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("CarviGym API")
                         .description("API REST para la plataforma de entrenamiento fitness CarviGym")
-                        .version("3.0.0")
+                        .version("4.0.0")
                         .contact(new Contact()
                                 .name("CarviGym")
-                                .email("carlosvima7@gmail.com")))
+                                .email(contactEmail)))
                 .addSecurityItem(new SecurityRequirement().addList("Bearer Authentication"))
                 .components(new Components()
                         .addSecuritySchemes("Bearer Authentication",

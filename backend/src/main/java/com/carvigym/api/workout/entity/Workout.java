@@ -4,7 +4,6 @@ import com.carvigym.api.routine.entity.Routine;
 import com.carvigym.api.user.entity.User;
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -35,6 +34,7 @@ public class Workout {
 
     private LocalDateTime finishedAt;
 
+    @Column(length = 500)
     private String notes;
 
     @Builder.Default

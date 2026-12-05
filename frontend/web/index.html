@@ -18,6 +18,7 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="referrer" content="no-referrer">
   <meta name="description" content="CarviGym - entrenamiento, rankings y comunidad fitness">
   <meta name="theme-color" content="#0A0A12">
 
@@ -32,9 +33,77 @@
 
   <title>CarviGym</title>
   <link rel="manifest" href="manifest.json">
-  <style>html, body { background-color: #0A0A12; margin: 0; }</style>
+  <style>
+    html, body {
+      background-color: #0A0A12;
+      color: #F4F5FA;
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #carvigym-boot {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      background:
+        radial-gradient(600px circle at 20% 15%, rgba(255, 184, 0, 0.08), transparent 60%),
+        radial-gradient(520px circle at 80% 85%, rgba(99, 102, 241, 0.10), transparent 60%),
+        #0A0A12;
+    }
+    .cg-spinner {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.08);
+      border-top-color: #FFB800;
+      border-right-color: #6366F1;
+      animation: cg-spin 0.9s linear infinite;
+      box-shadow: 0 0 28px rgba(255, 184, 0, 0.18);
+    }
+    .cg-title {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.24em;
+      color: #F4F5FA;
+    }
+    .cg-subtitle {
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      color: #9A9EB5;
+      text-transform: uppercase;
+    }
+    @keyframes cg-spin {
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .cg-spinner {
+        animation: none;
+        border-color: #FFB800;
+      }
+    }
+  </style>
 </head>
 <body>
+  <div id="carvigym-boot" role="status" aria-live="polite" aria-label="Cargando CarviGym">
+    <div class="cg-spinner" aria-hidden="true"></div>
+    <div class="cg-title">CARVIGYM</div>
+    <div class="cg-subtitle">Iniciando Performance OS</div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var boot = document.getElementById('carvigym-boot');
+      if (boot && boot.parentNode) boot.parentNode.removeChild(boot);
+    }, { once: true });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

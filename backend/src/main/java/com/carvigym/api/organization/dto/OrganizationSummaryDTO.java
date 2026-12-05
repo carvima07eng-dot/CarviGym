@@ -32,12 +32,18 @@ public class OrganizationSummaryDTO {
     private SubscriptionTier subscriptionTier;
     private SubscriptionTier effectiveSubscriptionTier;
     private String billingCycle;
+    private String billingEmail;
     private SubscriptionTier trialTier;
     private LocalDateTime trialEndsAt;
     private Boolean isDemo;
     private Long parentOrganizationId;
     private String siteLabel;
+    private String defaultDepartments;
+    private Boolean isPublicDirectory;
     private Boolean requireJoinApproval;
+    private Boolean allowSelfCheckIn;
+    private Boolean requireWaiverForAccess;
+    private Integer lateCancelHours;
     private Integer maxMembers;
     private Integer maxStaffSeats;
     private Integer maxCapacity;
@@ -49,6 +55,9 @@ public class OrganizationSummaryDTO {
     private String myPlanName;
     private String myDepartment;
     private Boolean myShareWellnessAggregate;
+    private Boolean myShareWellnessWithCoach;
+    private String myParqClearanceStatus;
+    private Integer myPtCreditsRemaining;
     private String myPassToken;
     private String myQrPayload;
     private List<String> includedFeatures;

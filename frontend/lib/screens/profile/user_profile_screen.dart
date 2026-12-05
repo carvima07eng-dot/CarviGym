@@ -8,6 +8,7 @@ import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/ranking.dart';
 import '../../models/user.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/social_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/friends_repository.dart';
@@ -42,36 +43,41 @@ class UserProfileScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(backgroundColor: Colors.transparent),
       extendBodyBehindAppBar: true,
-      body: profile.when(
-        loading: () => const _UserProfileSkeleton(),
-        error: (e, _) => SafeArea(
-          child: ResponsiveContainer(
-            maxWidth: 960,
-            child: ErrorState(
-              apiErrorMessage(e),
-              onRetry: () => ref.invalidate(userProfileProvider(userId)),
-            ),
-          ),
-        ),
-        data: (user) {
-          final isOther = ref.watch(currentUserIdProvider) != user.id;
-          final avatarRing = Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(shape: BoxShape.circle, gradient: brand.brandGradient),
-            child: AvatarWidget(imageUrl: user.profileImageUrl, name: user.name, radius: 48),
-          );
-
-          return RefreshIndicator(
-            color: brand.primary,
-            backgroundColor: AppTheme.card,
-            onRefresh: () async {
-              await Future.wait([
-                ref.refresh(userProfileProvider(userId).future).then<void>((_) {}, onError: (_) {}),
-                ref.refresh(_userRanksPreviewProvider(userId).future).then<void>((_) {}, onError: (_) {}),
-              ]);
-            },
+      body: HeroAtmosphere(
+        height: 360,
+        child: profile.when(
+          loading: () => const _UserProfileSkeleton(),
+          error: (e, _) => SafeArea(
             child: ResponsiveContainer(
               maxWidth: 960,
+              child: ErrorState(
+                apiErrorMessage(e),
+                onRetry: () => ref.invalidate(userProfileProvider(userId)),
+              ),
+            ),
+          ),
+          data: (user) {
+            final isOther = ref.watch(currentUserIdProvider) != user.id;
+            final avatarRing = Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(shape: BoxShape.circle, gradient: brand.brandGradient),
+              child: AvatarWidget(
+                imageUrl: user.profileImageUrl,
+                name: user.name,
+                radius: 48,
+                isOnline: user.isOnline,
+              ),
+            );
+
+            return RefreshIndicator(
+              color: brand.primary,
+              backgroundColor: AppTheme.card,
+              onRefresh: () async {
+                await Future.wait([
+                  ref.refresh(userProfileProvider(userId).future).then<void>((_) {}, onError: (_) {}),
+                  ref.refresh(_userRanksPreviewProvider(userId).future).then<void>((_) {}, onError: (_) {}),
+                ]);
+              },
               child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.only(bottom: 120),
@@ -86,71 +92,75 @@ class UserProfileScreen extends ConsumerWidget {
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         colors: [
-                          Color.lerp(AppTheme.background, brand.primary, 0.34) ?? AppTheme.surface,
-                          AppTheme.background,
+                          Color.lerp(AppTheme.background, brand.primary, 0.30) ?? AppTheme.surface,
+                          Colors.transparent,
                         ],
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                       ),
                     ),
-                    child: Column(
-                      children: [
-                        if (disableAnimations)
-                          avatarRing
-                        else
-                          avatarRing.animate().scale(duration: 500.ms, curve: Curves.easeOutBack),
-                        const SizedBox(height: 12),
-                        Text(
-                          user.name,
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTheme.display(32),
-                        ),
-                        Text(
-                          '@${user.username}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: AppTheme.textSecondary),
-                        ),
-                        if (user.bio != null && user.bio!.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(user.bio!, textAlign: TextAlign.center),
-                        ],
-                        if ([goalLabels[user.fitnessGoal], levelLabels[user.experienceLevel]]
-                            .whereType<String>()
-                            .isNotEmpty) ...[
-                          const SizedBox(height: 10),
+                    child: ResponsiveContainer(
+                      maxWidth: 960,
+                      child: Column(
+                        children: [
+                          if (disableAnimations)
+                            avatarRing
+                          else
+                            avatarRing.animate().scale(duration: 500.ms, curve: Curves.easeOutBack),
+                          const SizedBox(height: 12),
                           Text(
-                            [goalLabels[user.fitnessGoal], levelLabels[user.experienceLevel]]
-                                .whereType<String>()
-                                .join(' · '),
+                            user.name,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.display(32),
+                          ),
+                          Text(
+                            '@${user.username}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: brand.secondary, fontSize: 13),
+                            style: const TextStyle(color: AppTheme.textSecondary),
+                          ),
+                          if (user.bio != null && user.bio!.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(user.bio!, textAlign: TextAlign.center),
+                          ],
+                          if ([goalLabels[user.fitnessGoal], levelLabels[user.experienceLevel]]
+                              .whereType<String>()
+                              .isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              [goalLabels[user.fitnessGoal], levelLabels[user.experienceLevel]]
+                                  .whereType<String>()
+                                  .join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: brand.secondary, fontSize: 13),
+                            ),
+                          ],
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              _stat('Entrenos', user.totalWorkouts),
+                              _stat('Seguidores', user.followersCount),
+                              _stat('Siguiendo', user.followingCount),
+                            ],
                           ),
                         ],
-                        const SizedBox(height: 18),
-                        Row(
-                          children: [
-                            _stat('Entrenos', user.totalWorkouts),
-                            _stat('Seguidores', user.followersCount),
-                            _stat('Siguiendo', user.followingCount),
-                          ],
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                   if (isOther)
-                    Padding(
+                    ResponsiveContainer(
+                      maxWidth: 960,
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: _Actions(user: user, ranks: userRanks),
                     ),
                 ],
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -164,7 +174,7 @@ class UserProfileScreen extends ConsumerWidget {
             ),
             FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(label.toUpperCase(), style: AppTheme.label.copyWith(fontSize: 10)),
+              child: Text(label.toUpperCase(), style: AppTheme.label.copyWith(fontSize: 11)),
             ),
           ],
         ),
@@ -253,6 +263,8 @@ class _ActionsState extends ConsumerState<_Actions> {
       if (!mounted) return;
       ref.invalidate(userProfileProvider(widget.user.id));
       ref.invalidate(myProfileProvider);
+      ref.invalidate(feedProvider(0));
+      ref.invalidate(paginatedFeedProvider('friends'));
     } catch (e) {
       if (mounted) {
         setState(() => _following = !_following);
@@ -273,7 +285,9 @@ class _ActionsState extends ConsumerState<_Actions> {
       setState(() => _friendRequested = true);
       messenger.showSnackBar(const SnackBar(content: Text('Solicitud de amistad enviada')));
     } catch (e) {
-      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      if (mounted) {
+        messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      }
     }
     if (mounted) setState(() => _addingFriend = false);
   }
@@ -312,11 +326,7 @@ class _ActionsState extends ConsumerState<_Actions> {
             child: OutlinedButton.icon(
               onPressed: (_addingFriend || _friendRequested) ? null : _addFriend,
               icon: _addingFriend
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: brand.primary),
-                    )
+                  ? AppSpinner(size: 16, strokeWidth: 2, color: brand.primary)
                   : Icon(_friendRequested ? Icons.check_rounded : Icons.group_add_outlined),
               label: Text(
                 _friendRequested ? 'Enviada' : 'Amigo',

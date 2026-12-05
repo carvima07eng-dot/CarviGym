@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +11,68 @@ import '../providers/auth_provider.dart';
 import '../services/safe_storage.dart';
 
 typedef RefreshDioFactory = Dio Function();
+
+const String captivePortalErrorMessage =
+    'Respuesta inesperada del servidor (comprueba si tu Wi-Fi requiere inicio de sesión)';
+
+DioException _unexpectedPayloadException(RequestOptions? requestOptions) {
+  final req = requestOptions ?? RequestOptions(path: '');
+  return DioException(
+    requestOptions: req,
+    type: DioExceptionType.badResponse,
+    response: Response<Map<String, dynamic>>(
+      requestOptions: req,
+      statusCode: 200,
+      data: const {'error': captivePortalErrorMessage},
+    ),
+    error: captivePortalErrorMessage,
+    message: captivePortalErrorMessage,
+  );
+}
+
+/// Strictly validates that an API payload is a JSON object (`Map<String, dynamic>`).
+///
+/// Guards against Wi-Fi captive portals returning `200 OK` HTML login pages
+/// instead of JSON by throwing a typed [DioException] (`badResponse`) with a
+/// clear Spanish message.
+Map<String, dynamic> expectJsonMap(
+  dynamic data, {
+  RequestOptions? requestOptions,
+}) {
+  if (data is Map<String, dynamic>) return data;
+  if (data is Map) return Map<String, dynamic>.from(data);
+  if (data is String) {
+    final trimmed = data.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+  }
+  throw _unexpectedPayloadException(requestOptions);
+}
+
+/// Strictly validates that an API payload is a JSON array (`List<dynamic>`).
+///
+/// Guards against Wi-Fi captive portals returning `200 OK` HTML login pages
+/// instead of JSON by throwing a typed [DioException] (`badResponse`).
+List<dynamic> expectJsonList(
+  dynamic data, {
+  RequestOptions? requestOptions,
+}) {
+  if (data is List<dynamic>) return data;
+  if (data is String) {
+    final trimmed = data.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) return decoded;
+      } catch (_) {}
+    }
+  }
+  throw _unexpectedPayloadException(requestOptions);
+}
 
 final refreshDioFactoryProvider =
     Provider<RefreshDioFactory>((_) => AuthInterceptor.defaultRefreshDio);
@@ -57,6 +121,7 @@ final dioProvider = Provider<Dio>((ref) {
       refreshDioFactory: ref.read(refreshDioFactoryProvider),
     ),
   );
+  dio.interceptors.add(TransientRetryInterceptor(dio: dio));
   return dio;
 });
 
@@ -97,8 +162,8 @@ class RefreshResult {
 /// Calls `/auth/refresh` using a standalone [Dio] and returns a typed [RefreshResult].
 ///
 /// Only explicit HTTP 401/403 responses return [RefreshStatus.unauthorized];
-/// gym Wi-Fi drops, timeouts, and 5xx errors return [RefreshStatus.transientError]
-/// so the user is never logged out mid-workout.
+/// gym Wi-Fi drops, timeouts, captive-portal HTML, and 5xx errors return
+/// [RefreshStatus.transientError] so the user is never logged out mid-workout.
 Future<RefreshResult> refreshSessionTokens(
   SafeStorage storage, {
   RefreshDioFactory? dioFactory,
@@ -124,10 +189,12 @@ Future<RefreshResult> refreshSessionTokens(
     if (await storage.read(key: 'refresh_token') != refreshToken) {
       return const RefreshResult.transientError();
     }
-    await storage.write(key: 'access_token', value: newAccess);
+    // Persist rotated refresh_token FIRST so a crash/Keystore fault between writes
+    // never strands the client with an already-revoked single-use refresh token.
     if (newRefresh != null && newRefresh.isNotEmpty) {
       await storage.write(key: 'refresh_token', value: newRefresh);
     }
+    await storage.write(key: 'access_token', value: newAccess);
     return RefreshResult.ok(newAccess);
   } on DioException catch (e) {
     final status = e.response?.statusCode;
@@ -142,7 +209,108 @@ Future<RefreshResult> refreshSessionTokens(
   }
 }
 
+/// Jittered exponential retry interceptor for idempotent `GET`/`HEAD` requests on
+/// transient network timeouts, connection drops, and gateway errors (502/503/504).
+class TransientRetryInterceptor extends Interceptor {
+  final Dio dio;
+  final int maxRetries;
+  final Duration baseDelay;
+  final Random _random;
+
+  TransientRetryInterceptor({
+    required this.dio,
+    this.maxRetries = 2,
+    this.baseDelay = const Duration(milliseconds: 300),
+    Random? random,
+  }) : _random = random ?? Random();
+
+  static bool _isIdempotent(RequestOptions options) {
+    final method = options.method.toUpperCase();
+    return method == 'GET' || method == 'HEAD';
+  }
+
+  static bool _isTransientError(DioException err) {
+    switch (err.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.connectionError:
+        return true;
+      case DioExceptionType.badResponse:
+        final status = err.response?.statusCode;
+        return status == 502 || status == 503 || status == 504;
+      default:
+        return false;
+    }
+  }
+
+  Duration _computeJitteredDelay(int attempt) {
+    final expMs = baseDelay.inMilliseconds * (1 << attempt);
+    final jitter = 0.75 + _random.nextDouble() * 0.5; // [0.75, 1.25)
+    return Duration(milliseconds: max(1, (expMs * jitter).round()));
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
+    final options = err.requestOptions;
+    if (!_isIdempotent(options) ||
+        !_isTransientError(err) ||
+        options.extra['disableRetry'] == true) {
+      return handler.next(err);
+    }
+
+    final cancelToken = options.cancelToken;
+    if (cancelToken?.isCancelled ?? false) {
+      return handler.next(err);
+    }
+
+    final attempt = (options.extra['_retryAttempt'] as int?) ?? 0;
+    if (attempt >= maxRetries) {
+      return handler.next(err);
+    }
+
+    final delay = _computeJitteredDelay(attempt);
+    try {
+      if (cancelToken != null) {
+        await Future.any<void>([
+          Future<void>.delayed(delay),
+          cancelToken.whenCancel.then((_) {}),
+        ]);
+      } else {
+        await Future<void>.delayed(delay);
+      }
+    } catch (_) {}
+
+    if (cancelToken?.isCancelled ?? false) {
+      return handler.next(err);
+    }
+
+    options.extra['_retryAttempt'] = attempt + 1;
+    try {
+      final response = await dio.fetch<dynamic>(options);
+      return handler.resolve(response);
+    } on DioException catch (retryErr) {
+      return handler.next(retryErr);
+    } catch (_) {
+      return handler.next(err);
+    }
+  }
+}
+
 class AuthInterceptor extends Interceptor {
+  static const Set<String> _publicAuthPaths = {
+    '/auth/login',
+    '/auth/register',
+    '/auth/refresh',
+    '/auth/logout',
+  };
+
+  static const Set<String> _noBearerPaths = {
+    '/auth/login',
+    '/auth/register',
+    '/auth/refresh',
+    '/health',
+  };
+
   final Ref ref;
   final Dio? _dio;
   final RefreshDioFactory? _customRefreshDioFactory;
@@ -163,8 +331,53 @@ class AuthInterceptor extends Interceptor {
         headers: {'Content-Type': 'application/json'},
       ));
 
-  static String _normalizedPath(RequestOptions options) =>
-      options.path.startsWith('/') ? options.path : '/${options.path}';
+  static String _normalizedPath(RequestOptions options) {
+    var raw = options.path.trim();
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      final parsed = Uri.tryParse(raw);
+      if (parsed != null) raw = parsed.path;
+    }
+    raw = raw.split('?').first.split('#').first;
+    if (!raw.startsWith('/')) raw = '/$raw';
+    if (raw.length > 1) {
+      raw = raw.replaceFirst(RegExp(r'/+$'), '');
+    }
+    if (raw == '/api') {
+      return '/';
+    }
+    if (raw.startsWith('/api/')) {
+      raw = raw.substring(4);
+    }
+    return raw;
+  }
+
+  /// True when a 401 response on a password-gated endpoint (`/auth/change-password`
+  /// or `DELETE /users/me`) signals an incorrect current password rather than an
+  /// expired/revoked JWT, so we never rotate tokens or log the user out on a typo.
+  static bool _isPasswordVerificationError(DioException err) {
+    if (err.response?.statusCode != 401) return false;
+    final path = _normalizedPath(err.requestOptions);
+    final method = err.requestOptions.method.toUpperCase();
+    final isPasswordGatedRoute =
+        (path == '/auth/change-password' && method == 'POST') ||
+            (path == '/users/me' && method == 'DELETE');
+    if (!isPasswordGatedRoute) return false;
+
+    dynamic data = err.response?.data;
+    if (data is String && data.trim().startsWith('{')) {
+      try {
+        data = jsonDecode(data.trim());
+      } catch (_) {}
+    }
+    if (data is Map) {
+      final text =
+          '${data['error'] ?? ''} ${data['message'] ?? ''}'.toLowerCase();
+      return text.contains('contraseña') ||
+          text.contains('contrasena') ||
+          text.contains('password');
+    }
+    return false;
+  }
 
   Future<RefreshResult>? get _activeRefreshFuture =>
       _localRefreshInFlight ?? ref.read(authRefreshCoordinatorProvider).inFlight;
@@ -177,8 +390,14 @@ class AuthInterceptor extends Interceptor {
     }
 
     final path = _normalizedPath(options);
+    if (_noBearerPaths.contains(path)) {
+      // Never leak Authorization headers onto unauthenticated auth or health routes.
+      options.headers.remove('Authorization');
+      return handler.next(options);
+    }
+
     final inFlight = _activeRefreshFuture;
-    if (inFlight != null && !path.startsWith('/auth/')) {
+    if (inFlight != null && !_publicAuthPaths.contains(path)) {
       try {
         await inFlight;
       } catch (_) {}
@@ -203,7 +422,7 @@ class AuthInterceptor extends Interceptor {
 
   static bool _isPublicEndpoint(RequestOptions options) {
     final p = _normalizedPath(options);
-    if (p.startsWith('/auth/')) return true;
+    if (_publicAuthPaths.contains(p)) return true;
     if (options.method.toUpperCase() == 'GET' &&
         (p == '/health' ||
             p == '/exercises' ||
@@ -230,10 +449,11 @@ class AuthInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
     final options = err.requestOptions;
-    final isAuthCall = _normalizedPath(options).startsWith('/auth/');
+    final isPublicAuthCall = _publicAuthPaths.contains(_normalizedPath(options));
     if (err.response?.statusCode != 401 ||
-        isAuthCall ||
-        options.extra['retried'] == true) {
+        isPublicAuthCall ||
+        options.extra['retried'] == true ||
+        _isPasswordVerificationError(err)) {
       return handler.next(err);
     }
 
@@ -288,7 +508,7 @@ class AuthInterceptor extends Interceptor {
       return handler.next(err);
     }
 
-    // Retry with the new access token; never log out if the retried business call returns 4xx/5xx.
+    // Retry with the new access token.
     options.headers['Authorization'] = 'Bearer ${refresh.accessToken}';
     options.extra['retried'] = true;
     if (options.data is FormData) {
@@ -297,9 +517,19 @@ class AuthInterceptor extends Interceptor {
     }
     try {
       final retryDio = _dio ?? ref.read<Dio>(dioProvider);
-      final response = await retryDio.fetch(options);
+      final response = await retryDio.fetch<dynamic>(options);
       return handler.resolve(response);
     } on DioException catch (retryErr) {
+      // If even the freshly-refreshed token returns 401, verify no newer login
+      // replaced it, then clear session and expire auth state cleanly.
+      if (retryErr.response?.statusCode == 401 &&
+          !_isPasswordVerificationError(retryErr)) {
+        final latestAccess = await storage.read(key: 'access_token');
+        if (latestAccess == refresh.accessToken) {
+          await clearSession(storage);
+          ref.read(authStateProvider.notifier).sessionExpired();
+        }
+      }
       return handler.next(retryErr);
     } catch (_) {
       return handler.next(err);

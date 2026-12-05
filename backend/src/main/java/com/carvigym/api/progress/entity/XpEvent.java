@@ -29,6 +29,9 @@ public class XpEvent {
     @Column(nullable = false, length = 120)
     private String description;
 
+    @Column(name = "event_key", length = 120)
+    private String eventKey;
+
     private Long workoutId;
 
     /** Set explicitly so backfilled events keep the date of the workout that earned them. */

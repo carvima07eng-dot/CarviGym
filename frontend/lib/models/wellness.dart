@@ -36,6 +36,89 @@ class NutritionEntry {
       );
 }
 
+class MealPreset {
+  final int id;
+  final String name;
+  final String mealType;
+  final int calories;
+  final int proteinG;
+  final int carbsG;
+  final int fatG;
+  final int useCount;
+  final bool global;
+  final DateTime? createdAt;
+
+  const MealPreset({
+    required this.id,
+    required this.name,
+    required this.mealType,
+    required this.calories,
+    this.proteinG = 0,
+    this.carbsG = 0,
+    this.fatG = 0,
+    this.useCount = 0,
+    this.global = false,
+    this.createdAt,
+  });
+
+  factory MealPreset.fromJson(Map<String, dynamic> j) => MealPreset(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        name: j['name']?.toString() ?? '',
+        mealType: j['mealType']?.toString() ?? 'SNACK',
+        calories: (j['calories'] as num?)?.toInt() ?? 0,
+        proteinG: (j['proteinG'] as num?)?.toInt() ?? 0,
+        carbsG: (j['carbsG'] as num?)?.toInt() ?? 0,
+        fatG: (j['fatG'] as num?)?.toInt() ?? 0,
+        useCount: (j['useCount'] as num?)?.toInt() ?? 0,
+        global: j['global'] as bool? ?? false,
+        createdAt: j['createdAt'] != null
+            ? DateTime.tryParse(j['createdAt'].toString())
+            : null,
+      );
+}
+
+class TdeeCalculation {
+  final int bmr;
+  final int tdee;
+  final int targetCalories;
+  final int proteinG;
+  final int carbsG;
+  final int fatG;
+  final int waterMl;
+  final String goal;
+  final String activityLevel;
+  final String biologicalSex;
+  final bool appliedToProfile;
+
+  const TdeeCalculation({
+    required this.bmr,
+    required this.tdee,
+    required this.targetCalories,
+    required this.proteinG,
+    required this.carbsG,
+    required this.fatG,
+    required this.waterMl,
+    required this.goal,
+    required this.activityLevel,
+    required this.biologicalSex,
+    this.appliedToProfile = false,
+  });
+
+  factory TdeeCalculation.fromJson(Map<String, dynamic> j) => TdeeCalculation(
+        bmr: (j['bmr'] as num?)?.toInt() ?? 0,
+        tdee: (j['tdee'] as num?)?.toInt() ?? 0,
+        targetCalories: (j['targetCalories'] as num?)?.toInt() ?? 0,
+        proteinG: (j['proteinG'] as num?)?.toInt() ?? 0,
+        carbsG: (j['carbsG'] as num?)?.toInt() ?? 0,
+        fatG: (j['fatG'] as num?)?.toInt() ?? 0,
+        waterMl: (j['waterMl'] as num?)?.toInt() ?? 2800,
+        goal: j['goal']?.toString() ?? 'GENERAL',
+        activityLevel: j['activityLevel']?.toString() ?? 'MODERATE',
+        biologicalSex: j['biologicalSex']?.toString() ?? 'OTHER',
+        appliedToProfile: j['appliedToProfile'] as bool? ?? false,
+      );
+}
+
 class DailyWellness {
   final String date;
   final int caloriesConsumed;
@@ -76,14 +159,41 @@ class DailyWellness {
     required this.energyLevel,
     required this.stressLevel,
     this.sorenessLevel,
-    this.wellbeingCheckInLogged = false,
+    bool? wellbeingCheckInLogged,
     this.bodyWeightKg,
     required this.steps,
     this.notes,
     required this.readinessScore,
     required this.readinessLabel,
     this.wellnessXpEarnedToday = 0,
-  });
+  }) : wellbeingCheckInLogged = wellbeingCheckInLogged ??
+            (sleepHours > 0 ||
+                readinessScore != 70 ||
+                sorenessLevel != null ||
+                energyLevel != 3 ||
+                stressLevel != 2);
+
+  static DailyWellness empty({String date = ''}) => DailyWellness(
+        date: date,
+        caloriesConsumed: 0,
+        caloriesTarget: 2300,
+        proteinG: 0,
+        proteinTargetG: 155,
+        carbsG: 0,
+        carbsTargetG: 240,
+        fatG: 0,
+        fatTargetG: 70,
+        waterMl: 0,
+        waterTargetMl: 2800,
+        sleepHours: 0.0,
+        energyLevel: 3,
+        stressLevel: 2,
+        wellbeingCheckInLogged: false,
+        steps: 0,
+        readinessScore: 70,
+        readinessLabel: '',
+        wellnessXpEarnedToday: 0,
+      );
 
   double get caloriesProgress =>
       caloriesTarget <= 0 ? 0 : (caloriesConsumed / caloriesTarget).clamp(0.0, 1.0);
@@ -112,7 +222,7 @@ class DailyWellness {
         energyLevel: (j['energyLevel'] as num?)?.toInt() ?? 3,
         stressLevel: (j['stressLevel'] as num?)?.toInt() ?? 2,
         sorenessLevel: (j['sorenessLevel'] as num?)?.toInt(),
-        wellbeingCheckInLogged: j['wellbeingCheckInLogged'] as bool? ?? false,
+        wellbeingCheckInLogged: j['wellbeingCheckInLogged'] as bool?,
         bodyWeightKg: (j['bodyWeightKg'] as num?)?.toDouble(),
         steps: (j['steps'] as num?)?.toInt() ?? 0,
         notes: j['notes']?.toString(),
@@ -134,6 +244,13 @@ class WellnessOverview {
     required this.recentDays,
     required this.coachInsight,
   });
+
+  static WellnessOverview empty({String date = ''}) => WellnessOverview(
+        today: DailyWellness.empty(date: date),
+        meals: const [],
+        recentDays: const [],
+        coachInsight: '',
+      );
 
   factory WellnessOverview.fromJson(Map<String, dynamic> j) => WellnessOverview(
         today: DailyWellness.fromJson(

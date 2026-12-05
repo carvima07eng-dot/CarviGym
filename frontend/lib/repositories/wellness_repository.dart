@@ -13,8 +13,12 @@ class WellnessRepository {
 
   static String localToday() => DateFormat('yyyy-MM-dd', 'en_US').format(DateTime.now());
 
-  Map<String, dynamic> _asMap(dynamic data) =>
-      data is Map ? Map<String, dynamic>.from(data) : const <String, dynamic>{};
+  void _guardVoidResponse(Response<dynamic> response) {
+    final data = response.data;
+    if (data is String && data.trim().isNotEmpty) {
+      expectJsonMap(data, requestOptions: response.requestOptions);
+    }
+  }
 
   Future<WellnessOverview> getToday({String? date}) async {
     final effectiveDate = date ?? localToday();
@@ -22,7 +26,9 @@ class WellnessRepository {
       '/wellness/today',
       queryParameters: {'date': effectiveDate},
     );
-    return WellnessOverview.fromJson(_asMap(res.data));
+    return WellnessOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<WellnessOverview> updateMetrics({
@@ -60,7 +66,9 @@ class WellnessRepository {
       if (steps != null) 'steps': steps,
       if (notes != null) 'notes': notes,
     });
-    return WellnessOverview.fromJson(_asMap(res.data));
+    return WellnessOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<WellnessOverview> addMeal({
@@ -82,17 +90,100 @@ class WellnessRepository {
       'carbsG': carbsG,
       'fatG': fatG,
     });
-    return WellnessOverview.fromJson(_asMap(res.data));
+    return WellnessOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<WellnessOverview> deleteMeal(int mealId) async {
     final res = await _dio.delete('/wellness/meals/$mealId');
-    return WellnessOverview.fromJson(_asMap(res.data));
+    return WellnessOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
+
+  // ------------------------------------------------------------------ Meal Presets
+
+  Future<List<MealPreset>> listMealPresets() async {
+    final res = await _dio.get('/wellness/meal-presets');
+    final list = expectJsonList(res.data, requestOptions: res.requestOptions);
+    return list
+        .whereType<Map>()
+        .map((e) => MealPreset.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<MealPreset> createMealPreset({
+    required String name,
+    required String mealType,
+    required int calories,
+    int proteinG = 0,
+    int carbsG = 0,
+    int fatG = 0,
+  }) async {
+    final res = await _dio.post('/wellness/meal-presets', data: {
+      'name': name.trim(),
+      'mealType': mealType,
+      'calories': calories.clamp(1, 5000),
+      'proteinG': proteinG.clamp(0, 400),
+      'carbsG': carbsG.clamp(0, 800),
+      'fatG': fatG.clamp(0, 300),
+    });
+    return MealPreset.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  Future<void> deleteMealPreset(int id) async {
+    final res = await _dio.delete('/wellness/meal-presets/$id');
+    _guardVoidResponse(res);
+  }
+
+  Future<WellnessOverview> logMealPreset(int id, {String? date}) async {
+    final effectiveDate = date ?? localToday();
+    final res = await _dio.post(
+      '/wellness/meal-presets/$id/log',
+      queryParameters: {'date': effectiveDate},
+    );
+    return WellnessOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ Mifflin-St Jeor TDEE Calculator
+
+  Future<TdeeCalculation> calculateTdee({
+    required String biologicalSex,
+    int? age,
+    int? birthYear,
+    required double heightCm,
+    required double weightKg,
+    required String activityLevel,
+    String? goal,
+    bool applyToProfile = false,
+  }) async {
+    final res = await _dio.post('/wellness/tdee-calculator', data: {
+      'biologicalSex': biologicalSex,
+      if (age != null) 'age': age,
+      if (birthYear != null) 'birthYear': birthYear,
+      'heightCm': heightCm,
+      'weightKg': weightKg,
+      'activityLevel': activityLevel,
+      if (goal != null && goal.trim().isNotEmpty) 'goal': goal.trim(),
+      'applyToProfile': applyToProfile,
+    });
+    return TdeeCalculation.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
+  }
+
+  // ------------------------------------------------------------------ Body Measurements
 
   Future<BodyMeasurementOverview> getMeasurements() async {
     final res = await _dio.get('/wellness/measurements');
-    return BodyMeasurementOverview.fromJson(_asMap(res.data));
+    return BodyMeasurementOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<BodyMeasurementOverview> upsertMeasurement({
@@ -130,11 +221,15 @@ class WellnessRepository {
       if (rightCalfCm != null) 'rightCalfCm': rightCalfCm,
       if (notes != null) 'notes': notes.trim(),
     });
-    return BodyMeasurementOverview.fromJson(_asMap(res.data));
+    return BodyMeasurementOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 
   Future<BodyMeasurementOverview> deleteMeasurement(int id) async {
     final res = await _dio.delete('/wellness/measurements/$id');
-    return BodyMeasurementOverview.fromJson(_asMap(res.data));
+    return BodyMeasurementOverview.fromJson(
+      expectJsonMap(res.data, requestOptions: res.requestOptions),
+    );
   }
 }

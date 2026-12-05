@@ -28,3 +28,11 @@
 -keep class com.csdcorp.speech_to_text.** { *; }
 -keep class com.github.dart_lang.jni.** { *; }
 -keep class com.github.dart_lang.jni_flutter.** { *; }
+
+# Strip verbose/debug/info logs from release builds so diagnostics never leak runtime metadata
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

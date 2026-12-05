@@ -10,6 +10,8 @@ import '../../providers/user_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/friends_repository.dart';
 import '../../widgets/common/avatar_widget.dart';
+import '../../widgets/social/post_card.dart'
+    show confirmAndBlockUser, showBlockedUsersSheet, showReportContentSheet;
 import '../../widgets/ui/ui.dart';
 
 class FriendsScreen extends ConsumerStatefulWidget {
@@ -41,6 +43,18 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
     super.dispose();
   }
 
+  Future<void> _safeRefreshFriends() async {
+    try {
+      await ref.refresh(friendsListProvider.future).then<void>((_) {});
+    } catch (_) {}
+  }
+
+  Future<void> _safeRefreshRequests() async {
+    try {
+      await ref.refresh(pendingRequestsProvider.future).then<void>((_) {});
+    } catch (_) {}
+  }
+
   void _onSearchChanged(String value) {
     _debounce?.cancel();
     final trimmed = value.trim();
@@ -68,7 +82,9 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
       ref.invalidate(pendingRequestsProvider);
       if (accept) ref.invalidate(friendsListProvider);
     } catch (e) {
-      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      if (mounted) {
+        messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      }
     } finally {
       if (mounted) setState(() => _busyRequests.remove(requestId));
     }
@@ -77,23 +93,14 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
   Future<void> _removeFriend(Friend friend) async {
     if (_busyUsers.contains(friend.userId)) return;
     final name = friend.name;
-    final ok = await showDialog<bool>(
+    final ok = await showObsidianConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Eliminar amigo'),
-        content: Text('¿Quitar a $name de tu lista de amigos?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.error,
-              foregroundColor: pickOnColor(AppTheme.error),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
+      title: 'Eliminar amigo',
+      message: '¿Quitar a $name de tu lista de amigos?',
+      confirmLabel: 'Eliminar',
+      cancelLabel: 'Cancelar',
+      icon: Icons.person_remove_outlined,
+      destructive: true,
     );
     if (ok != true || !mounted) return;
     setState(() => _busyUsers.add(friend.userId));
@@ -105,7 +112,9 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
       ref.invalidate(friendsListProvider);
       messenger.showSnackBar(SnackBar(content: Text('$name eliminado de tus amigos')));
     } catch (e) {
-      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      if (mounted) {
+        messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      }
     } finally {
       if (mounted) setState(() => _busyUsers.remove(friend.userId));
     }
@@ -122,7 +131,9 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
       setState(() => _sentUsers.add(userId));
       messenger.showSnackBar(const SnackBar(content: Text('Solicitud enviada')));
     } catch (e) {
-      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      if (mounted) {
+        messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
+      }
     } finally {
       if (mounted) setState(() => _busyUsers.remove(userId));
     }
@@ -136,6 +147,14 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
     return Scaffold(
       appBar: AppBar(
         title: const Text('Amigos', maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            key: const Key('friends_blocked_users_btn'),
+            tooltip: 'Usuarios bloqueados',
+            icon: const Icon(Icons.shield_outlined),
+            onPressed: () => showBlockedUsersSheet(context),
+          ),
+        ],
         bottom: TabBar(
           controller: _tabCtrl,
           labelPadding: const EdgeInsets.symmetric(horizontal: 6),
@@ -187,47 +206,55 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
 
   Widget _friendsList(BrandTheme brand) {
     final friends = ref.watch(friendsListProvider);
-    return ResponsiveContainer.narrow(
-      child: friends.when(
-        loading: () => const ListCardsSkeleton(count: 5, height: 74),
-        error: (e, _) => ErrorState(
+    return friends.when(
+      loading: () => const ResponsiveContainer.narrow(
+        child: ListCardsSkeleton(count: 5, height: 74),
+      ),
+      error: (e, _) => ResponsiveContainer.narrow(
+        child: ErrorState(
           apiErrorMessage(e),
           onRetry: () => ref.invalidate(friendsListProvider),
         ),
-        data: (list) {
-          if (list.isEmpty) {
-            return RefreshIndicator(
-              color: brand.primary,
-              backgroundColor: AppTheme.card,
-              onRefresh: () => ref.refresh(friendsListProvider.future),
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverFillRemaining(
-                    hasScrollBody: false,
+      ),
+      data: (list) {
+        if (list.isEmpty) {
+          return RefreshIndicator(
+            color: brand.primary,
+            backgroundColor: AppTheme.card,
+            onRefresh: _safeRefreshFriends,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ResponsiveContainer.narrow(
                     child: EmptyState(
                       icon: Icons.people_outline_rounded,
                       title: 'Aún no tienes amigos',
-                      message: 'Busca atletas por nombre o usuario para entrenar juntos y comparar rangos.',
+                      message:
+                          'Busca atletas por nombre o usuario para entrenar juntos y comparar rangos.',
                       actionLabel: 'Buscar gente',
                       onAction: () => _tabCtrl.animateTo(2),
                     ),
                   ),
-                ],
-              ),
-            );
-          }
-          return RefreshIndicator(
-            color: brand.primary,
-            backgroundColor: AppTheme.card,
-            onRefresh: () => ref.refresh(friendsListProvider.future),
-            child: ListView.builder(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
-              itemCount: list.length,
-              itemBuilder: (_, i) {
-                final f = list[i];
-                return AppCard(
+                ),
+              ],
+            ),
+          );
+        }
+        return RefreshIndicator(
+          color: brand.primary,
+          backgroundColor: AppTheme.card,
+          onRefresh: _safeRefreshFriends,
+          child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+            itemCount: list.length,
+            itemBuilder: (_, i) {
+              final f = list[i];
+              return ResponsiveContainer.narrow(
+                child: AppCard(
+                  key: ValueKey('friend-${f.userId}'),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   margin: const EdgeInsets.only(bottom: 10),
                   onTap: () => context.push('/user/${f.userId}'),
@@ -249,7 +276,10 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                               '@${f.username}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                              style: const TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 12,
+                              ),
                             ),
                           ],
                         ),
@@ -258,84 +288,157 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                       IconButton(
                         tooltip: 'Duelo 3D',
                         visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                         padding: const EdgeInsets.all(6),
-                        icon: const Icon(Icons.sports_mma_rounded, color: AppTheme.hot, size: 21),
+                        icon: const Icon(Icons.sports_mma_rounded, color: AppTheme.hot, size: 20),
                         onPressed: () => context.push('/compare/${f.userId}'),
                       ),
                       IconButton(
                         tooltip: 'Enviar mensaje',
                         visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+                        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                         padding: const EdgeInsets.all(6),
-                        icon: Icon(Icons.chat_bubble_outline_rounded, color: brand.primary, size: 20),
+                        icon: Icon(
+                          Icons.chat_bubble_outline_rounded,
+                          color: brand.primary,
+                          size: 19,
+                        ),
                         onPressed: () => context.push('/chat/${f.userId}'),
                       ),
-                      IconButton(
-                        tooltip: 'Eliminar amigo',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-                        padding: const EdgeInsets.all(6),
+                      PopupMenuButton<String>(
+                        tooltip: 'Más opciones',
+                        padding: EdgeInsets.zero,
                         icon: const Icon(
-                          Icons.person_remove_outlined,
+                          Icons.more_vert_rounded,
                           color: AppTheme.textSecondary,
-                          size: 20,
+                          size: 19,
                         ),
-                        onPressed: () => _removeFriend(f),
+                        onSelected: (action) {
+                          if (action == 'remove') {
+                            _removeFriend(f);
+                          } else if (action == 'report') {
+                            showReportContentSheet(
+                              context: context,
+                              ref: ref,
+                              targetType: 'USER',
+                              targetId: f.userId,
+                              targetLabel: 'usuario',
+                            );
+                          } else if (action == 'block') {
+                            confirmAndBlockUser(
+                              context: context,
+                              ref: ref,
+                              userId: f.userId,
+                              displayName: f.name,
+                            );
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'remove',
+                            child: Row(
+                              children: [
+                                Icon(Icons.person_remove_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Text('Eliminar amigo'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'report',
+                            child: Row(
+                              children: [
+                                Icon(Icons.flag_outlined, size: 18, color: AppTheme.warning),
+                                SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Reportar usuario',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'block',
+                            child: Row(
+                              children: [
+                                Icon(Icons.block_rounded, size: 18, color: AppTheme.error),
+                                SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Bloquear usuario',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: AppTheme.error),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                );
-              },
-            ),
-          );
-        },
-      ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
   Widget _requestsList(BrandTheme brand) {
     final requests = ref.watch(pendingRequestsProvider);
-    return ResponsiveContainer.narrow(
-      child: requests.when(
-        loading: () => const ListCardsSkeleton(count: 4, height: 74),
-        error: (e, _) => ErrorState(
+    return requests.when(
+      loading: () => const ResponsiveContainer.narrow(
+        child: ListCardsSkeleton(count: 4, height: 74),
+      ),
+      error: (e, _) => ResponsiveContainer.narrow(
+        child: ErrorState(
           apiErrorMessage(e),
           onRetry: () => ref.invalidate(pendingRequestsProvider),
         ),
-        data: (list) {
-          if (list.isEmpty) {
-            return RefreshIndicator(
-              color: brand.primary,
-              backgroundColor: AppTheme.card,
-              onRefresh: () => ref.refresh(pendingRequestsProvider.future),
-              child: const CustomScrollView(
-                physics: AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverFillRemaining(
-                    hasScrollBody: false,
+      ),
+      data: (list) {
+        if (list.isEmpty) {
+          return RefreshIndicator(
+            color: brand.primary,
+            backgroundColor: AppTheme.card,
+            onRefresh: _safeRefreshRequests,
+            child: const CustomScrollView(
+              physics: AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ResponsiveContainer.narrow(
                     child: EmptyState(
                       icon: Icons.mark_email_read_outlined,
                       title: 'Sin solicitudes pendientes',
                       message: 'Cuando alguien quiera añadirte como amigo aparecerá aquí.',
                     ),
                   ),
-                ],
-              ),
-            );
-          }
-          return RefreshIndicator(
-            color: brand.primary,
-            backgroundColor: AppTheme.card,
-            onRefresh: () => ref.refresh(pendingRequestsProvider.future),
-            child: ListView.builder(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
-              itemCount: list.length,
-              itemBuilder: (_, i) {
-                final r = list[i];
-                final busy = _busyRequests.contains(r.id);
-                return AppCard(
+                ),
+              ],
+            ),
+          );
+        }
+        return RefreshIndicator(
+          color: brand.primary,
+          backgroundColor: AppTheme.card,
+          onRefresh: _safeRefreshRequests,
+          child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+            itemCount: list.length,
+            itemBuilder: (_, i) {
+              final r = list[i];
+              final busy = _busyRequests.contains(r.id);
+              return ResponsiveContainer.narrow(
+                child: AppCard(
+                  key: ValueKey('friend-req-${r.id}'),
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   margin: const EdgeInsets.only(bottom: 10),
                   onTap: () => context.push('/user/${r.senderId}'),
@@ -357,7 +460,10 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                               '@${r.senderUsername}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                              style: const TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 12,
+                              ),
                             ),
                           ],
                         ),
@@ -365,16 +471,15 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                       if (busy)
                         Padding(
                           padding: const EdgeInsets.all(10),
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: brand.primary),
-                          ),
+                          child: AppSpinner(size: 20, strokeWidth: 2, color: brand.primary),
                         )
                       else ...[
                         IconButton(
                           tooltip: 'Aceptar solicitud',
-                          icon: const Icon(Icons.check_circle_outline_rounded, color: AppTheme.success),
+                          icon: const Icon(
+                            Icons.check_circle_outline_rounded,
+                            color: AppTheme.success,
+                          ),
                           onPressed: () => _handleRequest(r.id, accept: true),
                         ),
                         IconButton(
@@ -385,12 +490,12 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                       ],
                     ],
                   ),
-                );
-              },
-            ),
-          );
-        },
-      ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -401,10 +506,10 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
     };
     final results = _query.length >= 2 ? ref.watch(userSearchProvider(_query)) : null;
 
-    return ResponsiveContainer.narrow(
-      child: Column(
-        children: [
-          Padding(
+    return Column(
+      children: [
+        ResponsiveContainer.narrow(
+          child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: ValueListenableBuilder<TextEditingValue>(
               valueListenable: _searchCtrl,
@@ -429,37 +534,48 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
               ),
             ),
           ),
-          if (results == null)
-            const Expanded(
+        ),
+        if (results == null)
+          const Expanded(
+            child: ResponsiveContainer.narrow(
               child: EmptyState(
                 icon: Icons.person_search_rounded,
                 title: 'Encuentra a tus compañeros',
                 message: 'Escribe al menos 2 caracteres para buscar por nombre o usuario.',
               ),
-            )
-          else
-            Expanded(
-              child: results.when(
-                loading: () => const ListCardsSkeleton(count: 5, height: 74),
-                error: (e, _) => ErrorState(
+            ),
+          )
+        else
+          Expanded(
+            child: results.when(
+              loading: () => const ResponsiveContainer.narrow(
+                child: ListCardsSkeleton(count: 5, height: 74),
+              ),
+              error: (e, _) => ResponsiveContainer.narrow(
+                child: ErrorState(
                   apiErrorMessage(e),
                   onRetry: () => ref.invalidate(userSearchProvider(_query)),
                 ),
-                data: (raw) {
-                  final list = raw.where((u) => u.id != myId).toList();
-                  if (list.isEmpty) {
-                    return const EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados');
-                  }
-                  return ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-                    itemCount: list.length,
-                    itemBuilder: (_, i) {
-                      final u = list[i];
-                      final busy = _busyUsers.contains(u.id);
-                      final isFriend = friendIds.contains(u.id);
-                      final sent = _sentUsers.contains(u.id);
+              ),
+              data: (raw) {
+                final list = raw.where((u) => u.id != myId).toList();
+                if (list.isEmpty) {
+                  return const ResponsiveContainer.narrow(
+                    child: EmptyState(icon: Icons.search_off_rounded, title: 'Sin resultados'),
+                  );
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+                  itemCount: list.length,
+                  itemBuilder: (_, i) {
+                    final u = list[i];
+                    final busy = _busyUsers.contains(u.id);
+                    final isFriend = friendIds.contains(u.id);
+                    final sent = _sentUsers.contains(u.id);
 
-                      return AppCard(
+                    return ResponsiveContainer.narrow(
+                      child: AppCard(
+                        key: ValueKey('search-user-${u.id}'),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         margin: const EdgeInsets.only(bottom: 10),
                         onTap: () => context.push('/user/${u.id}'),
@@ -538,27 +654,24 @@ class _FriendsScreenState extends ConsumerState<FriendsScreen> with SingleTicker
                               IconButton(
                                 tooltip: 'Enviar solicitud de amistad',
                                 icon: busy
-                                    ? SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: brand.primary,
-                                        ),
+                                    ? AppSpinner(
+                                        size: 18,
+                                        strokeWidth: 2,
+                                        color: brand.primary,
                                       )
                                     : Icon(Icons.person_add_alt_1_rounded, color: brand.primary),
                                 onPressed: busy ? null : () => _sendRequest(u.id),
                               ),
                           ],
                         ),
-                      );
-                    },
-                  );
-                },
-              ),
+                      ),
+                    );
+                  },
+                );
+              },
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }

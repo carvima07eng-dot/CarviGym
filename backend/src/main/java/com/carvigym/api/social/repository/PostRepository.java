@@ -28,6 +28,13 @@ public interface PostRepository extends JpaRepository<Post, Long> {
     @Query("SELECT p FROM Post p WHERE (p.visibility = 'PUBLIC' OR p.author.id IN :friendAndSelfIds) ORDER BY p.createdAt DESC, p.id DESC")
     Page<Post> findFeedPosts(@Param("friendAndSelfIds") List<Long> friendAndSelfIds, Pageable pageable);
 
+    @EntityGraph(attributePaths = "author")
+    @Query("SELECT p FROM Post p WHERE (p.visibility = 'PUBLIC' OR p.author.id IN :friendAndSelfIds) " +
+            "AND p.author.id NOT IN :excludedAuthorIds ORDER BY p.createdAt DESC, p.id DESC")
+    Page<Post> findFeedPostsExcluding(@Param("friendAndSelfIds") List<Long> friendAndSelfIds,
+                                      @Param("excludedAuthorIds") java.util.Collection<Long> excludedAuthorIds,
+                                      Pageable pageable);
+
     @Modifying(flushAutomatically = true)
     @Query("UPDATE Post p SET p.likesCount = p.likesCount + 1 WHERE p.id = :id")
     void incrementLikesCount(@Param("id") Long id);

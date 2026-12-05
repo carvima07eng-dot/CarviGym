@@ -41,6 +41,7 @@ public class CorporateWellnessAnalyticsService {
     private final ChallengeRepository challengeRepository;
     private final ChallengeParticipantRepository participantRepository;
     private final ChallengeService challengeService;
+    private final OrganizationAuditService auditService;
 
     @Transactional
     public OrganizationMemberDTO updateMyMembership(User user, Long orgId, UpdateMyMembershipRequest req) {
@@ -51,6 +52,11 @@ public class CorporateWellnessAnalyticsService {
         if (req.getShareWellnessAggregate() != null
                 && !req.getShareWellnessAggregate().equals(member.getShareWellnessAggregate())) {
             member.setShareWellnessAggregate(req.getShareWellnessAggregate());
+            member.setWellnessConsentUpdatedAt(LocalDateTime.now());
+        }
+        if (req.getShareWellnessWithCoach() != null
+                && !req.getShareWellnessWithCoach().equals(member.getShareWellnessWithCoach())) {
+            member.setShareWellnessWithCoach(req.getShareWellnessWithCoach());
             member.setWellnessConsentUpdatedAt(LocalDateTime.now());
         }
         memberRepository.save(member);
@@ -67,13 +73,18 @@ public class CorporateWellnessAnalyticsService {
                 .renewalDate(member.getRenewalDate())
                 .joinedAt(member.getJoinedAt())
                 .shareWellnessAggregate(Boolean.TRUE.equals(member.getShareWellnessAggregate()))
+                .shareWellnessWithCoach(Boolean.TRUE.equals(member.getShareWellnessWithCoach()))
+                .parqClearanceStatus(member.getParqClearanceStatus())
+                .ptCreditsRemaining(member.getPtCreditsRemaining())
                 .build();
     }
 
     @Transactional(readOnly = true)
     public List<B2bDashboardDTO.DepartmentStatDTO> getDepartmentLeaderboard(User user, Long orgId) {
         accessGuard.requireActiveMember(orgId, user.getId());
-        List<OrganizationMember> members = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId);
+        List<OrganizationMember> members = memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId).stream()
+                .filter(m -> m.getMembershipStatus().canCheckIn())
+                .toList();
         if (members.isEmpty()) return List.of();
 
         LocalDateTime now = LocalDateTime.now();
@@ -131,7 +142,7 @@ public class CorporateWellnessAnalyticsService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<ChallengeDTO> listOrgChallenges(User user, Long orgId) {
         accessGuard.requireActiveMember(orgId, user.getId());
         return challengeService.getOrganizationChallenges(orgId, user.getId());
@@ -153,17 +164,17 @@ public class CorporateWellnessAnalyticsService {
         );
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public List<DepartmentChallengeStandingDTO> getChallengeDepartmentLeaderboard(User user, Long orgId, Long challengeId) {
         accessGuard.requireActiveMember(orgId, user.getId());
-        Challenge challenge = challengeRepository.findByIdAndOrganizationId(challengeId, orgId)
+        challengeRepository.findByIdAndOrganizationId(challengeId, orgId)
                 .orElseThrow(() -> new ResourceNotFoundException("Reto de organización no encontrado"));
-        challengeService.recomputeOrganizationChallenge(challenge);
 
         List<ChallengeParticipant> participants = participantRepository
                 .findByChallengeIdOrderByCurrentValueDesc(challengeId);
         Map<Long, String> deptByUser = new HashMap<>();
         for (OrganizationMember m : memberRepository.findByOrganizationIdOrderByJoinedAtAsc(orgId)) {
+            if (!m.getMembershipStatus().canCheckIn()) continue;
             String dept = (m.getDepartment() != null && !m.getDepartment().isBlank())
                     ? m.getDepartment().trim() : "General";
             deptByUser.put(m.getUser().getId(), dept);
@@ -171,13 +182,18 @@ public class CorporateWellnessAnalyticsService {
 
         Map<String, List<Double>> scoresByDept = new LinkedHashMap<>();
         for (ChallengeParticipant cp : participants) {
-            String dept = deptByUser.getOrDefault(cp.getUser().getId(), "General");
+            String dept = deptByUser.get(cp.getUser().getId());
+            if (dept == null) continue;
             scoresByDept.computeIfAbsent(dept, k -> new ArrayList<>())
                     .add(cp.getCurrentValue() != null ? cp.getCurrentValue() : 0.0);
         }
 
         List<DepartmentChallengeStandingDTO> standings = new ArrayList<>();
         for (Map.Entry<String, List<Double>> e : scoresByDept.entrySet()) {
+            // Suppress small departments (< 5 participants) to prevent individual activity attribution
+            if (e.getValue().size() < K_ANONYMITY_MIN_USERS) {
+                continue;
+            }
             double total = e.getValue().stream().mapToDouble(Double::doubleValue).sum();
             double avg = e.getValue().isEmpty() ? 0.0 : total / e.getValue().size();
             standings.add(DepartmentChallengeStandingDTO.builder()
@@ -206,8 +222,9 @@ public class CorporateWellnessAnalyticsService {
 
     @Transactional
     public HrDashboardDTO updateHrSettings(User actor, Long orgId, UpdateHrSettingsRequest req) {
-        OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
-        Organization org = admin.getOrganization();
+        Organization org = organizationRepository.findByIdForUpdate(orgId)
+                .orElseThrow(() -> new ResourceNotFoundException("Organización no encontrada"));
+        accessGuard.requireAdmin(orgId, actor.getId());
         accessGuard.requireFeature(org, OrganizationFeature.HR_ANALYTICS);
 
         if (req.getHrDailyAbsenteeismCostEur() != null) {
@@ -230,24 +247,30 @@ public class CorporateWellnessAnalyticsService {
         }
         org.setUpdatedAt(LocalDateTime.now());
         organizationRepository.save(org);
+        auditService.record(org, actor, "HR_SETTINGS_UPDATED", "ORGANIZATION", orgId,
+                "Actualizada configuración de bienestar corporativo y ROI RRHH", Map.of());
         return buildHrDashboard(org);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public HrDashboardDTO exportHrReportJson(User actor, Long orgId) {
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = admin.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.HR_EXPORT);
+        auditService.record(org, actor, "HR_REPORT_EXPORTED", "ORGANIZATION", orgId,
+                "Exportado informe de bienestar RRHH (JSON)", Map.of("format", "json"));
         return buildHrDashboard(org);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public String exportHrReportCsv(User actor, Long orgId) {
         OrganizationMember admin = accessGuard.requireAdmin(orgId, actor.getId());
         Organization org = admin.getOrganization();
         accessGuard.requireFeature(org, OrganizationFeature.HR_EXPORT);
 
         HrDashboardDTO dash = buildHrDashboard(org);
+        auditService.record(org, actor, "HR_REPORT_EXPORTED", "ORGANIZATION", orgId,
+                "Exportado informe de bienestar RRHH (CSV)", Map.of("format", "csv"));
         StringBuilder csv = new StringBuilder("\uFEFF");
         csv.append("Seccion,Departamento,Empleados,Activos_14d,Participacion_Pct,Muestra_OptIn,Suprimido_K5,Motivo_Supresion,Sueno_Medio_h,Energia_Media,Estres_Medio,Readiness_Medio,Riesgo_Burnout_Pct,Entrenos_30d,Pasos_30d\n");
 
@@ -314,7 +337,8 @@ public class CorporateWellnessAnalyticsService {
         Map<Long, LocalDateTime> lastWorkout = new HashMap<>();
         Map<Long, Long> checkIns30d = new HashMap<>();
         Map<Long, LocalDateTime> lastCheckIn = new HashMap<>();
-        Map<Long, Long> steps30d = new HashMap<>();
+        Map<Long, Long> optedInSteps30d = new HashMap<>();
+        Set<Long> optedInSet = new HashSet<>(optedInUserIds);
 
         if (!allUserIds.isEmpty()) {
             for (Object[] row : workoutRepository.summarizeFinishedByUsersSince(allUserIds, thirtyDaysAgoDt)) {
@@ -327,8 +351,11 @@ public class CorporateWellnessAnalyticsService {
                 lastCheckIn.put(uid, (LocalDateTime) row[1]);
                 checkIns30d.put(uid, ((Number) row[2]).longValue());
             }
-            for (Object[] row : wellnessLogRepository.sumStepsByUsersBetween(allUserIds, thirtyDaysAgoDate, today)) {
-                steps30d.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+        }
+        // CRITICAL (C-1): Aggregate steps STRICTLY over opted-in users!
+        if (!optedInUserIds.isEmpty()) {
+            for (Object[] row : wellnessLogRepository.sumStepsByUsersBetween(optedInUserIds, thirtyDaysAgoDate, today)) {
+                optedInSteps30d.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
             }
         }
 
@@ -342,11 +369,13 @@ public class CorporateWellnessAnalyticsService {
         }
 
         long activeEmployees14d = 0;
-        long totalStepsAll = 0;
+        long totalOptedInStepsAll = 0;
         Map<String, List<OrganizationMember>> byDept = new LinkedHashMap<>();
         for (OrganizationMember m : members) {
             Long uid = m.getUser().getId();
-            totalStepsAll += steps30d.getOrDefault(uid, 0L);
+            if (optedInSet.contains(uid)) {
+                totalOptedInStepsAll += optedInSteps30d.getOrDefault(uid, 0L);
+            }
             long w = workouts30d.getOrDefault(uid, 0L);
             long c = checkIns30d.getOrDefault(uid, 0L);
             LocalDateTime lastAct = latestOf(lastWorkout.get(uid), lastCheckIn.get(uid));
@@ -365,27 +394,27 @@ public class CorporateWellnessAnalyticsService {
                 ? "Se requieren al menos " + K_ANONYMITY_MIN_USERS + " empleados con consentimiento y check-ins de bienestar."
                 : null;
 
-        // Build raw department wellbeing rows
+        // Build raw department wellbeing rows (totalWorkouts30d & totalSteps30d strictly over opted-in members!)
         List<DeptWorkRow> deptRows = new ArrayList<>();
         for (Map.Entry<String, List<OrganizationMember>> e : byDept.entrySet()) {
             String dept = e.getKey();
             List<OrganizationMember> deptMembers = e.getValue();
             long deptActive = 0;
-            long deptWorkouts = 0;
-            long deptSteps = 0;
+            long deptOptedInWorkouts = 0;
+            long deptOptedInSteps = 0;
             List<Long> deptOptedIn = new ArrayList<>();
             for (OrganizationMember m : deptMembers) {
                 Long uid = m.getUser().getId();
                 long w = workouts30d.getOrDefault(uid, 0L);
                 long c = checkIns30d.getOrDefault(uid, 0L);
-                deptWorkouts += w;
-                deptSteps += steps30d.getOrDefault(uid, 0L);
                 LocalDateTime lastAct = latestOf(lastWorkout.get(uid), lastCheckIn.get(uid));
                 if (lastAct != null && Duration.between(lastAct, now).toDays() <= 14 && (w > 0 || c > 0)) {
                     deptActive++;
                 }
                 if (Boolean.TRUE.equals(m.getShareWellnessAggregate())) {
                     deptOptedIn.add(uid);
+                    deptOptedInWorkouts += w;
+                    deptOptedInSteps += optedInSteps30d.getOrDefault(uid, 0L);
                 }
             }
             WellbeingAggregate deptAgg = aggregateWellbeing(deptOptedIn, wellbeingLogsByUser);
@@ -393,24 +422,32 @@ public class CorporateWellnessAnalyticsService {
             boolean sleepSuppressed = primarySuppressed || orgSleepSuppressed || deptAgg.sleepUserCount < K_ANONYMITY_MIN_USERS;
             String reason = primarySuppressed ? "PRIMARY_K_ANONYMITY" : null;
             deptRows.add(new DeptWorkRow(dept, deptMembers.size(), deptActive, deptOptedIn.size(),
-                    deptAgg, deptWorkouts, deptSteps, primarySuppressed, sleepSuppressed, reason));
+                    deptAgg, deptOptedInWorkouts, deptOptedInSteps, primarySuppressed, sleepSuppressed, reason));
         }
 
-        // TRUE COMPLEMENTARY SUPPRESSION (prevents 10 + 8 + 1 difference attacks against org-wide totals!)
+        // TRUE COMPLEMENTARY SUPPRESSION:
+        // Ensures the union of all suppressed departments contains >= 2 departments AND (if any wellbeing or opted-in
+        // activity exists in the suppressed pool) >= K_ANONYMITY_MIN_USERS users, preventing both difference attacks
+        // (10 + 8 + 1) and lone 0-count / single-opted-in-steps department isolation without over-suppressing healthy depts!
         if (!orgSuppressed) {
             long suppressedSampleSum = 0;
-            int suppressedWithDataCount = 0;
+            long suppressedOptedInSum = 0;
+            int suppressedTotalCount = 0;
             for (DeptWorkRow r : deptRows) {
-                if (r.suppressed && r.agg.userCount > 0) {
+                if (r.suppressed) {
+                    suppressedTotalCount++;
                     suppressedSampleSum += r.agg.userCount;
-                    suppressedWithDataCount++;
+                    suppressedOptedInSum += r.optedInCount;
                 }
             }
-            while (suppressedWithDataCount > 0
-                    && (suppressedWithDataCount < 2 || suppressedSampleSum < K_ANONYMITY_MIN_USERS)) {
+            while (suppressedTotalCount > 0 && (
+                    suppressedTotalCount < 2
+                    || (suppressedSampleSum > 0 && suppressedSampleSum < K_ANONYMITY_MIN_USERS)
+                    || (suppressedOptedInSum > 0 && suppressedOptedInSum < K_ANONYMITY_MIN_USERS))) {
                 DeptWorkRow smallestUnsuppressed = deptRows.stream()
                         .filter(r -> !r.suppressed)
                         .min(Comparator.comparingLong((DeptWorkRow r) -> r.agg.userCount)
+                                .thenComparingLong(r -> r.optedInCount)
                                 .thenComparing(r -> r.department))
                         .orElse(null);
                 if (smallestUnsuppressed == null) break;
@@ -418,7 +455,8 @@ public class CorporateWellnessAnalyticsService {
                 smallestUnsuppressed.sleepSuppressed = true;
                 smallestUnsuppressed.suppressionReason = "COMPLEMENTARY_K_ANONYMITY";
                 suppressedSampleSum += smallestUnsuppressed.agg.userCount;
-                suppressedWithDataCount++;
+                suppressedOptedInSum += smallestUnsuppressed.optedInCount;
+                suppressedTotalCount++;
             }
         }
 
@@ -454,7 +492,7 @@ public class CorporateWellnessAnalyticsService {
                     .totalMembers(r.totalMembers)
                     .activeMembers14d(r.activeMembers14d)
                     .participationPct(partPct)
-                    // Mask optedInCount on suppressed departments so consent status cannot be inferred for k<5
+                    // Mask optedInCount, workouts & steps on suppressed departments so k<5 individual activity never leaks!
                     .optedInCount(r.suppressed ? 0L : r.optedInCount)
                     .wellbeingSampleSize(r.suppressed ? 0L : r.agg.userCount)
                     .suppressed(r.suppressed)
@@ -464,8 +502,8 @@ public class CorporateWellnessAnalyticsService {
                     .avgStressLevel(r.suppressed ? null : r.agg.avgStress)
                     .avgReadinessScore(r.suppressed ? null : r.agg.avgReadiness)
                     .burnoutRiskPct(r.suppressed ? null : r.agg.burnoutPct)
-                    .totalWorkouts30d(r.totalWorkouts30d)
-                    .totalSteps30d(r.totalSteps30d)
+                    .totalWorkouts30d(r.suppressed ? 0L : r.totalWorkouts30d)
+                    .totalSteps30d(r.suppressed ? 0L : r.totalSteps30d)
                     .build();
         }).sorted(Comparator.comparing(HrDashboardDTO.DepartmentWellbeingDTO::getParticipationPct, Comparator.reverseOrder())
                 .thenComparing(HrDashboardDTO.DepartmentWellbeingDTO::getDepartment))
@@ -476,8 +514,9 @@ public class CorporateWellnessAnalyticsService {
                 : OrganizationAccessGuard.round1((activeEmployees14d * 100.0) / totalEmployees);
         double optInRatePct = totalEmployees == 0 ? 0.0
                 : OrganizationAccessGuard.round1((optedInUserIds.size() * 100.0) / totalEmployees);
-        double avgDailySteps = totalEmployees == 0 ? 0.0
-                : OrganizationAccessGuard.round1(totalStepsAll / (totalEmployees * 30.0));
+        long safeOrgSteps30d = orgSuppressed ? 0L : totalOptedInStepsAll;
+        double avgDailySteps = (orgSuppressed || optedInUserIds.isEmpty()) ? 0.0
+                : OrganizationAccessGuard.round1(safeOrgSteps30d / (optedInUserIds.size() * 30.0));
 
         HrDashboardDTO.HrRoiDTO roi = computeHrRoi(org, totalEmployees, activeParticipationPct);
 
@@ -498,7 +537,7 @@ public class CorporateWellnessAnalyticsService {
                 .avgStressLevel(orgSuppressed ? null : orgAgg.avgStress)
                 .avgReadinessScore(orgSuppressed ? null : orgAgg.avgReadiness)
                 .burnoutRiskPct(orgSuppressed ? null : orgAgg.burnoutPct)
-                .totalSteps30d(totalStepsAll)
+                .totalSteps30d(safeOrgSteps30d)
                 .avgDailySteps(avgDailySteps)
                 .departments(deptDtos)
                 .roi(roi)

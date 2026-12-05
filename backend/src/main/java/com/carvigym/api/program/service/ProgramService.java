@@ -25,12 +25,18 @@ import com.carvigym.api.workout.entity.Workout;
 import com.carvigym.api.workout.repository.WorkoutRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 @Service
@@ -39,6 +45,9 @@ public class ProgramService {
 
     public static final int XP_PROGRAM_DAY = 30;
     public static final int XP_PROGRAM_COMPLETE = 200;
+    private static final int GENERATION_LOCK_STRIPES = 64;
+
+    private final ReentrantLock[] userGenerationLocks = createStripedLocks();
 
     private final TrainingProgramRepository programRepository;
     private final ProgramDayRepository programDayRepository;
@@ -47,6 +56,15 @@ public class ProgramService {
     private final WorkoutRepository workoutRepository;
     private final UserRepository userRepository;
     private final ProgressService progressService;
+    private final PlatformTransactionManager transactionManager;
+
+    private static ReentrantLock[] createStripedLocks() {
+        ReentrantLock[] locks = new ReentrantLock[GENERATION_LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
+    }
 
     private record SplitSlot(String title, String focusMuscles, List<ExercisePick> picks) {}
     private record ExercisePick(String preferredName, MuscleGroup fallbackMuscle, boolean primaryCompound) {}
@@ -58,6 +76,7 @@ public class ProgramService {
             String programName,
             boolean dayCompleted,
             boolean programCompleted,
+            boolean completionXpEligible,
             int dayXp,
             int completionXp) {
 
@@ -66,13 +85,24 @@ public class ProgramService {
         }
 
         public static AutoCompleteOutcome none() {
-            return new AutoCompleteOutcome(null, null, null, null, false, false, 0, 0);
+            return new AutoCompleteOutcome(null, null, null, null, false, false, false, 0, 0);
         }
     }
 
-    @Transactional
+    /**
+     * Self-serve mesocycle generation acquires the per-user lock BEFORE opening the DB transaction so
+     * waiting threads never hold a HikariCP connection while blocked on the JVM lock.
+     */
     public TrainingProgramDTO generateProgram(User user, GenerateProgramRequest req) {
-        return generateProgramForUser(user, req, null, null);
+        ReentrantLock stripeLock = stripeLockFor(user.getId());
+        stripeLock.lock();
+        try {
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+            return tx.execute(status -> generateProgramForUserInternal(user, req, null, null));
+        } finally {
+            stripeLock.unlock();
+        }
     }
 
     @Transactional
@@ -80,6 +110,38 @@ public class ProgramService {
                                                      GenerateProgramRequest req,
                                                      Organization organization,
                                                      User assignedBy) {
+        ReentrantLock stripeLock = stripeLockFor(targetUser.getId());
+        boolean acquiredHere = !stripeLock.isHeldByCurrentThread();
+        boolean unlockOnTxCompletion = false;
+        if (acquiredHere) {
+            stripeLock.lock();
+        }
+        try {
+            if (acquiredHere && TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        stripeLock.unlock();
+                    }
+                });
+                unlockOnTxCompletion = true;
+            }
+            return generateProgramForUserInternal(targetUser, req, organization, assignedBy);
+        } finally {
+            if (acquiredHere && !unlockOnTxCompletion) {
+                stripeLock.unlock();
+            }
+        }
+    }
+
+    private ReentrantLock stripeLockFor(Long userId) {
+        return userGenerationLocks[Math.floorMod(Long.hashCode(userId), GENERATION_LOCK_STRIPES)];
+    }
+
+    private TrainingProgramDTO generateProgramForUserInternal(User targetUser,
+                                                              GenerateProgramRequest req,
+                                                              Organization organization,
+                                                              User assignedBy) {
         ProgramGoal goal = req.getGoal();
         if (goal == null) {
             throw new BadRequestException("El objetivo del programa es obligatorio.");
@@ -101,12 +163,12 @@ public class ProgramService {
             throw new BadRequestException("No hay ejercicios del catálogo disponibles para generar el programa.");
         }
 
-        // Serialize per-user program generation so concurrent requests never leave two active programs
-        User lockedTarget = userRepository.findByIdForUpdate(targetUser.getId())
+        // Load target user WITHOUT `FOR UPDATE` (eliminating PG users FOR UPDATE vs FOR KEY SHARE AB-BA deadlocks)
+        User target = userRepository.findById(targetUser.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado."));
 
-        // Deactivate any previous active program cleanly while keeping full history
-        List<TrainingProgram> prevActive = programRepository.findByUserIdAndActiveTrue(lockedTarget.getId());
+        // Lock existing active programs directly in deterministic id ASC order before deactivating
+        List<TrainingProgram> prevActive = programRepository.findActiveByUserIdForUpdate(target.getId());
         if (!prevActive.isEmpty()) {
             prevActive.forEach(p -> p.setActive(false));
             programRepository.saveAllAndFlush(prevActive);
@@ -142,7 +204,7 @@ public class ProgramService {
             String routineDesc = OrganizationAccessGuard.clamp(
                     "Sesión del mesociclo " + programName + " (" + goal.getLabelEs() + ") · Enfoque: " + slot.focusMuscles(), 500);
             Routine routine = Routine.builder()
-                    .creator(lockedTarget)
+                    .creator(target)
                     .name(routineName)
                     .description(routineDesc)
                     .isPublic(false)
@@ -160,7 +222,7 @@ public class ProgramService {
         }
 
         TrainingProgram program = TrainingProgram.builder()
-                .user(lockedTarget)
+                .user(target)
                 .organization(organization)
                 .assignedBy(assignedBy)
                 .name(programName)
@@ -242,6 +304,9 @@ public class ProgramService {
             if (!linkedWorkout.getUser().getId().equals(user.getId())) {
                 throw new ForbiddenException("El entrenamiento indicado no pertenece a tu cuenta.");
             }
+            if (programDayRepository.existsByCompletedWorkoutIdAndIdNot(linkedWorkout.getId(), dayId)) {
+                throw new BadRequestException("Este entrenamiento ya está vinculado a otra sesión del mesociclo.");
+            }
         }
 
         TrainingProgram program = programRepository.findByIdForUpdate(programId)
@@ -256,23 +321,35 @@ public class ProgramService {
                 .orElseThrow(() -> new ResourceNotFoundException("Sesión del programa no encontrada."));
 
         if (linkedWorkout != null) {
+            if (day.getCompletedWorkout() != null && !day.getCompletedWorkout().getId().equals(linkedWorkout.getId())) {
+                throw new BadRequestException("Esta sesión ya tiene otro entrenamiento vinculado.");
+            }
             day.setCompletedWorkout(linkedWorkout);
         }
 
         int xpAwarded = 0;
         LocalDateTime now = LocalDateTime.now();
+        boolean dirtyDay = false;
         if (day.getCompletedAt() == null) {
             day.setCompletedAt(now);
+            dirtyDay = true;
+        }
+        if (linkedWorkout != null) {
+            dirtyDay = true;
+        }
+        if (dirtyDay) {
             programDayRepository.saveAndFlush(day);
+        }
 
+        // Anti-exploit: award XP_PROGRAM_DAY ONLY when linked to a real finished workout
+        Workout effectiveWorkout = day.getCompletedWorkout();
+        if (effectiveWorkout != null && effectiveWorkout.getFinishedAt() != null) {
             String dayTag = "[Programa:P" + program.getId() + ":D" + day.getId() + "]";
             xpAwarded += progressService.awardUniqueMilestoneXp(
                     user.getId(),
                     dayTag,
                     XP_PROGRAM_DAY,
                     dayTag + " Sesión completada: " + day.getTitle());
-        } else if (req != null && req.getWorkoutId() != null) {
-            programDayRepository.saveAndFlush(day);
         }
 
         Optional<Integer> lowestIncompleteWeek = program.getDays().stream()
@@ -284,6 +361,9 @@ public class ProgramService {
             program.setCurrentWeek(program.getDurationWeeks());
             if (program.getCompletedAt() == null) {
                 program.setCompletedAt(now);
+            }
+            // Anti-exploit: award XP_PROGRAM_COMPLETE ONLY when >= 75% of days have real finished workouts
+            if (meetsCompletionXpThreshold(program)) {
                 String finishTag = "[Programa:P" + program.getId() + ":COMPLETADO]";
                 xpAwarded += progressService.awardUniqueMilestoneXp(
                         user.getId(),
@@ -306,11 +386,16 @@ public class ProgramService {
      */
     @Transactional
     public AutoCompleteOutcome lockAndMarkNextMatchingDayForWorkout(User user, Workout workout) {
-        if (user == null || workout == null || workout.getRoutine() == null) {
+        if (user == null || workout == null || workout.getRoutine() == null || workout.getFinishedAt() == null) {
             return AutoCompleteOutcome.none();
         }
         Long routineId = workout.getRoutine().getId();
         if (routineId == null) {
+            return AutoCompleteOutcome.none();
+        }
+
+        // Guard against linking the same finished workout to multiple program days across any program
+        if (workout.getId() != null && programDayRepository.existsByCompletedWorkoutId(workout.getId())) {
             return AutoCompleteOutcome.none();
         }
 
@@ -357,12 +442,14 @@ public class ProgramService {
                 .min(Integer::compareTo);
 
         boolean programCompleted = false;
+        boolean completionXpEligible = false;
         if (lowestIncompleteWeek.isEmpty()) {
             program.setCurrentWeek(program.getDurationWeeks());
             if (program.getCompletedAt() == null) {
                 program.setCompletedAt(now);
                 programCompleted = true;
             }
+            completionXpEligible = meetsCompletionXpThreshold(program);
         } else {
             program.setCurrentWeek(lowestIncompleteWeek.get());
         }
@@ -375,6 +462,7 @@ public class ProgramService {
                 program.getName(),
                 true,
                 programCompleted,
+                completionXpEligible,
                 0,
                 0
         );
@@ -397,7 +485,7 @@ public class ProgramService {
                 dayTag + " Sesión completada: " + marked.dayTitle());
 
         int completionXp = 0;
-        if (marked.programCompleted()) {
+        if (marked.completionXpEligible()) {
             String finishTag = "[Programa:P" + marked.programId() + ":COMPLETADO]";
             completionXp = progressService.awardUniqueMilestoneXp(
                     user.getId(),
@@ -412,6 +500,7 @@ public class ProgramService {
                 marked.programName(),
                 true,
                 marked.programCompleted(),
+                marked.completionXpEligible(),
                 dayXp,
                 completionXp
         );
@@ -437,7 +526,36 @@ public class ProgramService {
         if (!program.getUser().getId().equals(user.getId())) {
             throw new ForbiddenException("No tienes permiso para eliminar este programa.");
         }
+        Set<Long> candidateRoutineIds = program.getDays().stream()
+                .map(ProgramDay::getRoutine)
+                .filter(Objects::nonNull)
+                .filter(r -> r.getCreator().getId().equals(user.getId())
+                        && !Boolean.TRUE.equals(r.getIsPublic())
+                        && !Boolean.TRUE.equals(r.getIsClubTemplate()))
+                .map(Routine::getId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
         programRepository.delete(program);
+        programRepository.flush();
+
+        for (Long routineId : candidateRoutineIds) {
+            if (workoutRepository.countByRoutineId(routineId) == 0
+                    && programDayRepository.countByRoutineId(routineId) == 0
+                    && routineRepository.countBySourceRoutineId(routineId) == 0) {
+                routineRepository.deleteById(routineId);
+            }
+        }
+    }
+
+    private static boolean meetsCompletionXpThreshold(TrainingProgram program) {
+        int totalDays = program.getDays().size();
+        if (totalDays == 0) {
+            return false;
+        }
+        long finishedWorkoutDays = program.getDays().stream()
+                .filter(d -> d.getCompletedWorkout() != null && d.getCompletedWorkout().getFinishedAt() != null)
+                .count();
+        return finishedWorkoutDays * 4L >= totalDays * 3L;
     }
 
     // ------------------------------------------------------------------ Periodization Math

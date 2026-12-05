@@ -22,10 +22,152 @@ class CameraDiagnostics {
   });
 }
 
+/// Zero-copy plane view used internally & in deterministic camera tests.
+@visibleForTesting
+class CameraPlaneBuffer {
+  final Uint8List bytes;
+  final int bytesPerRow;
+  final int? bytesPerPixel;
+
+  const CameraPlaneBuffer({
+    required this.bytes,
+    required this.bytesPerRow,
+    this.bytesPerPixel,
+  });
+}
+
+/// Zero-copy frame view decoupled from `camera_platform_interface` internals.
+@visibleForTesting
+class CameraFrameBuffer {
+  final int width;
+  final int height;
+  final dynamic rawFormat;
+  final List<CameraPlaneBuffer> planes;
+
+  const CameraFrameBuffer({
+    required this.width,
+    required this.height,
+    required this.rawFormat,
+    required this.planes,
+  });
+
+  factory CameraFrameBuffer.fromCameraImage(CameraImage image) {
+    return CameraFrameBuffer(
+      width: image.width,
+      height: image.height,
+      rawFormat: image.format.raw,
+      planes: [
+        for (final p in image.planes)
+          CameraPlaneBuffer(
+            bytes: p.bytes,
+            bytesPerRow: p.bytesPerRow,
+            bytesPerPixel: p.bytesPerPixel,
+          ),
+      ],
+    );
+  }
+}
+
+/// Testable abstraction over [CameraController] lifecycle & preview widget.
+@visibleForTesting
+abstract class CameraPoseSessionAdapter {
+  ValueListenable<CameraValue> get valueListenable;
+  CameraValue get value;
+  Future<void> initialize();
+  Future<void> startImageStream(void Function(CameraFrameBuffer frame) onFrame);
+  Future<void> stopImageStream();
+  Future<void> dispose();
+  Widget buildPreview();
+}
+
+/// Testable abstraction over ML Kit [PoseDetector].
+@visibleForTesting
+abstract class PoseDetectorAdapter {
+  Future<List<Pose>> processImage(InputImage inputImage);
+  Future<void> close();
+}
+
+/// Optional deterministic overrides for unit/widget testing camera resilience
+/// (permission denial, empty cameras, 12-frame circuit breaker, iOS rotation,
+/// and pause/resume lifecycle teardown ordering).
+@visibleForTesting
+class CameraPoseFeedTestHooks {
+  final bool forceMobileCameraSupport;
+  final bool? isAndroidOverride;
+  final bool? isIOSOverride;
+  final int? minInferenceCooldownMs;
+  final Future<List<CameraDescription>> Function()? availableCameras;
+  final CameraPoseSessionAdapter Function(
+    CameraDescription camera,
+    ResolutionPreset preset, {
+    required bool enableAudio,
+    required ImageFormatGroup imageFormatGroup,
+  })? createSession;
+  final PoseDetectorAdapter Function()? createDetector;
+
+  const CameraPoseFeedTestHooks({
+    this.forceMobileCameraSupport = false,
+    this.isAndroidOverride,
+    this.isIOSOverride,
+    this.minInferenceCooldownMs,
+    this.availableCameras,
+    this.createSession,
+    this.createDetector,
+  });
+}
+
+class _RealCameraSessionAdapter implements CameraPoseSessionAdapter {
+  final CameraController _controller;
+
+  _RealCameraSessionAdapter(this._controller);
+
+  @override
+  ValueListenable<CameraValue> get valueListenable => _controller;
+
+  @override
+  CameraValue get value => _controller.value;
+
+  @override
+  Future<void> initialize() => _controller.initialize();
+
+  @override
+  Future<void> startImageStream(
+    void Function(CameraFrameBuffer frame) onFrame,
+  ) {
+    return _controller.startImageStream(
+      (image) => onFrame(CameraFrameBuffer.fromCameraImage(image)),
+    );
+  }
+
+  @override
+  Future<void> stopImageStream() => _controller.stopImageStream();
+
+  @override
+  Future<void> dispose() => _controller.dispose();
+
+  @override
+  Widget buildPreview() => CameraPreview(_controller);
+}
+
+class _RealPoseDetectorAdapter implements PoseDetectorAdapter {
+  final PoseDetector _detector;
+
+  _RealPoseDetectorAdapter(this._detector);
+
+  @override
+  Future<List<Pose>> processImage(InputImage inputImage) =>
+      _detector.processImage(inputImage);
+
+  @override
+  Future<void> close() => _detector.close();
+}
+
 /// IO pose feed: runs real on-device ML Kit Pose Detection over CameraController
 /// on Android/iOS with serialized camera lifecycle, cached YUV_420_888 -> NV21
 /// conversion, padded 1-plane NV21 stripping, accurate sensor+device rotation
-/// compensation, and exact Preview ↔ ImageAnalysis dimensions for 1:1 overlay lock.
+/// compensation (with `rotation0deg` on upright iOS BGRA frames), safe
+/// endOfFrame unmount barrier before controller disposal, and exact
+/// Preview ↔ ImageAnalysis dimensions for 1:1 overlay lock.
 /// Gracefully runs simulator backdrop on Desktop.
 class CameraPoseFeed extends StatefulWidget {
   final bool useFrontCamera;
@@ -38,6 +180,9 @@ class CameraPoseFeed extends StatefulWidget {
   final void Function(bool cameraAvailable, String? statusNote) onStatusChanged;
   final Widget Function(BuildContext context, bool isLiveCamera) overlayBuilder;
 
+  @visibleForTesting
+  final CameraPoseFeedTestHooks? testHooks;
+
   const CameraPoseFeed({
     super.key,
     required this.useFrontCamera,
@@ -49,7 +194,30 @@ class CameraPoseFeed extends StatefulWidget {
     this.onDiagnostics,
     required this.onStatusChanged,
     required this.overlayBuilder,
+    @visibleForTesting this.testHooks,
   });
+
+  @visibleForTesting
+  static InputImageRotation computeInputImageRotation({
+    required CameraDescription camera,
+    required DeviceOrientation deviceOrientation,
+    required bool isIOS,
+    required bool isAndroid,
+  }) {
+    // On iOS camera_avfoundation already delivers upright BGRA frames.
+    if (isIOS) return InputImageRotation.rotation0deg;
+    int rotationDeg = camera.sensorOrientation;
+    if (isAndroid) {
+      final deviceComp = _CameraPoseFeedState._orientations[deviceOrientation] ?? 0;
+      if (camera.lensDirection == CameraLensDirection.front) {
+        rotationDeg = (camera.sensorOrientation + deviceComp) % 360;
+      } else {
+        rotationDeg = (camera.sensorOrientation - deviceComp + 360) % 360;
+      }
+    }
+    return InputImageRotationValue.fromRawValue(rotationDeg) ??
+        InputImageRotation.rotation0deg;
+  }
 
   @override
   State<CameraPoseFeed> createState() => _CameraPoseFeedState();
@@ -65,20 +233,24 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
   };
 
   // Post-inference cooldown (~70 ms -> ~14 FPS) to keep mid-range phones cool & UI 60 FPS
-  static const int _minInferenceCooldownMs = 70;
+  static const int _defaultMinInferenceCooldownMs = 70;
   static const int _poseLostDebounceMs = 900;
   static const int _diagIntervalMs = 1000;
 
-  CameraController? _controller;
+  CameraPoseSessionAdapter? _controller;
+  ValueListenable<CameraValue>? _attachedValueListenable;
+  final ValueNotifier<CameraValue?> _cameraValueNotifier = ValueNotifier(null);
   CameraDescription? _camera;
-  PoseDetector? _detector;
+  PoseDetectorAdapter? _detector;
 
   // Serialized lifecycle state machine
   Future<void> _opChain = Future<void>.value();
   int _sessionEpoch = 0;
   bool _isAppActive = true;
+  bool _initializing = false;
   bool _pendingReinit = false;
   bool _cameraReady = false;
+  bool _previewPendingUnmount = false;
   bool _disposed = false;
   bool _processing = false;
   Completer<void>? _inFlightInference;
@@ -98,8 +270,18 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
   int _consecutiveFrameErrors = 0;
   bool _reportedFrameFailure = false;
 
+  bool get _isAndroid =>
+      widget.testHooks?.isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+
+  bool get _isIOS =>
+      widget.testHooks?.isIOSOverride ?? (!kIsWeb && Platform.isIOS);
+
   bool get _supportsMobileCamera =>
-      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+      (widget.testHooks?.forceMobileCameraSupport ?? false) ||
+      (!kIsWeb && (_isAndroid || _isIOS));
+
+  int get _minInferenceCooldownMs =>
+      widget.testHooks?.minInferenceCooldownMs ?? _defaultMinInferenceCooldownMs;
 
   @override
   void initState() {
@@ -118,8 +300,10 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_supportsMobileCamera || _disposed) return;
 
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
+    // NEVER tear down camera/detector on `inactive` (fixes black flash & aborted
+    // mic/camera permission dialogs on Android/iOS!). Only tear down on real
+    // backgrounding (`paused`, `hidden`, `detached`).
+    if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _isAppActive = false;
@@ -127,10 +311,19 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       if (!widget.simulatorMode) {
         _pendingReinit = true;
       }
+      // Mark CameraPreview for unmount synchronously so the very next frame
+      // detaches the texture before _teardownCamera disposes the controller.
+      if (_cameraReady && mounted && !_disposed) {
+        _previewPendingUnmount = true;
+        setState(() => _cameraReady = false);
+      }
       _enqueueOp(() => _teardownCamera(closeDetector: true));
     } else if (state == AppLifecycleState.resumed) {
       _isAppActive = true;
-      if (!widget.simulatorMode && (_pendingReinit || _controller == null)) {
+      // Do NOT abort an in-flight camera initialization when returning from a
+      // transient permission popup (`inactive -> resumed` while `_initializing`).
+      if (!widget.simulatorMode &&
+          (_pendingReinit || (_controller == null && !_initializing))) {
         _pendingReinit = false;
         final epoch = ++_sessionEpoch;
         _enqueueOp(() => _initIfNeeded(epoch));
@@ -205,12 +398,15 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       return;
     }
 
-    CameraController? controller;
+    _initializing = true;
+    CameraPoseSessionAdapter? controller;
     try {
-      final cameras = await availableCameras();
+      final cameras = await (widget.testHooks?.availableCameras?.call() ??
+          availableCameras());
       if (_isStale(epoch)) return;
 
       if (cameras.isEmpty) {
+        await _teardownCamera(closeDetector: true);
         _notifyFallback('Sin cámara detectada · Usando Simulador IA');
         return;
       }
@@ -223,16 +419,23 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
         orElse: () => cameras.first,
       );
 
-      // Android CameraX streams yuv420 reliably across hardware; we convert
-      // cleanly to packed NV21 for ML Kit. iOS natively streams bgra8888.
-      controller = CameraController(
-        selected,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        imageFormatGroup: Platform.isAndroid
-            ? ImageFormatGroup.yuv420
-            : ImageFormatGroup.bgra8888,
-      );
+      final imgGroup = _isAndroid
+          ? ImageFormatGroup.yuv420
+          : ImageFormatGroup.bgra8888;
+      controller = widget.testHooks?.createSession?.call(
+            selected,
+            ResolutionPreset.medium,
+            enableAudio: false,
+            imageFormatGroup: imgGroup,
+          ) ??
+          _RealCameraSessionAdapter(
+            CameraController(
+              selected,
+              ResolutionPreset.medium,
+              enableAudio: false,
+              imageFormatGroup: imgGroup,
+            ),
+          );
 
       await controller.initialize();
       if (_isStale(epoch)) {
@@ -241,15 +444,19 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       }
 
       // Reuse existing detector across lens flips when safe
-      _detector ??= PoseDetector(
-        options: PoseDetectorOptions(
-          mode: PoseDetectionMode.stream,
-          model: PoseDetectionModel.base,
-        ),
-      );
+      _detector ??= widget.testHooks?.createDetector?.call() ??
+          _RealPoseDetectorAdapter(
+            PoseDetector(
+              options: PoseDetectorOptions(
+                mode: PoseDetectionMode.stream,
+                model: PoseDetectionModel.base,
+              ),
+            ),
+          );
 
       _camera = selected;
       _controller = controller;
+      _attachCameraValueListener(controller);
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       _lastPoseSeenMs = nowMs;
       _fpsWindowStartMs = nowMs;
@@ -261,9 +468,9 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       _reportedFrameFailure = false;
 
       // Start image stream BEFORE announcing camera ready so stream errors tear down cleanly
-      await controller.startImageStream(_handleCameraImage);
+      await controller.startImageStream(_handleCameraFrame);
       if (_isStale(epoch)) {
-        await _teardownCamera(closeDetector: false);
+        await _teardownCamera(closeDetector: true);
         return;
       }
 
@@ -272,22 +479,49 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       }
       widget.onStatusChanged(true, 'Cámara IA en vivo activa');
     } on CameraException catch (e) {
-      if (controller != null && _controller == null) {
+      if (controller != null && !identical(controller, _controller)) {
         await _disposeControllerSafely(controller);
-      } else {
-        await _teardownCamera(closeDetector: false);
       }
+      await _teardownCamera(closeDetector: true);
       _notifyFallback(_describeCameraException(e));
     } catch (e) {
-      if (controller != null && _controller == null) {
+      if (controller != null && !identical(controller, _controller)) {
         await _disposeControllerSafely(controller);
-      } else {
-        await _teardownCamera(closeDetector: false);
       }
+      await _teardownCamera(closeDetector: true);
       final detail = e.runtimeType.toString();
       _notifyFallback(
         'Error al iniciar la cámara ($detail) · Usando Simulador IA',
       );
+    } finally {
+      _initializing = false;
+    }
+  }
+
+  void _syncCameraValue() {
+    final src = _attachedValueListenable;
+    if (src != null && !_disposed) {
+      _cameraValueNotifier.value = src.value;
+    }
+  }
+
+  void _attachCameraValueListener(CameraPoseSessionAdapter controller) {
+    _detachCameraValueListener();
+    final listenable = controller.valueListenable;
+    _attachedValueListenable = listenable;
+    if (!_disposed) {
+      _cameraValueNotifier.value = listenable.value;
+    }
+    listenable.addListener(_syncCameraValue);
+  }
+
+  void _detachCameraValueListener() {
+    final listenable = _attachedValueListenable;
+    _attachedValueListenable = null;
+    if (listenable != null) {
+      try {
+        listenable.removeListener(_syncCameraValue);
+      } catch (_) {}
     }
   }
 
@@ -335,7 +569,7 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     ));
   }
 
-  Future<void> _handleCameraImage(CameraImage image) async {
+  Future<void> _handleCameraFrame(CameraFrameBuffer image) async {
     if (_processing ||
         _disposed ||
         widget.paused ||
@@ -348,8 +582,8 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     }
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    // Post-inference cooldown (~70 ms -> ~14 FPS)
-    if (nowMs - _lastInferenceDoneMs < _minInferenceCooldownMs) return;
+    final cooldown = _minInferenceCooldownMs;
+    if (cooldown > 0 && nowMs - _lastInferenceDoneMs < cooldown) return;
     _processing = true;
     final frameEpoch = _sessionEpoch;
     final inferenceDone = Completer<void>();
@@ -403,9 +637,8 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
 
       final pose = poses.first;
       // On Android ML Kit rotates raw landscape buffers using InputImageMetadata.rotation;
-      // on iOS camera_avfoundation already delivers upright BGRA frames and MLKVisionImage
-      // ignores metadata rotation.
-      final isRotated = Platform.isAndroid &&
+      // on iOS camera_avfoundation already delivers upright BGRA frames (rotation0deg).
+      final isRotated = _isAndroid &&
           (prepared.rotationDegrees == 90 || prepared.rotationDegrees == 270);
       final imgW = (isRotated ? image.height : image.width).toDouble();
       final imgH = (isRotated ? image.width : image.height).toDouble();
@@ -436,7 +669,6 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
         if (lm == null || lm.likelihood < minConfidence) return;
         final rawNx = lm.x / imgW;
         final rawNy = lm.y / imgH;
-        // Reject NaN/non-finite and out-of-frame landmarks outside [-0.04, 1.04]
         if (!rawNx.isFinite ||
             !rawNy.isFinite ||
             rawNx < -0.04 ||
@@ -475,6 +707,10 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       if (joints.length >= 4) {
         _lastPoseSeenMs = doneMs;
         _notifiedPoseLost = false;
+        if (_reportedFrameFailure) {
+          _reportedFrameFailure = false;
+          widget.onStatusChanged(true, 'Cámara IA en vivo activa');
+        }
         widget.onPoseFrame(PoseFrame(
           joints: joints,
           timestampMs: doneMs,
@@ -533,47 +769,43 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
   }
 
   _PreparedInputImage? _toInputImage(
-    CameraImage image,
+    CameraFrameBuffer image,
     CameraDescription camera,
-    CameraController controller,
+    CameraPoseSessionAdapter controller,
   ) {
     if (image.planes.isEmpty) return null;
 
-    // 1. Compute true rotation combining sensorOrientation & current device orientation
-    int rotationDeg = camera.sensorOrientation;
-    if (Platform.isAndroid) {
-      final deviceComp = _orientations[controller.value.deviceOrientation] ?? 0;
-      if (camera.lensDirection == CameraLensDirection.front) {
-        rotationDeg = (camera.sensorOrientation + deviceComp) % 360;
-      } else {
-        rotationDeg = (camera.sensorOrientation - deviceComp + 360) % 360;
-      }
-    }
-    final rotation = InputImageRotationValue.fromRawValue(rotationDeg) ??
-        InputImageRotation.rotation0deg;
-
-    // 2. Build ML Kit-accepted byte layout with strict platform guards
-    if (Platform.isIOS) {
+    // 1. On iOS camera_avfoundation delivers upright BGRA frames -> ALWAYS rotation0deg!
+    if (_isIOS) {
       if (image.planes.length != 1) return null;
       return _PreparedInputImage(
         inputImage: InputImage.fromBytes(
           bytes: image.planes.first.bytes,
           metadata: InputImageMetadata(
             size: Size(image.width.toDouble(), image.height.toDouble()),
-            rotation: rotation,
+            rotation: InputImageRotation.rotation0deg,
             format: InputImageFormat.bgra8888,
             bytesPerRow: image.planes.first.bytesPerRow,
           ),
         ),
-        rotationDegrees: rotationDeg,
+        rotationDegrees: 0,
         formatLabel: 'BGRA',
       );
     }
 
-    if (!Platform.isAndroid) return null;
+    if (!_isAndroid) return null;
+
+    // 2. Compute true Android rotation combining sensorOrientation & applicable orientation
+    final rotation = CameraPoseFeed.computeInputImageRotation(
+      camera: camera,
+      deviceOrientation: _applicableOrientation(controller.value),
+      isIOS: false,
+      isAndroid: true,
+    );
+    final rotationDeg = rotation.rawValue;
 
     // Android 1-plane NV21 (raw 17): strip row padding if bytesPerRow > width
-    if (image.planes.length == 1 && image.format.raw == 17) {
+    if (image.planes.length == 1 && image.rawFormat == 17) {
       final plane = image.planes.first;
       final packed = plane.bytesPerRow > image.width
           ? (_nv21Scratch = stripNv21RowPadding(
@@ -620,10 +852,10 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     return null;
   }
 
-  Uint8List _convertYuv420ToNv21Cached(CameraImage image) {
-    final Plane yPlane = image.planes[0];
-    final Plane uPlane = image.planes[1];
-    final Plane vPlane = image.planes[2];
+  Uint8List _convertYuv420ToNv21Cached(CameraFrameBuffer image) {
+    final yPlane = image.planes[0];
+    final uPlane = image.planes[1];
+    final vPlane = image.planes[2];
     final nv21 = packYuv420PlanesToNv21(
       width: image.width,
       height: image.height,
@@ -642,7 +874,7 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     return nv21;
   }
 
-  Future<void> _disposeControllerSafely(CameraController ctrl) async {
+  Future<void> _disposeControllerSafely(CameraPoseSessionAdapter ctrl) async {
     try {
       if (ctrl.value.isStreamingImages) {
         await ctrl.stopImageStream();
@@ -657,11 +889,26 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     final ctrl = _controller;
     _controller = null;
     _camera = null;
+    _detachCameraValueListener();
 
-    // Unmount CameraPreview BEFORE disposing controller so Flutter never paints a disposed texture
-    if (_cameraReady) {
+    // Unmount CameraPreview AND wait for the frame barrier BEFORE disposing
+    // controller when Flutter frames are active (lens flip, mode switch, retry),
+    // preventing `CameraController was used after being disposed`. When the app
+    // is already paused (`framesEnabled == false`), release hardware immediately.
+    final needsFrameWait = _cameraReady || _previewPendingUnmount;
+    _previewPendingUnmount = false;
+    if (needsFrameWait) {
       if (mounted && !_disposed) {
-        setState(() => _cameraReady = false);
+        if (_cameraReady) {
+          setState(() => _cameraReady = false);
+        }
+        if (WidgetsBinding.instance.framesEnabled) {
+          try {
+            WidgetsBinding.instance.scheduleFrame();
+            await WidgetsBinding.instance.endOfFrame
+                .timeout(const Duration(milliseconds: 120));
+          } catch (_) {}
+        }
       } else {
         _cameraReady = false;
       }
@@ -672,7 +919,6 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     }
 
     if (closeDetector) {
-      // Wait briefly for any in-flight native ML Kit inference to unwind before closing
       final pending = _inFlightInference;
       if (pending != null && !pending.isCompleted) {
         try {
@@ -694,7 +940,9 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
     _disposed = true;
     _isAppActive = false;
     _sessionEpoch++;
+    _detachCameraValueListener();
     WidgetsBinding.instance.removeObserver(this);
+    _cameraValueNotifier.dispose();
     _enqueueOp(() => _teardownCamera(closeDetector: true));
     super.dispose();
   }
@@ -710,11 +958,12 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
       children: [
         if (liveCamera)
           RepaintBoundary(
-            child: ValueListenableBuilder<CameraValue>(
-              valueListenable: controller,
+            child: ValueListenableBuilder<CameraValue?>(
+              valueListenable: _cameraValueNotifier,
               builder: (context, value, _) {
-                final previewSize = value.previewSize;
-                final ori = _applicableOrientation(value);
+                final effectiveVal = value ?? controller.value;
+                final previewSize = effectiveVal.previewSize;
+                final ori = _applicableOrientation(effectiveVal);
                 final isLandscape = ori == DeviceOrientation.landscapeLeft ||
                     ori == DeviceOrientation.landscapeRight;
                 final displayW = previewSize == null
@@ -729,7 +978,7 @@ class _CameraPoseFeedState extends State<CameraPoseFeed>
                     child: SizedBox(
                       width: displayW,
                       height: displayH,
-                      child: CameraPreview(controller),
+                      child: controller.buildPreview(),
                     ),
                   ),
                 );

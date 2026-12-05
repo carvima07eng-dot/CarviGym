@@ -241,8 +241,11 @@ class EnterpriseB2bCrmAndSecurityIntegrationTest {
         assertThat(quote.get("estimatedMonthlyEur").asDouble()).isPositive();
         assertThat(call(get("/api/organizations/" + orgId + "/quotes"), ownerToken, null, 200).size()).isEqualTo(1);
 
-        // Logo upload with valid PNG magic bytes
-        byte[] validPng = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00};
+        // Logo upload with real encoded PNG image
+        java.io.ByteArrayOutputStream logoOut = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(
+                new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", logoOut);
+        byte[] validPng = logoOut.toByteArray();
         MockMultipartFile logo = new MockMultipartFile("file", "logo.png", "image/png", validPng);
         MvcResult logoRes = mvc.perform(multipart("/api/organizations/" + orgId + "/logo")
                         .file(logo).header("Authorization", "Bearer " + ownerToken))
@@ -271,10 +274,19 @@ class EnterpriseB2bCrmAndSecurityIntegrationTest {
         assertThat(co.get("action").asText()).isEqualTo("CHECK_OUT");
         assertThat(co.get("currentOccupancy").asLong()).isEqualTo(0L);
 
-        // Self check-in enforces server-controlled method = "SELF"
-        JsonNode selfCi = call(post("/api/organizations/" + orgId + "/check-in"), memberToken,
+        // P0-7: Immediate check-out -> check-in farming is blocked by 5-min anti-passback regardless of checkedOutAt!
+        JsonNode antiFarmCi = call(post("/api/organizations/" + orgId + "/check-in"), memberToken,
+                Map.of("method", "KIOSK"), 200);
+        assertThat(antiFarmCi.get("alreadyCheckedIn").asBoolean()).isTrue();
+        assertThat(antiFarmCi.get("action").asText()).isEqualTo("ALREADY_CHECKED_IN");
+
+        // Fresh member self check-in enforces server-controlled method = "SELF" (and hides churnRiskLevel!)
+        String selfMemberToken = register("selfcheck01", "Self Checker").get("accessToken").asText();
+        call(post("/api/organizations/join"), selfMemberToken, Map.of("inviteCode", inviteCode), 200);
+        JsonNode selfCi = call(post("/api/organizations/" + orgId + "/check-in"), selfMemberToken,
                 Map.of("method", "KIOSK"), 200);
         assertThat(selfCi.get("method").asText()).isEqualTo("SELF");
+        assertThat(selfCi.get("churnRiskLevel").isNull()).isTrue();
 
         // 4. Wallboard has joinQrPayload and ZERO financial/churn PII
         JsonNode wallboard = call(get("/api/organizations/" + orgId + "/wallboard"), ownerToken, null, 200);

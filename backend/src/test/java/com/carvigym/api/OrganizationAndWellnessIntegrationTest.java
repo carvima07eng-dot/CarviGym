@@ -79,7 +79,8 @@ class OrganizationAndWellnessIntegrationTest {
         JsonNode joined1 = call(post("/api/organizations/join"), m1Token, Map.of(
                 "inviteCode", inviteCode, "department", "Fuerza"), 200);
         String qrPayload1 = joined1.get("myQrPayload").asText();
-        assertThat(qrPayload1).startsWith("CGPASS:" + inviteCode + ":");
+        assertThat(qrPayload1).startsWith("CGPASS:" + orgId + ":");
+        assertThat(qrPayload1).doesNotContain(inviteCode);
 
         call(post("/api/organizations/join"), m2Token, Map.of("inviteCode", inviteCode), 200);
 

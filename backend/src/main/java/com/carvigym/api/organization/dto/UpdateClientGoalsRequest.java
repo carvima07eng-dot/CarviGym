@@ -4,6 +4,7 @@ import jakarta.validation.constraints.*;
 import lombok.Data;
 
 import java.time.LocalDate;
+import java.util.Set;
 
 @Data
 public class UpdateClientGoalsRequest {
@@ -27,4 +28,7 @@ public class UpdateClientGoalsRequest {
     private String bodyGoalSummary;
 
     private LocalDate goalTargetDate;
+
+    /** Optional field names to explicitly clear (e.g. targetWeightKg, targetCalories, targetProteinG, targetWorkoutsPerWeek, bodyGoalSummary, goalTargetDate). */
+    private Set<String> clearFields;
 }

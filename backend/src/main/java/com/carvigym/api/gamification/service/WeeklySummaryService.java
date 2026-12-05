@@ -94,6 +94,7 @@ public class WeeklySummaryService {
         Map<Long, Double> bestThisWeek = new HashMap<>();
         Map<Long, String> exerciseNames = new HashMap<>();
         for (WorkoutSet s : setsThisWeek) {
+            if (!s.isWorkingSet()) continue;
             double e1rm = s.getEstimated1RM() != null ? s.getEstimated1RM() : 0.0;
             if (e1rm <= 0) continue;
             Long exId = s.getExercise().getId();
@@ -113,7 +114,7 @@ public class WeeklySummaryService {
         List<String> prs = new ArrayList<>();
         for (Map.Entry<Long, Double> e : bestThisWeek.entrySet()) {
             Double prev = bestBefore.get(e.getKey());
-            if (prev != null && prev > 0 && e.getValue() > prev) {
+            if (prev == null || prev <= 0.0 || e.getValue() > prev) {
                 prs.add(exerciseNames.get(e.getKey()));
             }
         }

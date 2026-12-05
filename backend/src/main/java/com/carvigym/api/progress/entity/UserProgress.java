@@ -43,4 +43,9 @@ public class UserProgress {
     private Integer lastResultPosition;
 
     private LocalDate lastResultWeek;
+
+    @Version
+    @Builder.Default
+    @Column(nullable = false)
+    private Long version = 0L;
 }

@@ -81,7 +81,19 @@ class ProgressRing extends StatelessWidget {
             trackColor: effectiveTrack,
             showGlowDot: showGlowDot,
           ),
-          child: Center(child: child),
+          child: child == null
+              ? null
+              : Padding(
+                  padding: EdgeInsets.all(
+                    math.min(safeSize / 2, safeStroke + 4.0),
+                  ),
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: child,
+                    ),
+                  ),
+                ),
         ),
       ),
     );

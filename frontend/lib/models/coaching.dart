@@ -1,3 +1,6 @@
+import 'body_measurement.dart';
+import 'organization.dart';
+import 'program.dart';
 import 'recovery.dart';
 import 'routine.dart';
 import 'stats.dart';
@@ -282,6 +285,16 @@ class ClientDossier {
   final DateTime? lastCoachCheckinAt;
   final int? currentStreak;
   final bool wellnessConsentGranted;
+  final String? waiverStatus;
+  final bool parqRiskFlagged;
+  final String? emergencyContactName;
+  final String? emergencyContactPhone;
+  final String? emergencyContactRelation;
+  final int ptCreditsRemaining;
+  final List<PtSessionPack> activePtPacks;
+  final TrainingProgram? activeProgram;
+  final BodyMeasurementOverview? bodyMeasurements;
+  final MemberCheckInAnalytics? checkInAnalytics;
   final List<WorkoutSummary> recentWorkouts;
   final List<PersonalRecord> personalRecords;
   final Recovery? recovery;
@@ -311,6 +324,16 @@ class ClientDossier {
     this.lastCoachCheckinAt,
     this.currentStreak,
     this.wellnessConsentGranted = false,
+    this.waiverStatus,
+    this.parqRiskFlagged = false,
+    this.emergencyContactName,
+    this.emergencyContactPhone,
+    this.emergencyContactRelation,
+    this.ptCreditsRemaining = 0,
+    this.activePtPacks = const [],
+    this.activeProgram,
+    this.bodyMeasurements,
+    this.checkInAnalytics,
     this.recentWorkouts = const [],
     this.personalRecords = const [],
     this.recovery,
@@ -346,6 +369,31 @@ class ClientDossier {
       lastCoachCheckinAt: _tryParseDateTime(j['lastCoachCheckinAt']),
       currentStreak: (j['currentStreak'] as num?)?.toInt(),
       wellnessConsentGranted: j['wellnessConsentGranted'] as bool? ?? false,
+      waiverStatus: j['waiverStatus']?.toString(),
+      parqRiskFlagged: j['parqRiskFlagged'] as bool? ?? false,
+      emergencyContactName: j['emergencyContactName']?.toString(),
+      emergencyContactPhone: j['emergencyContactPhone']?.toString(),
+      emergencyContactRelation: j['emergencyContactRelation']?.toString(),
+      ptCreditsRemaining: (j['ptCreditsRemaining'] as num?)?.toInt() ?? 0,
+      activePtPacks: ((j['activePtPacks'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PtSessionPack.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      activeProgram: j['activeProgram'] is Map
+          ? TrainingProgram.fromJson(
+              Map<String, dynamic>.from(j['activeProgram'] as Map),
+            )
+          : null,
+      bodyMeasurements: j['bodyMeasurements'] is Map
+          ? BodyMeasurementOverview.fromJson(
+              Map<String, dynamic>.from(j['bodyMeasurements'] as Map),
+            )
+          : null,
+      checkInAnalytics: j['checkInAnalytics'] is Map
+          ? MemberCheckInAnalytics.fromJson(
+              Map<String, dynamic>.from(j['checkInAnalytics'] as Map),
+            )
+          : null,
       recentWorkouts: ((j['recentWorkouts'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => WorkoutSummary.fromJson(Map<String, dynamic>.from(e)))

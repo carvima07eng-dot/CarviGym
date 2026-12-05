@@ -7,4 +7,10 @@ import java.util.Optional;
 
 public interface ProgramDayRepository extends JpaRepository<ProgramDay, Long> {
     Optional<ProgramDay> findByIdAndProgramId(Long id, Long programId);
+
+    boolean existsByCompletedWorkoutId(Long workoutId);
+
+    boolean existsByCompletedWorkoutIdAndIdNot(Long workoutId, Long dayId);
+
+    long countByRoutineId(Long routineId);
 }

@@ -37,6 +37,9 @@ public class CoachMessage {
     @Column(nullable = false, length = 8000)
     private String content;
 
+    @Column(name = "actions_json", length = 8000)
+    private String actionsJson;
+
     @Column(nullable = false)
     private LocalDateTime createdAt;
 }

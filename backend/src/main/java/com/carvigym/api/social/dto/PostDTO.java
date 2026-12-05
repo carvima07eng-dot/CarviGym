@@ -2,6 +2,7 @@ package com.carvigym.api.social.dto;
 
 import lombok.*;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 @Data @AllArgsConstructor @NoArgsConstructor @Builder
 public class PostDTO {
@@ -18,5 +19,7 @@ public class PostDTO {
     private Integer likesCount;
     private Integer commentsCount;
     private boolean likedByMe;
+    private String myReaction;
+    private Map<String, Long> reactionCounts;
     private LocalDateTime createdAt;
 }

@@ -1,23 +1,79 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../config/api_config.dart';
 
+enum _HealthProbeOutcome { ready, foreignParent, down }
+
 /// Starts the Spring Boot server bundled next to CarviGym.exe (server/carvigym-server.jar)
-/// when no server is answering on localhost, and stops it when the app exits.
+/// when no server is answering on localhost, and stops it gracefully when the app exits.
 class LocalServer {
   static const int _logRingCapacity = 40;
-  static final RegExp _tunTapRegex = RegExp(r'(^|[^a-z])(tun|tap|wg)\d*([^a-z]|$)');
+  static const int _maxHealthBytes = 8192;
+  static final RegExp _tunTapRegex =
+      RegExp(r'(^|[^a-z])(tun|tap|wg)\d*([^a-z]|$)');
 
   static Process? _process;
   static Future<bool>? _starting;
   static String? _lastError;
+  static String? _shutdownToken;
+  static int? _startedPort;
 
   static bool get isSupported => Platform.isWindows;
   static String? get lastError => _lastError;
 
   static Directory get _serverDir => Directory(
       '${File(Platform.resolvedExecutable).parent.path}${Platform.pathSeparator}server');
+
+  /// Generates a per-launch cryptographically random 256-bit shutdown token.
+  static String generateShutdownToken() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(32, (_) => rng.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  /// Validates `/api/health` JSON payload (`status`, `service`, `parentPid`, `version`)
+  /// so fast desktop restarts never accidentally attach to a dying previous `javaw.exe`.
+  static bool isAcceptableHealthPayload(
+    Map<String, dynamic> payload, {
+    required int currentPid,
+    bool requireOwnProcess = false,
+    String? expectedVersion,
+  }) {
+    final status = payload['status']?.toString().toUpperCase();
+    if (status != 'UP') return false;
+
+    final service = payload['service']?.toString().toLowerCase();
+    if (service != null && service.isNotEmpty) {
+      if (service != 'carvigym') return false;
+    } else if (requireOwnProcess) {
+      return false;
+    }
+
+    if (payload.containsKey('version')) {
+      final version = payload['version']?.toString().trim();
+      if (version == null || version.isEmpty) return false;
+      if (expectedVersion != null && version != expectedVersion) return false;
+    }
+
+    final rawParentPid = payload['parentPid'];
+    int? parsedParentPid;
+    if (rawParentPid is num) {
+      parsedParentPid = rawParentPid.toInt();
+    } else if (rawParentPid is String && rawParentPid.trim().isNotEmpty) {
+      parsedParentPid = int.tryParse(rawParentPid.trim());
+    }
+
+    if (parsedParentPid != null && parsedParentPid > 0) {
+      if (parsedParentPid != currentPid) return false;
+    } else if (requireOwnProcess) {
+      return false;
+    }
+
+    return true;
+  }
 
   /// Instant (<1ms) loopback bind test so cold startup does not waste ~2s on
   /// Windows TCP SYN retries against a closed port.
@@ -33,33 +89,111 @@ class LocalServer {
     }
   }
 
-  static Future<bool> _isUp({
+  static Future<String> _readBoundedUtf8(HttpClientResponse response) async {
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      final remaining = _maxHealthBytes - bytes.length;
+      if (remaining <= 0) break;
+      if (chunk.length <= remaining) {
+        bytes.addAll(chunk);
+      } else {
+        bytes.addAll(chunk.sublist(0, remaining));
+        break;
+      }
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  static Future<_HealthProbeOutcome> _probeHealth({
+    required int port,
     Duration timeout = const Duration(milliseconds: 300),
+    bool requireOwnProcess = false,
   }) async {
-    final port = ApiConfig.port;
     final client = HttpClient()..connectionTimeout = timeout;
     try {
-      for (final path in const ['/api/health', '/api/exercises']) {
+      try {
+        final request = await client
+            .getUrl(Uri.parse('http://127.0.0.1:$port/api/health'))
+            .timeout(timeout);
+        final response = await request.close().timeout(timeout);
+        final body = await _readBoundedUtf8(response).timeout(timeout);
+        if (response.statusCode == 200) {
+          try {
+            final decoded = jsonDecode(body);
+            if (decoded is Map) {
+              final map = Map<String, dynamic>.from(decoded);
+              if (isAcceptableHealthPayload(
+                map,
+                currentPid: pid,
+                requireOwnProcess: requireOwnProcess,
+              )) {
+                return _HealthProbeOutcome.ready;
+              }
+              final rawParent = map['parentPid'];
+              final parentPid = rawParent is num
+                  ? rawParent.toInt()
+                  : int.tryParse(rawParent?.toString() ?? '');
+              if (parentPid != null && parentPid > 0 && parentPid != pid) {
+                return _HealthProbeOutcome.foreignParent;
+              }
+              return _HealthProbeOutcome.down;
+            }
+          } catch (_) {
+            return _HealthProbeOutcome.down;
+          }
+        }
+      } on SocketException {
+        return _HealthProbeOutcome.down;
+      } on TimeoutException {
+        return _HealthProbeOutcome.down;
+      } catch (_) {
+        // Fall through to legacy endpoint check below.
+      }
+
+      if (!requireOwnProcess) {
         try {
           final request = await client
-              .getUrl(Uri.parse('http://127.0.0.1:$port$path'))
+              .getUrl(Uri.parse('http://127.0.0.1:$port/api/exercises'))
               .timeout(timeout);
           final response = await request.close().timeout(timeout);
           await response.drain<void>();
-          if (response.statusCode == 200) return true;
-        } on SocketException {
-          return false;
-        } on TimeoutException {
-          return false;
-        } catch (_) {
-          // Try next health endpoint fallback.
-        }
+          if (response.statusCode == 200) return _HealthProbeOutcome.ready;
+        } catch (_) {}
       }
+      return _HealthProbeOutcome.down;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<bool> _requestGracefulShutdown({
+    required int port,
+    required String token,
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final request = await client
+          .postUrl(Uri.parse('http://127.0.0.1:$port/internal/shutdown'))
+          .timeout(timeout);
+      request.headers.set('X-Shutdown-Token', token);
+      final response = await request.close().timeout(timeout);
+      await response.drain<void>();
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
       return false;
     } finally {
       client.close(force: true);
     }
   }
+
+  @visibleForTesting
+  static Future<bool> requestGracefulShutdownForTest({
+    required int port,
+    required String token,
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) =>
+      _requestGracefulShutdown(port: port, token: token, timeout: timeout);
 
   static String _javaExecutable() {
     final sep = Platform.pathSeparator;
@@ -107,9 +241,25 @@ class LocalServer {
     _lastError = null;
     if (!isSupported) return true;
 
-    final portFree = await _isPortFree(ApiConfig.port);
-    if (!portFree && await _isUp(timeout: const Duration(milliseconds: 300))) {
-      return true;
+    final port = ApiConfig.port;
+    final portFree = await _isPortFree(port);
+    if (!portFree) {
+      final outcome = await _probeHealth(
+        port: port,
+        timeout: const Duration(milliseconds: 350),
+      );
+      if (outcome == _HealthProbeOutcome.ready) {
+        return true;
+      }
+      if (outcome == _HealthProbeOutcome.foreignParent) {
+        // A previous CarviGym.exe's javaw.exe is still shutting down (up to 4s
+        // graceful timeout); wait up to 5s for it to release the port cleanly.
+        final waitDeadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(waitDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          if (await _isPortFree(port)) break;
+        }
+      }
     }
 
     await stop();
@@ -140,10 +290,12 @@ class LocalServer {
       }
     }
 
+    final shutdownToken = generateShutdownToken();
     try {
       final p = await Process.start(
         _javaExecutable(),
         // Fast desktop JVM flags + parent-pid so the server shuts itself down if this app crashes.
+        // Shutdown token is passed exclusively via environment variable (never CLI args).
         [
           '-XX:TieredStopAtLevel=1',
           '-Xms96m',
@@ -152,13 +304,16 @@ class LocalServer {
           '-jar',
           jar.path,
           '--spring.profiles.active=local',
-          '--server.port=${ApiConfig.port}',
+          '--server.port=$port',
           '--carvigym.parent-pid=$pid',
         ],
         workingDirectory: _serverDir.path,
+        environment: {'CARVIGYM_SHUTDOWN_TOKEN': shutdownToken},
         mode: ProcessStartMode.normal,
       );
       _process = p;
+      _shutdownToken = shutdownToken;
+      _startedPort = port;
 
       // Drain and buffer BOTH stdout and stderr (40-line ring) so Spring Boot
       // FailureAnalysisReporter output on stdout is never lost and pipes never block.
@@ -200,27 +355,36 @@ class LocalServer {
     while (DateTime.now().isBefore(deadline)) {
       if (exited) {
         _process = null;
+        _shutdownToken = null;
+        _startedPort = null;
         return false;
       }
 
       if (startedSignal.isCompleted) {
-        final ok = await _isUp(
+        final outcome = await _probeHealth(
+          port: port,
           timeout: probedAfterBanner
               ? const Duration(milliseconds: 250)
               : const Duration(milliseconds: 500),
+          requireOwnProcess: true,
         );
-        if (ok) return true;
+        if (outcome == _HealthProbeOutcome.ready) return true;
         probedAfterBanner = true;
       } else if (DateTime.now().difference(startedAt) >=
           const Duration(milliseconds: 1200)) {
         // Fallback probe in case Spring Boot banner/startup logging is customized.
-        if (await _isUp(timeout: const Duration(milliseconds: 250))) {
-          return true;
-        }
+        final outcome = await _probeHealth(
+          port: port,
+          timeout: const Duration(milliseconds: 250),
+          requireOwnProcess: true,
+        );
+        if (outcome == _HealthProbeOutcome.ready) return true;
       }
 
       if (exited) {
         _process = null;
+        _shutdownToken = null;
+        _startedPort = null;
         return false;
       }
 
@@ -238,8 +402,24 @@ class LocalServer {
 
   static Future<void> stop() async {
     final p = _process;
+    final token = _shutdownToken;
+    final port = _startedPort ?? ApiConfig.port;
     if (p == null) return;
     _process = null;
+    _shutdownToken = null;
+    _startedPort = null;
+
+    if (token != null && token.isNotEmpty) {
+      await _requestGracefulShutdown(port: port, token: token);
+    }
+
+    try {
+      await p.exitCode.timeout(const Duration(seconds: 4));
+      return;
+    } catch (_) {
+      // Graceful shutdown timed out; force-kill as last resort.
+    }
+
     Process.killPid(p.pid);
     try {
       await p.exitCode.timeout(const Duration(seconds: 2));
