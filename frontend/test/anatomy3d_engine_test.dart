@@ -320,7 +320,7 @@ void main() {
         breathPhase: math.pi / 2,
       );
 
-      expect(MuscleMeshBuilder.baseFaceCount, inInclusiveRange(280, 480));
+      expect(MuscleMeshBuilder.baseFaceCount, inInclusiveRange(450, 780));
       expect(faces.length, MuscleMeshBuilder.baseFaceCount);
 
       final foundGroups = <String>{};
@@ -409,18 +409,19 @@ void main() {
       expect(renderer.hitTestScene(point: sideShoulder, faces: faces, camera: sideCam, viewport: viewport), 'SHOULDERS');
       expect(renderer.hitTestScene(point: sideForearm, faces: faces, camera: sideCam, viewport: viewport), 'FOREARMS');
 
-      // Structural occlusion: tapping front obsidian pelvis or shin at yaw=0 must NOT hit posterior GLUTES/CALVES!
+      // Structural occlusion: tapping front obsidian pelvis or shin at yaw=0 must hit obsidian (null),
+      // NOT pierce through to posterior GLUTES/CALVES and NOT be swallowed by lower ABS!
       final frontPelvisScreen = frontCam.project(const Vec3(0.05, -0.11, 0.077), viewport)!.screen;
       final frontShinScreen = frontCam.project(const Vec3(0.125, -0.75, 0.045), viewport)!.screen;
       expect(
         renderer.hitTestScene(point: frontPelvisScreen, faces: faces, camera: frontCam, viewport: viewport),
-        isNot('GLUTES'),
-        reason: 'Tapping front obsidian pelvis must not pierce through torso to hit posterior GLUTES',
+        isNull,
+        reason: 'Tapping front obsidian pelvis must hit obsidian (null), not GLUTES or ABS',
       );
       expect(
         renderer.hitTestScene(point: frontShinScreen, faces: faces, camera: frontCam, viewport: viewport),
-        isNot('CALVES'),
-        reason: 'Tapping front obsidian shin must not pierce through shin to hit posterior CALVES',
+        isNull,
+        reason: 'Tapping front obsidian shin must hit obsidian (null), not CALVES',
       );
 
       // Front upper traps collar crest should be visible & hittable from front view too
@@ -588,7 +589,7 @@ void main() {
       expect(Renderer3D.hitTestPolygons(profileMidScreen, profileHits), isNotNull,
           reason: 'Bench pad must not occlude athlete torso from profile view');
 
-      // Glutes on bench press must rest on/above bench top (-0.34), not poke through bottom!
+      // Glutes on bench press must rest on/above bench top (ExerciseRig3D.benchTopY), not poke through bottom!
       var minGluteY = double.infinity;
       for (final f in bpFrame.faces) {
         if (f.muscleGroup == 'GLUTES') {
@@ -597,8 +598,9 @@ void main() {
           }
         }
       }
-      expect(minGluteY, greaterThanOrEqualTo(-0.355),
-          reason: 'Athlete glutes should rest on top of bench pad (-0.34), not sink through it');
+      expect(minGluteY, greaterThanOrEqualTo(ExerciseRig3D.benchTopY - 0.015),
+          reason:
+              'Athlete glutes should rest on top of bench pad (${ExerciseRig3D.benchTopY}), not sink through it');
 
       // 2. Deadlift at peak bottom (t=0.5): hands/barbell descend near floor (plates near floorY = -1.00)
       final dlBottom = ExerciseRig3D.buildFrame(ExerciseAnimationType.deadlift, 0.5);
@@ -931,6 +933,720 @@ void main() {
       await tester.sendEventToBinding(mouse.scroll(const Offset(0, -100)));
       await tester.pump();
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('dynamic exercise switch on shared Key re-frames cleanly and settles under pumpAndSettle',
+        (tester) async {
+      const sharedKey = ValueKey('dynamic_demo_3d');
+      for (final disableAnims in const [false, true]) {
+        for (final name in const ['Flexiones', 'Press Banca', 'Dominadas', 'Sentadilla']) {
+          await tester.pumpWidget(_wrapTestApp(
+            SizedBox(
+              width: 360,
+              child: ExerciseDemo3D(
+                key: sharedKey,
+                exerciseName: name,
+                height: 300,
+                autoPlay: false,
+              ),
+            ),
+            disableAnimations: disableAnims,
+          ));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull,
+              reason: 'Failed switching to "$name" (disableAnimations=$disableAnims)');
+        }
+        // Also verify compact FormScanner PiP viewport (220x234) and extreme narrow 180px @ 1.25x render with zero overflow.
+        await tester.pumpWidget(_wrapTestApp(
+          const SizedBox(
+            width: 220,
+            child: ExerciseDemo3D(
+              key: sharedKey,
+              exerciseName: 'Press Militar',
+              height: 234,
+              autoPlay: false,
+              showControls: false,
+            ),
+          ),
+          disableAnimations: disableAnims,
+        ));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(360, 640),
+                textScaler: const TextScaler.linear(1.25),
+                disableAnimations: disableAnims,
+              ),
+              child: const Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 180,
+                    child: ExerciseDemo3D(
+                      key: sharedKey,
+                      exerciseName: 'Sentadilla',
+                      height: 234,
+                      autoPlay: false,
+                      showControls: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      // Multi-finger pinch zoom followed by staggered single-finger lift must settle cleanly with zero error.
+      await tester.pumpWidget(_wrapTestApp(
+        const SizedBox(
+          width: 360,
+          child: ExerciseDemo3D(
+            exerciseName: 'Press Banca',
+            height: 300,
+            autoPlay: false,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(find.byType(ExerciseDemo3D));
+      final p1 = await tester.startGesture(center + const Offset(-30, 0), pointer: 20);
+      final p2 = await tester.startGesture(center + const Offset(30, 0), pointer: 21);
+      await tester.pump();
+      await p1.moveBy(const Offset(-20, 0));
+      await p2.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await p2.up();
+      await p1.moveBy(const Offset(15, 0)); // staggered lift should not whip orbit
+      await p1.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  // =========================================================================
+  // 6. Wave 6A Flagship 3D Engine Invariants (PBR, 2-Bone IK, Contact, Arcs, Perf)
+  // =========================================================================
+  group('Wave 6A flagship 3D engine invariants', () {
+    test('zero bone-stretch invariant (< 1.5%) across ALL 15 exercises at rep = 0.0, 0.5, 1.0', () {
+      var maxStretchPct = 0.0;
+      const sampleTs = [0.0, 0.20, 0.22, 0.45, 0.48, 0.72, 0.96];
+
+      void checkBone(String label, double actual, double expected) {
+        final stretchPct = ((actual - expected).abs() / expected) * 100.0;
+        if (stretchPct > maxStretchPct) maxStretchPct = stretchPct;
+        expect(
+          stretchPct,
+          lessThan(1.5),
+          reason: '$label stretched ${stretchPct.toStringAsFixed(2)}% '
+              '(actual=${actual.toStringAsFixed(4)}, expected=$expected)',
+        );
+      }
+
+      for (final type in ExerciseAnimationType.values) {
+        for (final t in sampleTs) {
+          final pose = ExerciseRig3D.buildFrame(type, t).pose;
+          checkBone(
+            '${type.name} t=$t L-upperArm',
+            pose.leftShoulder.distanceTo(pose.leftElbow),
+            ExerciseRig3D.upperArmLength,
+          );
+          checkBone(
+            '${type.name} t=$t R-upperArm',
+            pose.rightShoulder.distanceTo(pose.rightElbow),
+            ExerciseRig3D.upperArmLength,
+          );
+          checkBone(
+            '${type.name} t=$t L-forearm',
+            pose.leftElbow.distanceTo(pose.leftHand),
+            ExerciseRig3D.forearmLength,
+          );
+          checkBone(
+            '${type.name} t=$t R-forearm',
+            pose.rightElbow.distanceTo(pose.rightHand),
+            ExerciseRig3D.forearmLength,
+          );
+          checkBone(
+            '${type.name} t=$t L-thigh',
+            pose.leftHip.distanceTo(pose.leftKnee),
+            ExerciseRig3D.thighLength,
+          );
+          checkBone(
+            '${type.name} t=$t R-thigh',
+            pose.rightHip.distanceTo(pose.rightKnee),
+            ExerciseRig3D.thighLength,
+          );
+          checkBone(
+            '${type.name} t=$t L-shin',
+            pose.leftKnee.distanceTo(pose.leftAnkle),
+            ExerciseRig3D.shinLength,
+          );
+          checkBone(
+            '${type.name} t=$t R-shin',
+            pose.rightKnee.distanceTo(pose.rightAnkle),
+            ExerciseRig3D.shinLength,
+          );
+        }
+      }
+
+      // Rear foot on lunge & plantarflexion foot on calfRaise maintain exact 0.145 radius.
+      for (final t in sampleTs) {
+        final lungePose = ExerciseRig3D.buildFrame(ExerciseAnimationType.lunge, t).pose;
+        checkBone(
+          'lunge t=$t R-foot',
+          lungePose.rightAnkle.distanceTo(lungePose.rightToe),
+          0.145,
+        );
+        final calfPose = ExerciseRig3D.buildFrame(ExerciseAnimationType.calfRaise, t).pose;
+        checkBone(
+          'calfRaise t=$t L-foot',
+          calfPose.leftAnkle.distanceTo(calfPose.leftToe),
+          0.145,
+        );
+      }
+
+      expect(maxStretchPct, lessThan(1.5));
+    });
+
+    test('exact contact & zero floor/body clipping across benchPress, deadlift, pushUp, bicepCurl, pullUp, lateralRaise', () {
+      // 1. Bench Press: upper back & glutes sit flush on ExerciseRig3D.benchTopY (-0.48).
+      final bp = ExerciseRig3D.buildFrame(ExerciseAnimationType.benchPress, 0.48);
+      final backBot = bp.pose.chestCenter.y - 0.132;
+      expect(backBot, closeTo(ExerciseRig3D.benchTopY, 0.008));
+      var minGluteY = double.infinity;
+      for (final f in bp.faces) {
+        if (f.muscleGroup == 'GLUTES') {
+          for (final v in f.vertices) {
+            if (v.y < minGluteY) minGluteY = v.y;
+          }
+        }
+      }
+      expect(minGluteY, greaterThanOrEqualTo(ExerciseRig3D.benchTopY - 0.015));
+      expect(minGluteY, lessThanOrEqualTo(ExerciseRig3D.benchTopY + 0.030));
+
+      // 2. Deadlift at bottom (rep = 1.0, t = 0.48): 20kg bumper rim (r=0.172) rests flush on floorY (-1.00).
+      final dl = ExerciseRig3D.buildFrame(ExerciseAnimationType.deadlift, 0.48);
+      final dlBarY = (dl.pose.leftHand.y + dl.pose.rightHand.y) * 0.5;
+      expect(dlBarY - 0.172, closeTo(ExerciseRig3D.floorY, 0.006));
+
+      // 3. Push-Up: chest clears floor across full ROM and hands stay 100% locked (zero slide).
+      final puTop = ExerciseRig3D.buildFrame(ExerciseAnimationType.pushUp, 0.0);
+      final puBot = ExerciseRig3D.buildFrame(ExerciseAnimationType.pushUp, 0.48);
+      expect(puTop.pose.leftHand.distanceTo(puBot.pose.leftHand), lessThan(1e-4),
+          reason: 'Push-up hands must stay locked on floor without sliding');
+      expect(puBot.pose.chestCenter.y - 0.132, greaterThan(ExerciseRig3D.floorY),
+          reason: 'Push-up chest must clear floor at bottom of rep');
+
+      // 4. Bicep Curl: inner hex dumbbell bells (hand.x - 0.150) clear lateral thigh (0.115 + 0.096 = 0.211).
+      for (final t in const [0.0, 0.20, 0.45]) {
+        final curl = ExerciseRig3D.buildFrame(ExerciseAnimationType.bicepCurl, t);
+        final innerBellX = curl.pose.leftHand.x - 0.150;
+        const outerThighX = 0.115 + 0.096;
+        expect(innerBellX, greaterThan(outerThighX),
+            reason: 'Bicep curl dumbbell inner bell clipped thigh at t=$t');
+      }
+
+      // 5. Pull-Up: head clears overhead bar (y=1.04, z=0) by >= 0.134 & feet clear floorY (-1.00) across full ROM.
+      for (var step = 0; step <= 20; step++) {
+        final pu = ExerciseRig3D.buildFrame(ExerciseAnimationType.pullUp, step / 40.0);
+        final dy = pu.pose.head.y - 1.04;
+        final dz = pu.pose.head.z;
+        final yzDist = math.sqrt(dy * dy + dz * dz);
+        expect(yzDist, greaterThanOrEqualTo(0.134),
+            reason: 'Pull-up head clipped overhead bar at step=$step (dist=$yzDist)');
+        expect(pu.pose.leftToe.y - 0.036, greaterThan(ExerciseRig3D.floorY + 0.05),
+            reason: 'Pull-up feet dipped into floor at step=$step');
+      }
+
+      // 6. Overhead Press: bar clears face across full ROM (rep = 0..1) without chin/forehead collision.
+      for (var step = 0; step <= 20; step++) {
+        final ohp = ExerciseRig3D.buildFrame(ExerciseAnimationType.overheadPress, step / 40.0);
+        final bar = ohp.pose.leftHand.lerp(ohp.pose.rightHand, 0.5);
+        final dy = bar.y - ohp.pose.head.y;
+        final dz = bar.z - ohp.pose.head.z;
+        final yzDist = math.sqrt(dy * dy + dz * dz);
+        expect(yzDist, greaterThanOrEqualTo(0.112),
+            reason: 'Overhead press bar clipped head at step=$step (dist=$yzDist)');
+      }
+
+      // 7. Lunge: rear knee hovers cleanly above floorY at peak depth (t=0.48).
+      final lungeBot = ExerciseRig3D.buildFrame(ExerciseAnimationType.lunge, 0.48);
+      expect(lungeBot.pose.rightKnee.y - 0.062, greaterThan(ExerciseRig3D.floorY),
+          reason: 'Lunge rear knee clipped floor at peak depth');
+
+      // 8. Leg Extension & Leg Curl seat/bench alignment.
+      final legExtStart = ExerciseRig3D.buildFrame(ExerciseAnimationType.legExtension, 0.0);
+      expect(legExtStart.pose.leftKnee.z, greaterThan(0.36),
+          reason: 'Leg extension knees must sit cleanly forward of seat edge (+0.34)');
+      final legCurlStart = ExerciseRig3D.buildFrame(ExerciseAnimationType.legCurl, 0.0);
+      expect(legCurlStart.pose.leftKnee.z, closeTo(-0.58, 0.02),
+          reason: 'Leg curl knees should align with bench -Z edge (-0.58)');
+
+      // 9. Lateral Raise: BICEPS sector normal stays continuous across rep = 0..1 (no UV snap at 0.62).
+      Vec3? prevBiNormal;
+      for (var step = 0; step <= 20; step++) {
+        final lr = ExerciseRig3D.buildFrame(ExerciseAnimationType.lateralRaise, step / 40.0);
+        var sum = Vec3.zero;
+        for (final face in lr.faces) {
+          if (face.muscleGroup == 'BICEPS') sum = sum + face.normal;
+        }
+        final avgN = sum.normalized();
+        if (prevBiNormal != null) {
+          expect(avgN.dot(prevBiNormal), greaterThan(0.85),
+              reason: 'Lateral raise BICEPS frame snapped at step=$step');
+        }
+        prevBiNormal = avgN;
+      }
+    });
+
+    test('all 15 exercises produce 16 finite 3D trajectory path samples with non-zero ROM travel', () {
+      for (final type in ExerciseAnimationType.values) {
+        final path = ExerciseRig3D.trajectoryPath(type);
+        expect(path.length, 16, reason: '${type.name} must produce 16 trajectory samples');
+        for (final pt in path) {
+          expect(pt.isFinite, isTrue, reason: '${type.name} has non-finite trajectory sample');
+        }
+        var totalArcLen = 0.0;
+        for (var i = 1; i < path.length; i++) {
+          totalArcLen += path[i - 1].distanceTo(path[i]);
+        }
+        expect(totalArcLen, greaterThan(0.08),
+            reason: '${type.name} trajectory has insufficient ROM travel ($totalArcLen)');
+      }
+    });
+
+    test('Studio PBR shading preserves crevice AO, chrome reflections, and highlight rolloff gradient', () {
+      const verts = [
+        Vec3(-0.2, -0.2, 0.2),
+        Vec3(0.2, -0.2, 0.2),
+        Vec3(0.2, 0.2, 0.2),
+        Vec3(-0.2, 0.2, 0.2),
+      ];
+      final openFace = MeshFace3D(vertices: verts, baseColor: const Color(0xFF445577), ao: 1.0);
+      final creviceFace = MeshFace3D(vertices: verts, baseColor: const Color(0xFF445577), ao: 0.55);
+      final openCol = ShadingRig3D.studio.shadeFace(
+        face: openFace,
+        worldNormal: Vec3.unitZ,
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.46, 0.64, 0.61),
+        worldFillDir: const Vec3(-0.76, 0.16, 0.63),
+      );
+      final creviceCol = ShadingRig3D.studio.shadeFace(
+        face: creviceFace,
+        worldNormal: Vec3.unitZ,
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.46, 0.64, 0.61),
+        worldFillDir: const Vec3(-0.76, 0.16, 0.63),
+      );
+      expect(creviceCol.b, lessThan(openCol.b), reason: 'Baked crevice AO should darken recesses');
+
+      // Bright selected cyan muscle retains 3D gradient between shadow and lit crest (no flat clipping).
+      final selectedCyan = MeshFace3D(
+        vertices: verts,
+        baseColor: AppTheme.accent,
+        emissiveColor: AppTheme.accent,
+        emissiveIntensity: 0.90,
+        metallic: 0.26,
+        roughness: 0.24,
+      );
+      final shadowAngle = ShadingRig3D.studio.shadeFace(
+        face: selectedCyan,
+        worldNormal: const Vec3(-0.5, -0.3, 0.8),
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.46, 0.64, 0.61),
+        worldFillDir: const Vec3(-0.76, 0.16, 0.63),
+      );
+      final litCrest = ShadingRig3D.studio.shadeFace(
+        face: selectedCyan,
+        worldNormal: const Vec3(0.25, 0.35, 0.90).normalized(),
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.46, 0.64, 0.61),
+        worldFillDir: const Vec3(-0.76, 0.16, 0.63),
+      );
+      expect(shadowAngle.g, lessThan(litCrest.g - 0.08),
+          reason: 'Selected cyan muscle must retain sculpted 3D gradient instead of clipping flat');
+    });
+
+    test('60-frame offscreen rasterization budget holds for 7-tier Ranks + X-Ray AND ExerciseDemo3D + trajectory guide', () {
+      const renderer = Renderer3D();
+      const viewport = Size(340, 380);
+
+      // 1. Worst-case 7-tier Ranks heatmap on upgraded ~688-face anatomy mesh (solid + 3-path X-Ray).
+      final worstCaseRanksColors = <String, Color>{
+        'CHEST': AnatomyViewer3D.rankColorFor('Leyenda'),
+        'BACK': AnatomyViewer3D.rankColorFor('Maestro'),
+        'LATS': AnatomyViewer3D.rankColorFor('Diamante'),
+        'QUADS': AnatomyViewer3D.rankColorFor('Platino'),
+        'SHOULDERS': AnatomyViewer3D.rankColorFor('Oro'),
+        'BICEPS': AnatomyViewer3D.rankColorFor('Plata'),
+        'CALVES': AnatomyViewer3D.rankColorFor('Bronce'),
+        'ABS': AnatomyViewer3D.rankColorFor('Diamante'),
+        'GLUTES': AnatomyViewer3D.rankColorFor('Maestro'),
+        'HAMSTRINGS': AnatomyViewer3D.rankColorFor('Oro'),
+      };
+      final worstCaseRanksInten = <String, double>{
+        'CHEST': AnatomyViewer3D.rankIntensityFor('Leyenda'),
+        'BACK': AnatomyViewer3D.rankIntensityFor('Maestro'),
+        'LATS': AnatomyViewer3D.rankIntensityFor('Diamante'),
+        'QUADS': AnatomyViewer3D.rankIntensityFor('Platino'),
+        'SHOULDERS': AnatomyViewer3D.rankIntensityFor('Oro'),
+        'BICEPS': AnatomyViewer3D.rankIntensityFor('Plata'),
+        'CALVES': AnatomyViewer3D.rankIntensityFor('Bronce'),
+        'ABS': AnatomyViewer3D.rankIntensityFor('Diamante'),
+        'GLUTES': AnatomyViewer3D.rankIntensityFor('Maestro'),
+        'HAMSTRINGS': AnatomyViewer3D.rankIntensityFor('Oro'),
+      };
+      final anatomyFaces = MuscleMeshBuilder.build(
+        muscleColors: worstCaseRanksColors,
+        muscleIntensity: worstCaseRanksInten,
+        selectedMuscle: 'CHEST',
+      );
+
+      final swAnatomy = Stopwatch()..start();
+      for (var f = 0; f < 60; f++) {
+        final xray = f >= 30;
+        final cam = Camera3D(yaw: (f / 60) * math.pi * 2, pitch: 0.10, distance: 4.25);
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        renderer.paintHoloPedestal(
+          c,
+          viewport,
+          cam,
+          shadowAnchors: const [Vec3(0.132, -1.04, 0.036), Vec3(-0.132, -1.04, 0.036)],
+        );
+        final sorted = renderer.prepareFaces(
+          faces: anatomyFaces,
+          camera: cam,
+          viewport: viewport,
+          xrayMode: xray,
+        );
+        renderer.paintFaces(c, viewport, sorted, xrayMode: xray);
+        rec.endRecording().dispose();
+      }
+      swAnatomy.stop();
+      expect(swAnatomy.elapsedMilliseconds, lessThan(2200),
+          reason: '60 frames of 7-tier Ranks + X-Ray anatomy took ${swAnatomy.elapsedMilliseconds}ms');
+
+      // 2. 60 frames of ExerciseDemo3D benchPress + trajectory guide + dynamic contact shadows.
+      final trajPath = ExerciseRig3D.trajectoryPath(ExerciseAnimationType.benchPress);
+      final swDemo = Stopwatch()..start();
+      for (var f = 0; f < 60; f++) {
+        final t = f / 60.0;
+        final frame = ExerciseRig3D.buildFrame(ExerciseAnimationType.benchPress, t);
+        final cam = Camera3D(
+          yaw: 0.85 + 0.01 * f,
+          pitch: 0.18,
+          distance: 4.05,
+          target: const Vec3(0, -0.44, 0),
+        );
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        renderer.paintHoloPedestal(
+          c,
+          viewport,
+          cam,
+          floorY: ExerciseRig3D.floorY,
+          pulse: frame.contraction,
+          shadowAnchors: ExerciseRig3D.shadowAnchors(frame.pose, ExerciseAnimationType.benchPress),
+        );
+        final sorted = renderer.prepareFaces(faces: frame.faces, camera: cam, viewport: viewport);
+        renderer.paintFaces(c, viewport, sorted);
+        Renderer3D.paintTrajectoryGuide(
+          c,
+          viewport,
+          cam,
+          pathPoints: trajPath,
+          repProgress: frame.repProgress,
+          isConcentric: frame.phase == ExercisePhase.concentric,
+          forwardOnConcentric: ExerciseRig3D.startsConcentric(ExerciseAnimationType.benchPress),
+          isPaused: frame.phase == ExercisePhase.pause,
+          phaseColor: AppTheme.accent,
+        );
+        rec.endRecording().dispose();
+      }
+      swDemo.stop();
+      expect(swDemo.elapsedMilliseconds, lessThan(2500),
+          reason: '60 frames of benchPress + trajectory guide took ${swDemo.elapsedMilliseconds}ms');
+    });
+
+    test('cyber-visor stays visible in front of cranium across all pitch angles (-0.55..+0.55)', () {
+      const renderer = Renderer3D();
+      const viewport = Size(360, 420);
+      final faces = MuscleMeshBuilder.build(accentColor: AppTheme.accent);
+      final visorFaces = faces.where((f) => f.muscleGroup == null && f.castHalo && f.emissiveIntensity > 0.5).toList();
+      expect(visorFaces.length, 4, reason: 'Expected 4-quad wrap-around cyber-visor');
+
+      for (final pitch in const [-0.55, 0.08, 0.35, 0.55]) {
+        for (final yaw in const [0.0, 0.40, -0.40]) {
+          final cam = Camera3D(yaw: yaw, pitch: pitch, distance: 4.25);
+          final sorted = renderer.prepareFaces(faces: faces, camera: cam, viewport: viewport);
+          // Front-most face at the projected center of the front-facing visor quad must be the visor itself!
+          final frontVisor = visorFaces.firstWhere((vf) => vf.centroid.x > 0 && vf.centroid.z > 0.06);
+          final pt = cam.project(frontVisor.centroid, viewport)!.screen;
+          ProjectedFace3D? topHit;
+          for (var i = sorted.length - 1; i >= 0; i--) {
+            final poly = HitPolygon3D(
+              muscleGroup: sorted[i].face.muscleGroup,
+              points: sorted[i].screenPoints,
+              depth: sorted[i].depth,
+            );
+            if (poly.contains(pt)) {
+              topHit = sorted[i];
+              break;
+            }
+          }
+          expect(topHit, isNotNull);
+          expect(
+            topHit!.face.castHalo && topHit.face.emissiveIntensity > 0.5,
+            isTrue,
+            reason: 'Cranium swallowed cyber-visor at yaw=$yaw, pitch=$pitch',
+          );
+        }
+      }
+    });
+
+    test('batched muscle striations do NOT bleed over closer occluding geometry (pixel check)', () async {
+      const renderer = Renderer3D();
+      const viewport = Size(160, 160);
+      final cam = Camera3D(yaw: 0.0, pitch: 0.0, distance: 3.5, target: Vec3.zero);
+
+      // Active glowing cyan muscle quad at z = 0.0, covered centrally by a dark obsidian quad at z = 0.35.
+      final backActiveMuscle = MeshFace3D(
+        vertices: const [
+          Vec3(-0.6, -0.6, 0.0),
+          Vec3(0.6, -0.6, 0.0),
+          Vec3(0.6, 0.6, 0.0),
+          Vec3(-0.6, 0.6, 0.0),
+        ],
+        baseColor: AppTheme.accent,
+        emissiveColor: AppTheme.accent,
+        emissiveIntensity: 0.90,
+        muscleGroup: 'CHEST',
+      );
+      final frontDarkOccluder = MeshFace3D(
+        vertices: const [
+          Vec3(-0.45, -0.45, 0.35),
+          Vec3(0.45, -0.45, 0.35),
+          Vec3(0.45, 0.45, 0.35),
+          Vec3(-0.45, 0.45, 0.35),
+        ],
+        baseColor: const Color(0xFF0A0C14),
+        metallic: 0.0,
+        roughness: 0.95,
+      );
+
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      final sorted = renderer.prepareFaces(
+        faces: [backActiveMuscle, frontDarkOccluder],
+        camera: cam,
+        viewport: viewport,
+      );
+      renderer.paintFaces(canvas, viewport, sorted);
+      final pic = rec.endRecording();
+      final img = await pic.toImage(160, 160);
+      final bytes = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
+      img.dispose();
+      pic.dispose();
+
+      // Sample interior of the dark occluder (center 50x50px): no bright cyan striation pixels may bleed!
+      var maxGreenInOccluder = 0;
+      for (var y = 55; y < 105; y++) {
+        for (var x = 55; x < 105; x++) {
+          final idx = (y * 160 + x) * 4;
+          final g = bytes[idx + 1];
+          if (g > maxGreenInOccluder) maxGreenInOccluder = g;
+        }
+      }
+      expect(
+        maxGreenInOccluder,
+        lessThan(65),
+        reason: 'Striations from occluded rear muscle bled bright cyan (g=$maxGreenInOccluder) onto dark occluder',
+      );
+    });
+
+    test('Studio PBR metallic chrome horizon band & upward pedestal bounce behave accurately', () {
+      const chromeVerts = [
+        Vec3(-0.1, -0.1, 0.0),
+        Vec3(0.1, -0.1, 0.0),
+        Vec3(0.1, 0.1, 0.0),
+        Vec3(-0.1, 0.1, 0.0),
+      ];
+      final chromeFace = MeshFace3D(
+        vertices: chromeVerts,
+        baseColor: const Color(0xFFD2DCED),
+        metallic: 0.92,
+        roughness: 0.12,
+      );
+      // Horizon reflection band peaks around R.y ≈ +0.20 vs reflecting dark floor R.y ≈ -0.80.
+      final skyFacingChrome = ShadingRig3D.studio.shadeFace(
+        face: chromeFace,
+        worldNormal: const Vec3(0.0, 0.12, 0.99).normalized(),
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.0, 0.0, -1.0), // isolate env reflection from key specular
+        worldFillDir: const Vec3(0.0, 0.0, -1.0),
+      );
+      final floorFacingChrome = ShadingRig3D.studio.shadeFace(
+        face: chromeFace,
+        worldNormal: const Vec3(0.0, -0.45, 0.89).normalized(),
+        viewDir: Vec3.unitZ,
+        worldKeyDir: const Vec3(0.0, 0.0, -1.0),
+        worldFillDir: const Vec3(0.0, 0.0, -1.0),
+      );
+      expect(skyFacingChrome.b, greaterThan(floorFacingChrome.b + 0.10),
+          reason: 'Metallic chrome horizon band should gleam brighter toward studio sky than floor');
+
+      // Upward holo-pedestal bounce illuminates downward-facing boots near floorY more than high faces.
+      final lowBootFace = MeshFace3D(
+        vertices: const [
+          Vec3(-0.1, -1.0, 0.0),
+          Vec3(0.1, -1.0, 0.0),
+          Vec3(0.1, -1.0, 0.1),
+          Vec3(-0.1, -1.0, 0.1),
+        ],
+        baseColor: const Color(0xFF1A1E30),
+        metallic: 0.2,
+        roughness: 0.7,
+      );
+      final highFace = MeshFace3D(
+        vertices: const [
+          Vec3(-0.1, 0.5, 0.0),
+          Vec3(0.1, 0.5, 0.0),
+          Vec3(0.1, 0.5, 0.1),
+          Vec3(-0.1, 0.5, 0.1),
+        ],
+        baseColor: const Color(0xFF1A1E30),
+        metallic: 0.2,
+        roughness: 0.7,
+      );
+      final bootLit = ShadingRig3D.studio.shadeFace(
+        face: lowBootFace,
+        worldNormal: -Vec3.unitY,
+        viewDir: Vec3.unitZ,
+        worldKeyDir: Vec3.unitY,
+        worldFillDir: Vec3.unitY,
+      );
+      final highLit = ShadingRig3D.studio.shadeFace(
+        face: highFace,
+        worldNormal: -Vec3.unitY,
+        viewDir: Vec3.unitZ,
+        worldKeyDir: Vec3.unitY,
+        worldFillDir: Vec3.unitY,
+      );
+      expect(bootLit.g, greaterThan(highLit.g + 0.06),
+          reason: 'Pedestal upward cyan bounce should softly light downward-facing boot soles/calves');
+
+      // Selected low-tier muscle carries isSelected=true so blur-cap prioritization never evicts it.
+      final rankedFaces = MuscleMeshBuilder.build(
+        muscleColors: {
+          'CHEST': AnatomyViewer3D.rankColorFor('Leyenda'),
+          'BACK': AnatomyViewer3D.rankColorFor('Maestro'),
+          'CALVES': AnatomyViewer3D.rankColorFor('Bronce'),
+        },
+        muscleIntensity: {
+          'CHEST': AnatomyViewer3D.rankIntensityFor('Leyenda'),
+          'BACK': AnatomyViewer3D.rankIntensityFor('Maestro'),
+          'CALVES': AnatomyViewer3D.rankIntensityFor('Bronce'),
+        },
+        selectedMuscle: 'CALVES',
+      );
+      expect(
+        rankedFaces.where((f) => f.muscleGroup == 'CALVES').every((f) => f.isSelected),
+        isTrue,
+      );
+    });
+
+    test('zero shoe floor clipping across all 15 exercises, continuous legCurl/legExtension rollers & clear benchPress thighs', () {
+      // 1. No vertex of ANY exercise frame may plunge below floorY (-1.00) by more than 4mm!
+      for (final type in ExerciseAnimationType.values) {
+        for (final t in const [0.0, 0.20, 0.48, 0.75]) {
+          final frame = ExerciseRig3D.buildFrame(type, t);
+          var minY = double.infinity;
+          for (final f in frame.faces) {
+            for (final v in f.vertices) {
+              if (v.y < minY) minY = v.y;
+            }
+          }
+          expect(
+            minY,
+            greaterThanOrEqualTo(ExerciseRig3D.floorY - 0.004),
+            reason: '${type.name} at t=$t clipped floorY (${ExerciseRig3D.floorY}): minY=$minY',
+          );
+        }
+      }
+
+      // 2. Push-up toes point forward (+Z relative to ankle), not backwards!
+      final pushUp = ExerciseRig3D.buildFrame(ExerciseAnimationType.pushUp, 0.0);
+      expect(pushUp.pose.leftToe.z, greaterThan(pushUp.pose.leftAnkle.z),
+          reason: 'Push-up toes must point forward (+Z) under balls of feet');
+
+      // 3. Bench press thighs straddle cleanly outside/above bench pad (no thigh-bench penetration).
+      final bp = ExerciseRig3D.buildFrame(ExerciseAnimationType.benchPress, 0.48);
+      final midThighL = bp.pose.leftHip.lerp(bp.pose.leftKnee, 0.5);
+      expect(midThighL.x > 0.175 || midThighL.y - 0.08 > ExerciseRig3D.benchTopY, isTrue,
+          reason: 'Bench press mid-thigh clipped into bench pad: $midThighL');
+
+      // 4. Leg Curl animated foam roller stays continuously behind the Achilles across full curl (no 180° flip at rep > 0.71!).
+      Vec3? prevRollerPos;
+      for (var step = 0; step <= 20; step++) {
+        final f = ExerciseRig3D.buildFrame(ExerciseAnimationType.legCurl, step / 40.0);
+        // Find glowing neon roller end-caps (emissiveIntensity == 0.62, muscleGroup == null).
+        final rollerCaps = f.faces
+            .where((face) => face.muscleGroup == null && (face.emissiveIntensity - 0.62).abs() < 0.01)
+            .toList();
+        expect(rollerCaps, isNotEmpty);
+        var center = Vec3.zero;
+        for (final c in rollerCaps) {
+          center = center + c.centroid;
+        }
+        center = center / rollerCaps.length.toDouble();
+        if (prevRollerPos != null) {
+          expect(
+            center.distanceTo(prevRollerPos),
+            lessThan(0.09),
+            reason: 'Leg curl roller jumped/flipped abruptly at step=$step '
+                '(dist=${center.distanceTo(prevRollerPos).toStringAsFixed(3)})',
+          );
+        }
+        // Coaxial knee-to-roller lever radius must remain constant across the entire curl sweep.
+        final kneeMid = f.pose.leftKnee.lerp(f.pose.rightKnee, 0.5);
+        final rollerProjYZ = Vec3(0, center.y, center.z);
+        final kneeProjYZ = Vec3(0, kneeMid.y, kneeMid.z);
+        expect(rollerProjYZ.distanceTo(kneeProjYZ), closeTo(0.399, 0.015),
+            reason: 'Leg curl lever arm stretched at step=$step');
+        prevRollerPos = center;
+      }
+
+      // 5. Leg Extension foam roller stays continuously anterior to shins with constant coaxial lever length.
+      Vec3? prevExtRoller;
+      for (var step = 0; step <= 20; step++) {
+        final f = ExerciseRig3D.buildFrame(ExerciseAnimationType.legExtension, step / 40.0);
+        final rollerCaps = f.faces
+            .where((face) => face.muscleGroup == null && (face.emissiveIntensity - 0.62).abs() < 0.01)
+            .toList();
+        expect(rollerCaps, isNotEmpty);
+        var center = Vec3.zero;
+        for (final c in rollerCaps) {
+          center = center + c.centroid;
+        }
+        center = center / rollerCaps.length.toDouble();
+        if (prevExtRoller != null) {
+          expect(center.distanceTo(prevExtRoller), lessThan(0.09),
+              reason: 'Leg extension roller jumped at step=$step');
+        }
+        final kneeMid = f.pose.leftKnee.lerp(f.pose.rightKnee, 0.5);
+        final rollerProjYZ = Vec3(0, center.y, center.z);
+        final kneeProjYZ = Vec3(0, kneeMid.y, kneeMid.z);
+        expect(rollerProjYZ.distanceTo(kneeProjYZ), closeTo(0.390, 0.015),
+            reason: 'Leg extension lever arm stretched at step=$step');
+        prevExtRoller = center;
+      }
     });
   });
 }

@@ -194,7 +194,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (!mounted) return;
       if (_msgCtrl.text.isEmpty) _msgCtrl.text = text;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error),
+        errorSnackBar(apiErrorMessage(e)),
       );
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -220,7 +220,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 tooltip: 'Volver',
                 onPressed: () => context.go('/conversations'),
               ),
-        title: Text(title),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       body: Column(children: [
         Expanded(
@@ -252,10 +252,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 const SizedBox(width: 8),
                 IconButton(
                   icon: _sending
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 20,
                           height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: brand.primary,
+                          ),
                         )
                       : Icon(Icons.send_rounded, color: brand.primary),
                   tooltip: 'Enviar mensaje',
@@ -270,7 +273,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   Widget _buildMessages(BrandTheme brand) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const _ChatMessagesSkeleton();
     if (_error != null) return ErrorState(_error!, onRetry: _init);
     if (_messages.isEmpty) {
       return const EmptyState(
@@ -304,6 +307,53 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _ChatMessagesSkeleton extends StatelessWidget {
+  const _ChatMessagesSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final maxBubbleWidth = math.max(120.0, MediaQuery.sizeOf(context).width * 0.72);
+    const bubbles = [
+      (false, 210.0, 44.0),
+      (true, 170.0, 40.0),
+      (false, 250.0, 56.0),
+      (true, 220.0, 44.0),
+      (false, 160.0, 38.0),
+      (true, 190.0, 46.0),
+    ];
+
+    return Semantics(
+      label: 'Cargando mensajes',
+      child: ExcludeSemantics(
+        child: ListView(
+          reverse: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          children: [
+            for (final (isMe, width, height) in bubbles)
+              Align(
+                alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ShimmerBox(
+                    width: math.min(width, maxBubbleWidth),
+                    height: height,
+                    borderRadius: BorderRadius.only(
+                      topLeft: const Radius.circular(16),
+                      topRight: const Radius.circular(16),
+                      bottomLeft: Radius.circular(isMe ? 16 : 4),
+                      bottomRight: Radius.circular(isMe ? 4 : 16),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

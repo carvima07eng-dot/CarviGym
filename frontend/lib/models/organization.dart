@@ -89,6 +89,7 @@ class OrganizationSummary {
   bool get isStudio => orgType == 'STUDIO';
   bool get isChain => orgType == 'CHAIN';
   bool get isStaff => myRole == 'OWNER' || myRole == 'ADMIN' || myRole == 'COACH';
+  bool get isOperationalStaff => isStaff && myMembershipStatus == 'ACTIVE';
   bool get isAdmin => myRole == 'OWNER' || myRole == 'ADMIN';
   bool get isOwner => myRole == 'OWNER';
   bool get isTrialActive =>
@@ -198,6 +199,9 @@ class GymClassItem {
   });
 
   bool get isBooked => myBookingStatus == 'CONFIRMED' || myBookingStatus == 'WAITLISTED';
+  bool get isAttended => myBookingStatus == 'ATTENDED';
+  bool get isNoShow => myBookingStatus == 'NO_SHOW';
+  bool get isAttendanceFinalized => isAttended || isNoShow;
   bool get isRecurring => recurrenceGroupId != null && recurrenceGroupId!.isNotEmpty;
 
   factory GymClassItem.fromJson(Map<String, dynamic> j) => GymClassItem(

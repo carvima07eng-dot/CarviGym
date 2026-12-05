@@ -51,7 +51,6 @@ class _PostCardState extends ConsumerState<PostCard> {
     _liking = true;
     final repo = ref.read(socialRepositoryProvider);
     final wasLiked = _liked;
-    AppTheme.tap();
     setState(() { _liked = !wasLiked; _likesCount += wasLiked ? -1 : 1; if (!wasLiked) _likeTick++; });
     try {
       wasLiked ? await repo.unlikePost(widget.post.id) : await repo.likePost(widget.post.id);
@@ -72,7 +71,10 @@ class _PostCardState extends ConsumerState<PostCard> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.error,
+              foregroundColor: pickOnColor(AppTheme.error),
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Eliminar'),
           ),
@@ -88,15 +90,31 @@ class _PostCardState extends ConsumerState<PostCard> {
       ref.invalidate(feedProvider(0));
     } catch (e) {
       if (mounted) setState(() => _deleting = false);
-      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error));
+      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
     }
   }
 
-  void _openComments() => showModalBottomSheet(
-    context: context, isScrollControlled: true, useRootNavigator: true,
-    builder: (_) => CommentsSheet(postId: widget.post.id,
-      onCommentAdded: () { if (mounted) setState(() => _commentsCount++); }),
-  );
+  void _openComments() {
+    final postId = widget.post.id;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useRootNavigator: true,
+      builder: (_) => CommentsSheet(
+        postId: postId,
+        onCommentAdded: () {
+          if (mounted && widget.post.id == postId) {
+            setState(() => _commentsCount++);
+          }
+        },
+        onCommentDeleted: () {
+          if (mounted && widget.post.id == postId) {
+            setState(() => _commentsCount = (_commentsCount - 1).clamp(0, 1 << 30));
+          }
+        },
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -108,6 +126,20 @@ class _PostCardState extends ConsumerState<PostCard> {
     final isWorkout = normalizedType == 'WORKOUT_SUMMARY';
     final isAchievement = normalizedType == 'ACHIEVEMENT';
     final name = p.authorName;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    const achievementBadgeGradient = LinearGradient(
+      colors: [Color(0xFFFFE27A), Color(0xFFFF9F1C), Color(0xFFFF4D8D)],
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+    );
+    final onAchievementBadge = pickOnGradient(achievementBadgeGradient.colors);
+    final onSuccessBadge = pickOnGradient(AppTheme.successGradient.colors);
+
+    final heartIcon = Icon(
+      _liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+      color: _liked ? AppTheme.hot : AppTheme.textSecondary,
+      size: 22,
+    );
 
     return AppCard(
       glow: isAchievement ? AppTheme.warning : (isWorkout ? AppTheme.success : null),
@@ -145,11 +177,7 @@ class _PostCardState extends ConsumerState<PostCard> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFFFE27A), Color(0xFFFF9F1C), Color(0xFFFF4D8D)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
+                  gradient: achievementBadgeGradient,
                   borderRadius: BorderRadius.circular(10),
                   boxShadow: [
                     BoxShadow(
@@ -158,15 +186,15 @@ class _PostCardState extends ConsumerState<PostCard> {
                     ),
                   ],
                 ),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.auto_awesome_rounded, size: 12, color: Color(0xFF1A1228)),
-                  SizedBox(width: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.auto_awesome_rounded, size: 12, color: onAchievementBadge),
+                  const SizedBox(width: 4),
                   Text(
                     'LOGRO',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF1A1228),
+                      color: onAchievementBadge,
                       letterSpacing: 0.5,
                     ),
                   ),
@@ -179,10 +207,18 @@ class _PostCardState extends ConsumerState<PostCard> {
                   gradient: AppTheme.successGradient,
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.fitness_center_rounded, size: 12, color: Colors.white),
-                  SizedBox(width: 4),
-                  Text('ENTRENO', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.fitness_center_rounded, size: 12, color: onSuccessBadge),
+                  const SizedBox(width: 4),
+                  Text(
+                    'ENTRENO',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: onSuccessBadge,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
                 ]),
               ),
             if (isMine) IconButton(
@@ -230,20 +266,54 @@ class _PostCardState extends ConsumerState<PostCard> {
         ],
         const SizedBox(height: 12),
         Row(children: [
-          Pressable(onTap: _toggleLike, child: Row(children: [
-            Icon(_liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-              color: _liked ? AppTheme.hot : AppTheme.textSecondary, size: 22)
-              .animate(key: ValueKey(_likeTick), target: _likeTick > 0 ? 1 : 0)
-              .scaleXY(begin: 1, end: 1.35, duration: 150.ms).then().scaleXY(end: 1 / 1.35, duration: 150.ms),
-            const SizedBox(width: 6),
-            Text('$_likesCount', style: const TextStyle(color: AppTheme.textSecondary, fontWeight: FontWeight.w600)),
-          ])),
-          const SizedBox(width: 22),
-          Pressable(onTap: _openComments, child: Row(children: [
-            const Icon(Icons.chat_bubble_outline_rounded, color: AppTheme.textSecondary, size: 20),
-            const SizedBox(width: 6),
-            Text('$_commentsCount', style: const TextStyle(color: AppTheme.textSecondary, fontWeight: FontWeight.w600)),
-          ])),
+          Pressable(
+            onTap: _toggleLike,
+            semanticLabel: _liked ? 'Quitar me gusta' : 'Dar me gusta',
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(children: [
+                if (disableAnimations)
+                  heartIcon
+                else
+                  heartIcon
+                      .animate(key: ValueKey(_likeTick), target: _likeTick > 0 ? 1 : 0)
+                      .scaleXY(begin: 1, end: 1.35, duration: 150.ms)
+                      .then()
+                      .scaleXY(end: 1 / 1.35, duration: 150.ms),
+                const SizedBox(width: 6),
+                Text(
+                  '$_likesCount',
+                  style: const TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Pressable(
+            onTap: _openComments,
+            semanticLabel: 'Ver comentarios',
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(children: [
+                const Icon(Icons.chat_bubble_outline_rounded, color: AppTheme.textSecondary, size: 20),
+                const SizedBox(width: 6),
+                Text(
+                  '$_commentsCount',
+                  style: const TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ]),
+            ),
+          ),
         ]),
       ]),
     );

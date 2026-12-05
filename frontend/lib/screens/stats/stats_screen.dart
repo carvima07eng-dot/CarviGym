@@ -39,6 +39,14 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     ]);
   }
 
+  Widget _enter(Widget child, int order, bool disableAnimations) {
+    if (disableAnimations) return child;
+    return child
+        .animate()
+        .fadeIn(delay: (40 * order).ms, duration: 280.ms)
+        .slideY(begin: 0.04, curve: Curves.easeOut);
+  }
+
   @override
   Widget build(BuildContext context) {
     final volume = ref.watch(weeklyVolumeProvider);
@@ -48,9 +56,16 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     final heatmap = ref.watch(trainingHeatmapProvider);
     final standards = ref.watch(strengthStandardsProvider);
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Estadísticas')),
+      appBar: AppBar(
+        title: const Text(
+          'Estadísticas',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: RefreshIndicator(
         color: brand.primary,
         backgroundColor: AppTheme.card,
@@ -61,7 +76,8 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
             final hPad = constraints.maxWidth < 400 ? 16.0 : 20.0;
 
             final volumeSection = _buildVolumeSection(volume);
-            final distributionSection = _buildDistributionSection(distribution, brand);
+            final distributionSection =
+                _buildDistributionSection(distribution, brand, disableAnimations);
 
             return ListView(
               padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 120),
@@ -71,98 +87,114 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (summary != null) ...[
-                        Builder(
-                          builder: (_) {
-                            final deltaPct = summary.volumeChangePercent.isFinite
-                                ? summary.volumeChangePercent
-                                : 0.0;
-                            final roundedDelta = deltaPct.round();
-                            return Row(
-                              children: [
-                                _tile(
-                                  'ENTRENOS',
-                                  summary.totalWorkouts.toDouble(),
-                                  '',
-                                  Icons.event_available_rounded,
-                                  gradient: brand.brandGradient,
-                                ),
-                                const SizedBox(width: 10),
-                                _tile(
-                                  'VOLUMEN',
-                                  summary.totalVolume / 1000,
-                                  ' t',
-                                  Icons.stacked_bar_chart_rounded,
-                                  decimals: 1,
-                                  gradient: brand.brandGradient,
-                                ),
-                                const SizedBox(width: 10),
-                                _tile(
-                                  'VS SEM. ANT.',
-                                  deltaPct,
-                                  '%',
-                                  deltaPct >= 0
-                                      ? Icons.trending_up_rounded
-                                      : Icons.trending_down_rounded,
-                                  prefix: roundedDelta > 0 ? '+' : '',
-                                  gradient: deltaPct >= 0
-                                      ? AppTheme.successGradient
-                                      : AppTheme.fireGradient,
-                                ),
-                              ],
-                            ).animate().fadeIn();
-                          },
+                        _enter(
+                          Builder(
+                            builder: (_) {
+                              final deltaPct = summary.volumeChangePercent.isFinite
+                                  ? summary.volumeChangePercent
+                                  : 0.0;
+                              final roundedDelta = deltaPct.round();
+                              return Row(
+                                children: [
+                                  _tile(
+                                    'ENTRENOS',
+                                    summary.totalWorkouts.toDouble(),
+                                    '',
+                                    Icons.event_available_rounded,
+                                    gradient: brand.brandGradient,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _tile(
+                                    'VOLUMEN',
+                                    summary.totalVolume / 1000,
+                                    ' t',
+                                    Icons.stacked_bar_chart_rounded,
+                                    decimals: 1,
+                                    gradient: brand.brandGradient,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  _tile(
+                                    'VS SEM. ANT.',
+                                    deltaPct,
+                                    '%',
+                                    deltaPct >= 0
+                                        ? Icons.trending_up_rounded
+                                        : Icons.trending_down_rounded,
+                                    prefix: roundedDelta > 0 ? '+' : '',
+                                    gradient: deltaPct >= 0
+                                        ? AppTheme.successGradient
+                                        : AppTheme.fireGradient,
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                          0,
+                          disableAnimations,
                         ),
                         const SizedBox(height: 14),
                       ],
 
                       // 16-Week Consistency Heatmap
-                      heatmap.when(
-                        loading: () => const ChartSkeleton(height: 220),
-                        error: (_, __) => const SizedBox.shrink(),
-                        data: (hm) => WorkoutHeatmapCard(
-                          days: hm.toHeatmapDayItems(),
-                          totalWorkouts: hm.totalWorkouts,
-                          activeDays: hm.activeDays,
-                          longestStreak: hm.longestStreakInWindow,
-                          totalVolumeKg: hm.totalVolumeKg,
-                          weeks: hm.weeks,
-                          endDate: hm.parsedEndDate,
+                      _enter(
+                        heatmap.when(
+                          loading: () => const ChartSkeleton(height: 220),
+                          error: (_, __) => const SizedBox.shrink(),
+                          data: (hm) => WorkoutHeatmapCard(
+                            days: hm.toHeatmapDayItems(),
+                            totalWorkouts: hm.totalWorkouts,
+                            activeDays: hm.activeDays,
+                            longestStreak: hm.longestStreakInWindow,
+                            totalVolumeKg: hm.totalVolumeKg,
+                            weeks: hm.weeks,
+                            endDate: hm.parsedEndDate,
+                          ),
                         ),
+                        1,
+                        disableAnimations,
                       ),
 
                       // Volume + Muscle Distribution (2-column on desktop >= 840px)
                       if (isDesktop)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: volumeSection),
-                            const SizedBox(width: 16),
-                            Expanded(child: distributionSection),
-                          ],
+                        _enter(
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: volumeSection),
+                              const SizedBox(width: 16),
+                              Expanded(child: distributionSection),
+                            ],
+                          ),
+                          2,
+                          disableAnimations,
                         )
                       else ...[
-                        volumeSection,
-                        distributionSection,
+                        _enter(volumeSection, 2, disableAnimations),
+                        _enter(distributionSection, 3, disableAnimations),
                       ],
 
                       // Big-6 Strength Standards Card (card owns its title; stays silent on error)
-                      standards.when(
-                        loading: () => const Padding(
-                          padding: EdgeInsets.only(top: 12),
-                          child: ChartSkeleton(height: 250),
-                        ),
-                        error: (_, __) => const SizedBox.shrink(),
-                        data: (std) => Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: StrengthStandardsCard(
-                            bodyWeightKg: std.bodyWeightKg,
-                            overallScore: std.overallScore.toDouble(),
-                            overallTier: std.overallTier,
-                            powerTotalKg: std.powerTotalKg,
-                            dotsScore: std.dotsScore,
-                            lifts: std.toLiftStandardItems(),
+                      _enter(
+                        standards.when(
+                          loading: () => const Padding(
+                            padding: EdgeInsets.only(top: 12),
+                            child: ChartSkeleton(height: 250),
+                          ),
+                          error: (_, __) => const SizedBox.shrink(),
+                          data: (std) => Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: StrengthStandardsCard(
+                              bodyWeightKg: std.bodyWeightKg,
+                              overallScore: std.overallScore.toDouble(),
+                              overallTier: std.overallTier,
+                              powerTotalKg: std.powerTotalKg,
+                              dotsScore: std.dotsScore,
+                              lifts: std.toLiftStandardItems(),
+                            ),
                           ),
                         ),
+                        4,
+                        disableAnimations,
                       ),
 
                       // Personal Records
@@ -181,7 +213,7 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
                             onRetry: () => ref.invalidate(personalRecordsProvider),
                           ),
                         ],
-                        data: (list) => _buildPrList(context, list, brand),
+                        data: (list) => _buildPrList(context, list, brand, disableAnimations),
                       ),
                     ],
                   ),
@@ -218,6 +250,7 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
   Widget _buildDistributionSection(
     AsyncValue<List<MuscleDistribution>> distribution,
     BrandTheme brand,
+    bool disableAnimations,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -262,7 +295,9 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
           ),
           data: (data) => AppCard(
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 260),
               child: _muscle3d
                   ? _build3dDistribution(data, brand)
                   : SizedBox(
@@ -396,6 +431,7 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     BuildContext context,
     List<PersonalRecord> list,
     BrandTheme brand,
+    bool disableAnimations,
   ) {
     if (list.isEmpty) {
       return const [
@@ -411,95 +447,99 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
     final visible = _showAllPrs ? list : list.take(10).toList();
     return [
       for (final (i, pr) in visible.indexed)
-        AppCard(
-          padding: const EdgeInsets.all(14),
-          onTap: () => showTechniqueSheet(
-            context,
-            exerciseId: pr.exerciseId,
-            name: pr.exerciseName,
-            muscleGroup: pr.muscleGroup,
-          ),
-          child: Row(
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 32),
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Text(
-                    '${i + 1}',
-                    style: AppTheme.display(
-                      24,
-                      color: i < 3 ? AppTheme.warning : AppTheme.textSecondary,
+        () {
+          final Widget card = AppCard(
+            padding: const EdgeInsets.all(14),
+            onTap: () => showTechniqueSheet(
+              context,
+              exerciseId: pr.exerciseId,
+              name: pr.exerciseName,
+              muscleGroup: pr.muscleGroup,
+            ),
+            child: Row(
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 32),
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Text(
+                      '${i + 1}',
+                      style: AppTheme.display(
+                        24,
+                        color: i < 3 ? AppTheme.warning : AppTheme.textSecondary,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            pr.exerciseName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                        if (pr.verified) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: AppTheme.success.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: AppTheme.success),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              pr.exerciseName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.verified_rounded, size: 11, color: AppTheme.success),
-                                const SizedBox(width: 3),
-                                Text(
-                                  pr.bestFormScore != null ? '${pr.bestFormScore}%' : 'VERIF.',
-                                  style: const TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppTheme.success,
+                          ),
+                          if (pr.verified) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppTheme.success.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppTheme.success),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.verified_rounded, size: 11, color: AppTheme.success),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    pr.bestFormScore != null ? '${pr.bestFormScore}%' : 'VERIF.',
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTheme.success,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${muscleName(pr.muscleGroup)} · máx. ${pr.maxWeight.toStringAsFixed(1)} kg · ${pr.maxReps} reps',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
                     Text(
-                      '${muscleName(pr.muscleGroup)} · máx. ${pr.maxWeight.toStringAsFixed(1)} kg · ${pr.maxReps} reps',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                      pr.best1RM.toStringAsFixed(1),
+                      style: AppTheme.display(24, color: brand.secondary),
                     ),
+                    Text('1RM KG', style: AppTheme.label.copyWith(fontSize: 9)),
                   ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    pr.best1RM.toStringAsFixed(1),
-                    style: AppTheme.display(24, color: brand.secondary),
-                  ),
-                  Text('1RM KG', style: AppTheme.label.copyWith(fontSize: 9)),
-                ],
-              ),
-            ],
-          ),
-        ).animate().fadeIn(delay: (35 * i.clamp(0, 8)).ms).slideX(begin: 0.06),
+              ],
+            ),
+          );
+          if (disableAnimations) return card;
+          return card.animate().fadeIn(delay: (35 * i.clamp(0, 8)).ms).slideX(begin: 0.06);
+        }(),
       if (list.length > 10)
         Padding(
           padding: const EdgeInsets.only(top: 4),
@@ -576,6 +616,7 @@ class _DistributionModePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -590,12 +631,14 @@ class _DistributionModePill extends StatelessWidget {
             key: const Key('stats_dist_chart_btn'),
             label: 'Gráfico',
             active: !is3d,
+            disableAnimations: disableAnimations,
             onTap: () => onChanged(false),
           ),
           _seg(
             key: const Key('stats_dist_3d_btn'),
             label: '3D',
             active: is3d,
+            disableAnimations: disableAnimations,
             onTap: () => onChanged(true),
           ),
         ],
@@ -607,6 +650,7 @@ class _DistributionModePill extends StatelessWidget {
     required Key key,
     required String label,
     required bool active,
+    required bool disableAnimations,
     required VoidCallback onTap,
   }) {
     return GestureDetector(
@@ -614,7 +658,9 @@ class _DistributionModePill extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration: disableAnimations
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
         decoration: BoxDecoration(
           gradient: active ? brand.brandGradient : null,

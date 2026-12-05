@@ -12,18 +12,44 @@ class AvatarWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = CircleAvatar(
-      radius: radius,
-      backgroundColor: AppTheme.primary,
+    final brand = BrandTheme.of(context);
+    final trimmed = name.trim();
+    final initial = trimmed.isNotEmpty
+        ? trimmed.characters.first.toUpperCase()
+        : '?';
+    final resolvedImageUrl = imageUrl?.trim();
+    final fallback = Container(
+      width: radius * 2,
+      height: radius * 2,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: brand.brandGradient,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.16),
+          width: 0.8,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: brand.primary.withValues(alpha: 0.24),
+            blurRadius: radius * 0.45,
+          ),
+        ],
+      ),
       child: Text(
-        name.isNotEmpty ? name[0].toUpperCase() : '?',
-        style: TextStyle(fontSize: radius * 0.8, color: Colors.white, fontWeight: FontWeight.bold),
+        initial,
+        style: TextStyle(
+          fontSize: radius * 0.8,
+          color: brand.onBrandGradient,
+          fontWeight: FontWeight.bold,
+          height: 1.0,
+        ),
       ),
     );
-    if (imageUrl != null && imageUrl!.isNotEmpty) {
+    if (resolvedImageUrl != null && resolvedImageUrl.isNotEmpty) {
       return ClipOval(
         child: CachedNetworkImage(
-          imageUrl: ApiConfig.resolveImageUrl(imageUrl!),
+          imageUrl: ApiConfig.resolveImageUrl(resolvedImageUrl),
           width: radius * 2,
           height: radius * 2,
           fit: BoxFit.cover,

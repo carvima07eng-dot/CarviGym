@@ -20,4 +20,5 @@ public class WorkoutSummaryDTO {
     private int totalSets;
     private int exerciseCount;
     private Long routineId;
+    private String routineName;
 }

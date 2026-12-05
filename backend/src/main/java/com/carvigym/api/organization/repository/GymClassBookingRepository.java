@@ -25,7 +25,7 @@ public interface GymClassBookingRepository extends JpaRepository<GymClassBooking
 
     List<GymClassBooking> findByGymClassIdInAndStatusIn(Collection<Long> gymClassIds, Collection<BookingStatus> statuses);
 
-    @Query("SELECT b FROM GymClassBooking b JOIN FETCH b.gymClass WHERE b.user.id = :userId AND b.gymClass.organization.id = :orgId")
+    @Query("SELECT b FROM GymClassBooking b JOIN FETCH b.gymClass WHERE b.user.id = :userId AND b.gymClass.organization.id = :orgId ORDER BY b.gymClass.id ASC")
     List<GymClassBooking> findByOrganizationIdAndUserId(@Param("orgId") Long orgId, @Param("userId") Long userId);
 
     @EntityGraph(attributePaths = {"gymClass", "gymClass.organization"})

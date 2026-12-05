@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'auth_provider.dart';
 import 'boss_provider.dart';
@@ -27,6 +26,7 @@ import '../repositories/gamification_repository.dart';
 import '../repositories/ranking_repository.dart';
 import '../repositories/stats_repository.dart';
 import '../repositories/workout_repository.dart';
+import '../services/workout_sound_service.dart';
 
 class PlannedExercise {
   final int exerciseId;
@@ -783,15 +783,37 @@ class RestTimerState {
   double get progress => total == 0 ? 0 : remaining / total;
 }
 
+final Expando<List<int>> _restTimerListenerCounts =
+    Expando<List<int>>('restTimerListenerCounts');
+
 final restTimerProvider = StateNotifierProvider<RestTimerNotifier, RestTimerState>((ref) {
   ref.watch(currentUserIdProvider);
-  return RestTimerNotifier();
+  // Persist listener count per ProviderContainer so rebuilding/invalidating
+  // restTimerProvider while ActiveWorkoutScreen stays mounted preserves the
+  // existing ref.watch subscription count and prevents double-triggering audio.
+  final counter = _restTimerListenerCounts[ref.container] ??= <int>[0];
+  ref.onAddListener(() => counter[0]++);
+  ref.onRemoveListener(() {
+    if (counter[0] > 0) counter[0]--;
+  });
+  ref.onCancel(() => counter[0] = 0);
+  return RestTimerNotifier(
+    ref,
+    () {
+      if (counter[0] < 2 || !ref.exists(activeWorkoutProvider)) return false;
+      final active = ref.read(activeWorkoutProvider);
+      return !active.hasError && active.valueOrNull != null;
+    },
+  );
 });
 
 class RestTimerNotifier extends StateNotifier<RestTimerState> {
+  final Ref? _ref;
+  final bool Function()? _isHandledByActiveScreen;
   Timer? _timer;
   DateTime? _endTime;
-  RestTimerNotifier() : super(const RestTimerState(0, 0));
+  RestTimerNotifier([this._ref, this._isHandledByActiveScreen])
+      : super(const RestTimerState(0, 0));
 
   void start(int seconds) {
     _timer?.cancel();
@@ -806,13 +828,24 @@ class RestTimerNotifier extends StateNotifier<RestTimerState> {
   }
 
   void _tick() {
+    if (!mounted) return;
     final end = _endTime;
     if (end == null) return;
     final ms = end.difference(DateTime.now()).inMilliseconds;
     if (ms <= 0) {
+      final handledByActiveScreen = _isHandledByActiveScreen?.call() ?? false;
       stop();
-      HapticFeedback.heavyImpact();
-      SystemSound.play(SystemSoundType.alert);
+      if (!mounted || handledByActiveScreen) return;
+      final ref = _ref;
+      if (ref != null) {
+        if (!ref.read(workoutSoundsEnabledProvider)) return;
+        final sound = ref.read(workoutSoundServiceProvider);
+        if (!sound.enabled) return;
+        unawaited(sound.playRestFinished());
+      } else {
+        if (!WorkoutSoundService.instance.enabled) return;
+        unawaited(WorkoutSoundService.instance.playRestFinished());
+      }
     } else {
       final rem = (ms / 1000).ceil();
       if (rem != state.remaining) state = RestTimerState(state.total, rem);

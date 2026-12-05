@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FontFeature, ImageFilter;
 import 'package:confetti/confetti.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -43,7 +44,7 @@ class ActiveWorkoutScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(activeWorkoutProvider);
     return state.when(
-      loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
+      loading: () => const _WorkoutLoadingView(),
       error: (e, _) => Scaffold(
         body: ErrorState(
           apiErrorMessage(e),
@@ -51,6 +52,52 @@ class ActiveWorkoutScreen extends ConsumerWidget {
         ),
       ),
       data: (session) => session == null ? const _IdleView() : _ActiveView(session: session),
+    );
+  }
+}
+
+class _WorkoutLoadingView extends StatelessWidget {
+  const _WorkoutLoadingView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Semantics(
+          label: 'Cargando entrenamiento',
+          child: const ExcludeSemantics(
+            child: SingleChildScrollView(
+              physics: NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 24),
+              child: ResponsiveContainer(
+                maxWidth: 880,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        ShimmerBox.circle(size: 36),
+                        SizedBox(width: 12),
+                        ShimmerBox(width: 96, height: 26, radius: 10),
+                        Spacer(),
+                        ShimmerBox(width: 92, height: 36, radius: 14),
+                      ],
+                    ),
+                    SizedBox(height: 18),
+                    ShimmerBox(height: 82, radius: 22),
+                    SizedBox(height: 16),
+                    ListCardsSkeleton(
+                      count: 3,
+                      height: 112,
+                      padding: EdgeInsets.zero,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -65,10 +112,20 @@ class _IdleView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final routines = ref.watch(myRoutinesProvider);
     final notifier = ref.read(activeWorkoutProvider.notifier);
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => context.go('/')),
-        title: const Text('Entrenar'),
+        leading: IconButton(
+          icon: const Icon(Icons.close_rounded),
+          tooltip: 'Volver al inicio',
+          onPressed: () => context.go('/'),
+        ),
+        title: const Text(
+          'Entrenar',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
@@ -95,15 +152,12 @@ class _IdleView extends ConsumerWidget {
                 ),
                 const SizedBox(height: 12),
                 AppCard(
-                  onTap: () {
-                    AppTheme.tap();
-                    context.push('/form-scanner');
-                  },
-                  glow: AppTheme.accent,
-                  child: const Row(children: [
-                    IconBadge(Icons.videocam_rounded, gradient: AppTheme.brandGradient),
-                    SizedBox(width: 14),
-                    Expanded(
+                  onTap: () => context.push('/form-scanner'),
+                  glow: brand.secondary,
+                  child: Row(children: [
+                    const IconBadge(Icons.videocam_rounded),
+                    const SizedBox(width: 14),
+                    const Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text('Spotter IA en Vivo', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                         SizedBox(height: 2),
@@ -113,13 +167,17 @@ class _IdleView extends ConsumerWidget {
                         ),
                       ]),
                     ),
-                    Icon(Icons.chevron_right_rounded, color: AppTheme.accent),
+                    Icon(Icons.chevron_right_rounded, color: brand.secondary),
                   ]),
                 ),
                 const SizedBox(height: 20),
                 SectionHeader('Desde una rutina', action: 'Nueva', onAction: () => context.push('/routines/create')),
                 routines.when(
-                  loading: () => const Skeleton(height: 90, radius: 20),
+                  loading: () => const ListCardsSkeleton(
+                    count: 2,
+                    height: 84,
+                    padding: EdgeInsets.zero,
+                  ),
                   error: (e, _) => Text(apiErrorMessage(e)),
                   data: (list) {
                     if (list.isEmpty) {
@@ -143,13 +201,18 @@ class _IdleView extends ConsumerWidget {
                     ];
                     return Column(children: [
                       for (final (i, r) in ordered.indexed)
-                        _RoutineCard(
-                          routine: r,
-                          onStart: () {
-                            AppTheme.impact();
-                            notifier.start(routine: r, routineId: r.id);
-                          },
-                        ).animate().fadeIn(delay: (40 * i.clamp(0, 6)).ms).slideX(begin: 0.08),
+                        () {
+                          final card = _RoutineCard(
+                            routine: r,
+                            onStart: () {
+                              AppTheme.impact();
+                              notifier.start(routine: r, routineId: r.id);
+                            },
+                          );
+                          return disableAnimations
+                              ? card
+                              : card.animate().fadeIn(delay: (40 * i.clamp(0, 6)).ms).slideX(begin: 0.08);
+                        }(),
                     ]);
                   },
                 ),
@@ -211,17 +274,17 @@ class _RoutineCard extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(
-                      color: AppTheme.accent.withValues(alpha: 0.14),
+                      color: brand.secondary.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       routine.targetDaysPerWeek == 1
                           ? '1 día/semana'
                           : '${routine.targetDaysPerWeek} días/semana',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
-                        color: AppTheme.accent,
+                        color: brand.secondary,
                       ),
                     ),
                   ),
@@ -252,7 +315,12 @@ class _RoutineCard extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(routine.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                Text(
+                  routine.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                ),
                 const SizedBox(height: 4),
                 Text(
                   '${routine.exercises.length} ejercicios · ${muscles.map(muscleName).join(', ')}',
@@ -297,8 +365,13 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
 
   void _celebratePR(WorkoutSet set) {
     unawaited(ref.read(workoutSoundServiceProvider).playPrCelebration());
-    _confetti.play();
-    setState(() => _prBanner = '${set.exerciseName} · ${set.estimated1RM!.toStringAsFixed(1)} kg');
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      _confetti.play();
+    }
+    final e1rmText = set.estimated1RM != null
+        ? '${set.estimated1RM!.toStringAsFixed(1)} kg'
+        : '${set.weight == set.weight.roundToDouble() ? set.weight.toStringAsFixed(0) : set.weight.toStringAsFixed(1)} kg × ${set.reps}';
+    setState(() => _prBanner = '${set.exerciseName} · $e1rmText');
     _bannerTimer?.cancel();
     _bannerTimer = Timer(const Duration(milliseconds: 2600), () {
       if (mounted) setState(() => _prBanner = null);
@@ -397,6 +470,9 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
     final exercises = s.orderedExercises;
     final rest = ref.watch(restTimerProvider);
     final soundsEnabled = ref.watch(workoutSoundsEnabledProvider);
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final onSuccess = pickOnColor(AppTheme.success);
     final isAutoRegulated =
         s.deloadShieldActive || (s.readinessScore != null && s.readinessScore! < 55);
 
@@ -424,7 +500,7 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
                 : 'Activar sonidos de entreno',
             icon: Icon(
               soundsEnabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-              color: soundsEnabled ? AppTheme.accent : AppTheme.textSecondary,
+              color: soundsEnabled ? brand.secondary : AppTheme.textSecondary,
               size: 21,
             ),
             onPressed: () {
@@ -439,20 +515,25 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.success,
-                  foregroundColor: AppTheme.background,
+                  foregroundColor: onSuccess,
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                 ),
                 onPressed: _finishing ? null : _finish,
                 child: _finishing
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: AppTheme.background,
+                          color: onSuccess,
                         ),
                       )
-                    : const Text('Terminar', style: TextStyle(fontWeight: FontWeight.w700)),
+                    : const Text(
+                        'Terminar',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
               ),
             ),
           ),
@@ -483,10 +564,18 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
                       ),
                     ),
                   for (final ex in exercises)
-                    _ExerciseBlock(exercise: ex, session: s, onPR: _celebratePR)
-                        .animate(key: ValueKey(ex.exerciseId))
-                        .fadeIn(duration: 280.ms)
-                        .slideY(begin: 0.05),
+                    if (disableAnimations)
+                      _ExerciseBlock(
+                        key: ValueKey(ex.exerciseId),
+                        exercise: ex,
+                        session: s,
+                        onPR: _celebratePR,
+                      )
+                    else
+                      _ExerciseBlock(exercise: ex, session: s, onPR: _celebratePR)
+                          .animate(key: ValueKey(ex.exerciseId))
+                          .fadeIn(duration: 280.ms)
+                          .slideY(begin: 0.05),
                   _AddExerciseButton(onTap: _addExercise),
                 ],
               ),
@@ -501,28 +590,46 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
             numberOfParticles: 36,
             gravity: 0.25,
             emissionFrequency: 0.05,
-            colors: const [AppTheme.primary, AppTheme.accent, AppTheme.warning, AppTheme.hot, AppTheme.success],
+            colors: [brand.primary, brand.secondary, AppTheme.warning, AppTheme.hot, AppTheme.success],
           ),
         ),
         if (_prBanner != null)
-          Positioned(top: 8, left: 24, right: 24, child: _PRBanner(text: _prBanner!)),
+          Positioned(
+            top: 8,
+            left: 16,
+            right: 16,
+            child: ResponsiveContainer(
+              maxWidth: 880,
+              child: SizedBox(
+                width: double.infinity,
+                child: _PRBanner(text: _prBanner!),
+              ),
+            ),
+          ),
         Positioned(
           left: 16,
           right: 16,
           bottom: 16 + MediaQuery.of(context).padding.bottom,
-          child: AnimatedSwitcher(
-            duration: 300.ms,
-            transitionBuilder: (c, a) => SlideTransition(
-              position: Tween(begin: const Offset(0, 1.4), end: Offset.zero).animate(a),
-              child: c,
+          child: ResponsiveContainer(
+            maxWidth: 880,
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: double.infinity,
+              child: AnimatedSwitcher(
+                duration: disableAnimations ? Duration.zero : 300.ms,
+                transitionBuilder: (c, a) => SlideTransition(
+                  position: Tween(begin: const Offset(0, 1.4), end: Offset.zero).animate(a),
+                  child: c,
+                ),
+                child: rest.active
+                    ? _RestTimerBar(
+                        key: const ValueKey('rest'),
+                        state: rest,
+                        onSkip: _stopRestSilently,
+                      )
+                    : const SizedBox.shrink(key: ValueKey('none')),
+              ),
             ),
-            child: rest.active
-                ? _RestTimerBar(
-                    key: const ValueKey('rest'),
-                    state: rest,
-                    onSkip: _stopRestSilently,
-                  )
-                : const SizedBox.shrink(key: ValueKey('none')),
           ),
         ),
       ]),
@@ -536,8 +643,9 @@ class _AutoRegulationBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final isDeload = session.deloadShieldActive;
-    final color = isDeload ? AppTheme.accent : AppTheme.warning;
+    final color = isDeload ? brand.secondary : AppTheme.warning;
     final detail = isDeload
         ? 'Escudo de Descarga activo · cargas sugeridas reducidas un 15%.'
         : (session.readinessScore != null && session.readinessScore! < 40)
@@ -581,7 +689,9 @@ class _ElapsedTimerState extends State<_ElapsedTimer> {
   @override
   void initState() {
     super.initState();
-    _t = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _t = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -592,18 +702,35 @@ class _ElapsedTimerState extends State<_ElapsedTimer> {
 
   @override
   Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final start = (widget.startedAt != null ? DateTime.tryParse(widget.startedAt!) : null) ?? DateTime.now();
     final raw = DateTime.now().difference(start);
     final d = raw.isNegative ? Duration.zero : raw;
     final h = d.inHours;
     final m = (d.inMinutes % 60).toString().padLeft(2, '0');
     final sec = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Container(width: 8, height: 8, decoration: const BoxDecoration(color: AppTheme.error, shape: BoxShape.circle))
+    Widget liveDot = Container(
+      width: 8,
+      height: 8,
+      decoration: const BoxDecoration(color: AppTheme.error, shape: BoxShape.circle),
+    );
+    if (!disableAnimations) {
+      liveDot = liveDot
           .animate(onPlay: (c) => c.repeat(reverse: true))
-          .fadeOut(duration: 800.ms),
+          .fadeOut(duration: 800.ms);
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      liveDot,
       const SizedBox(width: 10),
-      Text(h > 0 ? '$h:$m:$sec' : '$m:$sec', style: AppTheme.display(28)),
+      Text(
+        h > 0 ? '$h:$m:$sec' : '$m:$sec',
+        key: const Key('elapsed_timer_readout'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: AppTheme.display(28).copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     ]);
   }
 }
@@ -631,14 +758,24 @@ class _SummaryStrip extends StatelessWidget {
   }
 
   Widget _item(String label, double value, String suffix) => Expanded(
-        child: Column(children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: AnimatedCount(value, suffix: suffix, style: AppTheme.display(26)),
-          ),
-          const SizedBox(height: 2),
-          Text(label, style: AppTheme.label.copyWith(fontSize: 10)),
-        ]),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Column(children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: AnimatedCount(value, suffix: suffix, style: AppTheme.display(26)),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: AppTheme.label.copyWith(fontSize: 10),
+              ),
+            ),
+          ]),
+        ),
       );
 
   Widget _divider() => Container(width: 1, height: 34, color: AppTheme.border);
@@ -648,7 +785,12 @@ class _ExerciseBlock extends ConsumerStatefulWidget {
   final PlannedExercise exercise;
   final WorkoutSession session;
   final ValueChanged<WorkoutSet> onPR;
-  const _ExerciseBlock({required this.exercise, required this.session, required this.onPR});
+  const _ExerciseBlock({
+    super.key,
+    required this.exercise,
+    required this.session,
+    required this.onPR,
+  });
 
   @override
   ConsumerState<_ExerciseBlock> createState() => _ExerciseBlockState();
@@ -718,7 +860,6 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
 
   Future<void> _openFormScanner() async {
     if (_saving) return;
-    AppTheme.tap();
     final currentWeight = double.tryParse(_weight.text.replaceAll(',', '.'));
     final args = FormScannerArgs(
       exerciseName: widget.exercise.name,
@@ -750,7 +891,6 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
   }
 
   Future<void> _openPlateCalculator() async {
-    AppTheme.tap();
     final currentWeight = double.tryParse(_weight.text.replaceAll(',', '.')) ?? 60.0;
     final selected = await showPlateCalculatorSheet(context, initialWeight: currentWeight);
     if (selected != null && mounted) {
@@ -760,7 +900,6 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
 
   Future<void> _openWarmupCalculator() async {
     if (_saving) return;
-    AppTheme.tap();
     final currentWeight = double.tryParse(_weight.text.replaceAll(',', '.')) ??
         widget.exercise.targetWeight ??
         60.0;
@@ -824,7 +963,6 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
   }
 
   Future<void> _openSwapSheet() async {
-    AppTheme.tap();
     List<SwapCandidate> candidates;
     try {
       final catalog = await ref.read(allExercisesProvider.future);
@@ -903,7 +1041,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
                               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 Text(c.exercise.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
                                 const SizedBox(height: 2),
-                                Text(c.conversionNote, style: const TextStyle(color: AppTheme.accent, fontSize: 12)),
+                                Text(c.conversionNote, style: TextStyle(color: BrandTheme.of(ctx).secondary, fontSize: 12)),
                               ]),
                             ),
                             Container(
@@ -1007,12 +1145,18 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
     final downRegulated = sug != null &&
         sets.isEmpty &&
         (s.deloadShieldActive || (s.readinessScore != null && s.readinessScore! < 55));
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final onSuccess = pickOnGradient(AppTheme.successGradient.colors);
 
     return AppCard(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Pressable(
+            tooltip: 'Ver técnica de ${ex.name}',
+            semanticLabel: 'Ver técnica de ${ex.name}',
+            borderRadius: BorderRadius.circular(14),
             onTap: () => showTechniqueSheet(
               context,
               exerciseId: ex.exerciseId,
@@ -1035,9 +1179,16 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(ex.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              Text(
+                ex.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
               Text(
                 [muscleName(ex.muscleGroup), if (target != null) 'Objetivo $target'].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
               ),
             ]),
@@ -1056,7 +1207,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
           _ActionChip(
             icon: Icons.videocam_rounded,
             label: 'Spotter IA',
-            color: AppTheme.accent,
+            color: brand.secondary,
             onTap: _openFormScanner,
           ),
           _ActionChip(
@@ -1068,7 +1219,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
           _ActionChip(
             icon: Icons.adjust_rounded,
             label: 'Discos',
-            color: AppTheme.primary,
+            color: brand.primary,
             onTap: _openPlateCalculator,
           ),
           _ActionChip(
@@ -1097,7 +1248,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
             _Pill(
               icon: downRegulated ? Icons.shield_rounded : Icons.trending_up_rounded,
               highlight: true,
-              accentColor: downRegulated ? AppTheme.warning : AppTheme.primary,
+              accentColor: downRegulated ? AppTheme.warning : brand.primary,
               text: 'Sugerido: ${_fmt(sug.weight)} kg × ${sug.reps}',
               onTap: () => setState(() {
                 _weight.text = _fmt(sug.weight);
@@ -1108,7 +1259,7 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
             _Pill(
               icon: s.deloadShieldActive ? Icons.shield_rounded : Icons.favorite_rounded,
               highlight: true,
-              accentColor: s.deloadShieldActive ? AppTheme.accent : AppTheme.warning,
+              accentColor: s.deloadShieldActive ? brand.secondary : AppTheme.warning,
               text: 'Ajustado por recuperación / descarga',
             ),
           if (last == null && sets.isEmpty)
@@ -1124,17 +1275,17 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: (_pendingScan!.verified ? AppTheme.success : AppTheme.accent).withValues(alpha: 0.14),
+              color: (_pendingScan!.verified ? AppTheme.success : brand.secondary).withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: (_pendingScan!.verified ? AppTheme.success : AppTheme.accent).withValues(alpha: 0.6),
+                color: (_pendingScan!.verified ? AppTheme.success : brand.secondary).withValues(alpha: 0.6),
               ),
             ),
             child: Row(children: [
               Icon(
                 _pendingScan!.verified ? Icons.verified_rounded : Icons.videocam_rounded,
                 size: 18,
-                color: _pendingScan!.verified ? AppTheme.success : AppTheme.accent,
+                color: _pendingScan!.verified ? AppTheme.success : brand.secondary,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -1147,12 +1298,19 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
-              InkWell(
+              Pressable(
+                tooltip: 'Descartar escaneo IA',
+                semanticLabel: 'Descartar escaneo IA',
+                borderRadius: BorderRadius.circular(8),
                 onTap: () => setState(() {
                   _pendingScan = null;
                   _pendingRpe = null;
                 }),
-                child: const Icon(Icons.close_rounded, size: 16, color: AppTheme.textSecondary),
+                child: const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: Icon(Icons.close_rounded, size: 16, color: AppTheme.textSecondary),
+                ),
               ),
             ]),
           ),
@@ -1175,11 +1333,11 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
         LayoutBuilder(
           builder: (context, constraints) {
             final isCompact = constraints.maxWidth < 430;
-            final xpBurst = _xpBursts > 0
+            final xpBurst = (_xpBursts > 0 && !disableAnimations)
                 ? Positioned(
                     top: -6,
                     child: IgnorePointer(
-                      child: Text('+$_lastBurstXp XP', style: AppTheme.display(18, color: AppTheme.accent))
+                      child: Text('+$_lastBurstXp XP', style: AppTheme.display(18, color: brand.secondary))
                           .animate(key: ValueKey(_xpBursts))
                           .fadeIn(duration: 120.ms)
                           .moveY(begin: 0, end: -36, duration: 900.ms, curve: Curves.easeOut)
@@ -1224,6 +1382,8 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
                     alignment: Alignment.center,
                     children: [
                       Pressable(
+                        tooltip: 'Registrar serie ${sets.length + 1}',
+                        borderRadius: BorderRadius.circular(15),
                         onTap: _saving ? null : _log,
                         child: Container(
                           height: 48,
@@ -1233,28 +1393,36 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
                           ),
                           alignment: Alignment.center,
                           child: _saving
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 20,
                                   height: 20,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2.5,
-                                    color: AppTheme.background,
+                                    color: onSuccess,
                                   ),
                                 )
-                              : Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    const Icon(Icons.check_rounded, color: AppTheme.background, size: 22),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Registrar serie ${sets.length + 1}',
-                                      style: const TextStyle(
-                                        color: AppTheme.background,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 14,
-                                      ),
+                              : Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(Icons.check_rounded, color: onSuccess, size: 22),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Registrar serie ${sets.length + 1}',
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                            color: onSuccess,
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
                         ),
                       ),
@@ -1277,6 +1445,9 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
               const SizedBox(width: 10),
               Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
                 Pressable(
+                  tooltip: 'Registrar serie ${sets.length + 1}',
+                  semanticLabel: 'Registrar serie ${sets.length + 1}',
+                  borderRadius: BorderRadius.circular(16),
                   onTap: _saving ? null : _log,
                   child: Container(
                     width: 54,
@@ -1286,11 +1457,11 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: _saving
-                        ? const Padding(
-                            padding: EdgeInsets.all(15),
-                            child: CircularProgressIndicator(strokeWidth: 2.5, color: AppTheme.background),
+                        ? Padding(
+                            padding: const EdgeInsets.all(15),
+                            child: CircularProgressIndicator(strokeWidth: 2.5, color: onSuccess),
                           )
-                        : const Icon(Icons.check_rounded, color: AppTheme.background, size: 30),
+                        : Icon(Icons.check_rounded, color: onSuccess, size: 30),
                   ),
                 ),
                 if (xpBurst != null) xpBurst,
@@ -1321,6 +1492,7 @@ class _ActionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Pressable(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
@@ -1346,11 +1518,12 @@ class _GhostRaceBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final target = ghost.bestSessionVolume;
     final ratio = target <= 0 ? 0.0 : (currentVolume / target).clamp(0.0, 1.0);
     final ahead = currentVolume >= target && currentVolume > 0;
     final delta = (currentVolume - target).abs().toStringAsFixed(0);
-    final accent = ahead ? AppTheme.success : AppTheme.accent;
+    final accent = ahead ? AppTheme.success : brand.secondary;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1373,20 +1546,25 @@ class _GhostRaceBar extends StatelessWidget {
               style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: accent),
             ),
           ),
+          const SizedBox(width: 6),
           Text(
             '${(ratio * 100).round()}%',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accent),
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: accent,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ]),
         const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: LinearProgressIndicator(
-            value: ratio,
-            minHeight: 5,
-            backgroundColor: AppTheme.surface,
-            valueColor: AlwaysStoppedAnimation(accent),
-          ),
+        AnimatedProgressBar(
+          value: ratio,
+          height: 6,
+          gradient: ahead ? AppTheme.successGradient : brand.brandGradient,
+          trackColor: AppTheme.surface,
+          showGlowDot: ratio > 0.02,
+          semanticLabel: 'Progreso Modo Fantasma',
         ),
       ]),
     );
@@ -1409,9 +1587,10 @@ class _Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = accentColor ?? AppTheme.primary;
+    final c = accentColor ?? BrandTheme.of(context).primary;
     return Pressable(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
@@ -1447,12 +1626,15 @@ class _SetRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final onFire = pickOnGradient(AppTheme.fireGradient.colors);
     final hasBadges = set.formScore != null || pr || set.rpe != null;
     final weightLabel = set.weight == set.weight.roundToDouble()
         ? set.weight.toStringAsFixed(0)
         : set.weight.toStringAsFixed(1);
 
-    return Dismissible(
+    final Widget row = Dismissible(
       key: ValueKey('dismiss-${set.id}'),
       direction: DismissDirection.endToStart,
       confirmDismiss: (_) async {
@@ -1504,7 +1686,11 @@ class _SetRow extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 '1RM ${set.estimated1RM?.toStringAsFixed(1) ?? '-'}',
-                style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                style: const TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
               ),
               const SizedBox(width: 6),
               const Icon(Icons.check_circle_rounded, color: AppTheme.success, size: 18),
@@ -1519,24 +1705,25 @@ class _SetRow extends StatelessWidget {
                   children: [
                     if (pr)
                       Container(
+                        key: Key('pr_pill_${set.id}'),
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
                         decoration: BoxDecoration(
                           gradient: AppTheme.fireGradient,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Text(
+                        child: Text(
                           'PR',
-                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.white),
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: onFire),
                         ),
                       ),
                     if (set.formScore != null)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                         decoration: BoxDecoration(
-                          color: (set.verified ? AppTheme.success : AppTheme.accent).withValues(alpha: 0.16),
+                          color: (set.verified ? AppTheme.success : brand.secondary).withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: (set.verified ? AppTheme.success : AppTheme.accent).withValues(alpha: 0.55),
+                            color: (set.verified ? AppTheme.success : brand.secondary).withValues(alpha: 0.55),
                           ),
                         ),
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1549,7 +1736,7 @@ class _SetRow extends StatelessWidget {
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w800,
-                              color: set.verified ? AppTheme.success : AppTheme.accent,
+                              color: set.verified ? AppTheme.success : brand.secondary,
                             ),
                           ),
                         ]),
@@ -1578,7 +1765,10 @@ class _SetRow extends StatelessWidget {
           ],
         ),
       ),
-    ).animate(key: ValueKey('anim-${set.id}')).fadeIn(duration: 250.ms).slideX(begin: -0.05);
+    );
+    return disableAnimations
+        ? row
+        : row.animate(key: ValueKey('anim-${set.id}')).fadeIn(duration: 250.ms).slideX(begin: -0.05);
   }
 }
 
@@ -1625,7 +1815,9 @@ class _Stepper extends StatelessWidget {
                   textAlign: TextAlign.center,
                   keyboardType: TextInputType.numberWithOptions(decimal: decimals),
                   inputFormatters: [FilteringTextInputFormatter.allow(RegExp(decimals ? r'[0-9.,]' : r'[0-9]'))],
-                  style: AppTheme.display(22),
+                  style: AppTheme.display(22).copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                   decoration: const InputDecoration(
                     isDense: true,
                     filled: false,
@@ -1670,6 +1862,7 @@ class _AddExerciseButton extends StatelessWidget {
     final brand = BrandTheme.of(context);
     return Pressable(
       onTap: onTap,
+      borderRadius: BorderRadius.circular(22),
       child: Container(
         height: 64,
         decoration: BoxDecoration(
@@ -1677,11 +1870,17 @@ class _AddExerciseButton extends StatelessWidget {
           border: Border.all(color: brand.primary.withValues(alpha: 0.6), width: 1.5),
           color: brand.primary.withValues(alpha: 0.08),
         ),
-        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Icon(Icons.add_rounded, color: brand.primary),
-          const SizedBox(width: 8),
-          Text('Añadir ejercicio', style: TextStyle(color: brand.primary, fontWeight: FontWeight.w700)),
-        ]),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.add_rounded, color: brand.primary),
+              const SizedBox(width: 8),
+              Text('Añadir ejercicio', style: TextStyle(color: brand.primary, fontWeight: FontWeight.w700)),
+            ]),
+          ),
+        ),
       ),
     );
   }
@@ -1692,28 +1891,41 @@ class _PRBanner extends StatelessWidget {
   const _PRBanner({required this.text});
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        decoration: BoxDecoration(
-          gradient: AppTheme.fireGradient,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [BoxShadow(color: AppTheme.fire.withValues(alpha: 0.5), blurRadius: 24)],
-        ),
-        child: Row(children: [
-          const Icon(Icons.emoji_events_rounded, color: Colors.white, size: 32),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('¡NUEVO RÉCORD!', style: AppTheme.display(24)),
-                Text(text, style: const TextStyle(fontWeight: FontWeight.w600)),
-              ],
-            ),
+  Widget build(BuildContext context) {
+    final onFire = pickOnGradient(AppTheme.fireGradient.colors);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final Widget banner = Container(
+      key: const Key('pr_celebration_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      decoration: BoxDecoration(
+        gradient: AppTheme.fireGradient,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [BoxShadow(color: AppTheme.fire.withValues(alpha: 0.5), blurRadius: 24)],
+      ),
+      child: Row(children: [
+        Icon(Icons.emoji_events_rounded, color: onFire, size: 32),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('¡NUEVO RÉCORD!', style: AppTheme.display(24, color: onFire)),
+              Text(
+                text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w600, color: onFire),
+              ),
+            ],
           ),
-        ]),
-      ).animate().scale(duration: 450.ms, curve: Curves.elasticOut).fadeIn();
+        ),
+      ]),
+    );
+    return disableAnimations
+        ? banner
+        : banner.animate().scale(duration: 450.ms, curve: Curves.elasticOut).fadeIn();
+  }
 }
 
 class _RestTimerBar extends ConsumerWidget {
@@ -1724,54 +1936,221 @@ class _RestTimerBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final timer = ref.read(restTimerProvider.notifier);
+    final brand = BrandTheme.of(context);
     final m = state.remaining ~/ 60;
     final s = (state.remaining % 60).toString().padLeft(2, '0');
-    return Container(
-      padding: const EdgeInsets.all(14),
+    final borderTint =
+        Color.lerp(Colors.white, brand.secondary, 0.35) ?? brand.secondary;
+
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: AppTheme.cardHigh,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppTheme.accent.withValues(alpha: 0.5)),
-        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24)],
+        boxShadow: [
+          BoxShadow(
+            color: brand.primary.withValues(alpha: 0.22),
+            blurRadius: 28,
+            spreadRadius: -6,
+            offset: const Offset(0, 10),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.56),
+            blurRadius: 26,
+            offset: const Offset(0, 12),
+          ),
+        ],
       ),
-      child: Row(children: [
-        ProgressRing(
-          value: state.progress,
-          size: 52,
-          stroke: 5,
-          gradient: AppTheme.successGradient,
-          child: const Icon(Icons.hourglass_bottom_rounded, size: 20, color: AppTheme.accent),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          child: Stack(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      AppTheme.cardHigh.withValues(alpha: 0.80),
+                      AppTheme.card.withValues(alpha: 0.70),
+                      AppTheme.surface.withValues(alpha: 0.84),
+                    ],
+                  ),
+                  border: Border.all(
+                    color: borderTint.withValues(alpha: 0.28),
+                    width: 1.0,
+                  ),
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final scaledChipPx = MediaQuery.textScalerOf(context).scale(12);
+                    final isCompact = constraints.maxWidth < 310 || scaledChipPx > 15.5;
+                    final stackControls = constraints.maxWidth < 310 && scaledChipPx >= 21.0;
+                    final ringSize = isCompact ? 44.0 : 52.0;
+                    final ringStroke = isCompact ? 4.5 : 5.0;
+                    final gapAfterRing = isCompact ? 10.0 : 14.0;
+                    final chipGap = isCompact ? 4.0 : 6.0;
+
+                    final ring = ProgressRing(
+                      value: state.progress,
+                      size: ringSize,
+                      stroke: ringStroke,
+                      duration: const Duration(milliseconds: 280),
+                      gradient: brand.brandGradient,
+                      child: Icon(
+                        Icons.hourglass_bottom_rounded,
+                        size: isCompact ? 18 : 20,
+                        color: brand.secondary,
+                      ),
+                    );
+
+                    final readout = Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text('DESCANSO', style: AppTheme.label),
+                          ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '$m:$s',
+                              key: const Key('rest_timer_readout'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.display(32).copyWith(
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+
+                    final skipButton = IconButton(
+                      onPressed: onSkip,
+                      visualDensity: isCompact ? VisualDensity.compact : VisualDensity.standard,
+                      padding: isCompact ? EdgeInsets.zero : null,
+                      constraints: isCompact
+                          ? const BoxConstraints(minWidth: 36, minHeight: 36)
+                          : null,
+                      icon: const Icon(Icons.skip_next_rounded),
+                      tooltip: 'Saltar',
+                    );
+
+                    final minusChip = _chip(
+                      '-15',
+                      () => timer.add(-15),
+                      tooltip: 'Restar 15 segundos',
+                      compact: isCompact,
+                    );
+                    final plusChip = _chip(
+                      '+15',
+                      () => timer.add(15),
+                      tooltip: 'Sumar 15 segundos',
+                      compact: isCompact,
+                    );
+
+                    if (stackControls) {
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(children: [
+                            ring,
+                            SizedBox(width: gapAfterRing),
+                            readout,
+                            skipButton,
+                          ]),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              minusChip,
+                              const SizedBox(width: 8),
+                              plusChip,
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(children: [
+                      ring,
+                      SizedBox(width: gapAfterRing),
+                      readout,
+                      SizedBox(width: chipGap),
+                      minusChip,
+                      SizedBox(width: chipGap),
+                      plusChip,
+                      SizedBox(width: chipGap),
+                      skipButton,
+                    ]);
+                  },
+                ),
+              ),
+              Positioned(
+                top: 0,
+                left: 24,
+                right: 24,
+                child: IgnorePointer(
+                  child: Container(
+                    height: 1.2,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.transparent,
+                          Colors.white.withValues(alpha: 0.48),
+                          brand.secondary.withValues(alpha: 0.32),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text('DESCANSO', style: AppTheme.label),
-            ),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text('$m:$s', style: AppTheme.display(32)),
-            ),
-          ]),
-        ),
-        _chip('-15', () => timer.add(-15)),
-        const SizedBox(width: 6),
-        _chip('+15', () => timer.add(15)),
-        const SizedBox(width: 6),
-        IconButton(onPressed: onSkip, icon: const Icon(Icons.skip_next_rounded), tooltip: 'Saltar'),
-      ]),
+      ),
     );
   }
 
-  Widget _chip(String label, VoidCallback onTap) => Pressable(
+  Widget _chip(
+    String label,
+    VoidCallback onTap, {
+    required String tooltip,
+    bool compact = false,
+  }) =>
+      Pressable(
         onTap: onTap,
+        tooltip: tooltip,
+        borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(color: AppTheme.surface, borderRadius: BorderRadius.circular(10)),
-          child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 7 : 10,
+            vertical: compact ? 6 : 8,
+          ),
+          decoration: BoxDecoration(
+            color: AppTheme.surface.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
         ),
       );
 }

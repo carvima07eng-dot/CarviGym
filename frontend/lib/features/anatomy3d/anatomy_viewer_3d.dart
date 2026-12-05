@@ -277,6 +277,15 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
   List<HitPolygon3D> _lastHitPolygons = const [];
   Size _lastViewport = Size.zero;
 
+  // Static drag mesh cache: avoids rebuilding 680+ faces during static orbit drag/zoom/X-Ray toggles.
+  List<MeshFace3D>? _cachedFaces;
+  Map<String, Color>? _cacheMuscleColors;
+  Map<String, double>? _cacheMuscleIntensity;
+  String? _cacheSelectedMuscle;
+  Set<String>? _cachePulsingMuscles;
+  Color? _cacheAccentColor;
+  double _cacheAnimSeconds = double.nan;
+
   bool _animationsDisabled = false;
 
   @override
@@ -374,8 +383,10 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
       changed = true;
     }
 
-    // 3. Auto-turntable + continuous breathing & crimson pulse while ticker is active
-    _animSeconds += dt;
+    // 3. Auto-turntable + continuous breathing & crimson pulse (skip rebuilding static faces during fling/preset flips)
+    if (_autoRotate || widget.pulsingMuscles.isNotEmpty) {
+      _animSeconds += dt;
+    }
     if (_autoRotate && !_isDragging && !_presetAnimating) {
       _yaw += 0.48 * dt;
       changed = true;
@@ -489,7 +500,36 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
         distance: _distance,
       );
 
+  static bool _mapsEqual<V>(Map<String, V>? a, Map<String, V> b) {
+    if (identical(a, b)) return true;
+    if (a == null || a.length != b.length) return false;
+    for (final entry in b.entries) {
+      if (a[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
+  static bool _setsEqual(Set<String>? a, Set<String> b) {
+    if (identical(a, b)) return true;
+    if (a == null || a.length != b.length) return false;
+    for (final item in b) {
+      if (!a.contains(item)) return false;
+    }
+    return true;
+  }
+
   List<MeshFace3D> _buildCurrentFaces(Color accentColor) {
+    final cached = _cachedFaces;
+    if (cached != null &&
+        _cacheAnimSeconds == _animSeconds &&
+        _cacheSelectedMuscle == widget.selectedMuscle &&
+        _cacheAccentColor == accentColor &&
+        _mapsEqual(_cacheMuscleColors, widget.muscleColors) &&
+        _mapsEqual(_cacheMuscleIntensity, widget.muscleIntensity) &&
+        _setsEqual(_cachePulsingMuscles, widget.pulsingMuscles)) {
+      return cached;
+    }
+
     Map<String, double> effectiveIntensity = widget.muscleIntensity;
     if (widget.pulsingMuscles.isNotEmpty && _animSeconds > 0) {
       final pulseWave = 0.5 + 0.5 * math.sin(_animSeconds * 4.2);
@@ -503,13 +543,22 @@ class _AnatomyViewer3DState extends State<AnatomyViewer3D>
         effectiveIntensity[norm] = (base * (0.72 + 0.28 * pulseWave)).clamp(0.0, 1.0);
       }
     }
-    return MuscleMeshBuilder.build(
+    final built = MuscleMeshBuilder.build(
       muscleColors: widget.muscleColors,
       muscleIntensity: effectiveIntensity,
       selectedMuscle: widget.selectedMuscle,
       breathPhase: _animSeconds * 2.1,
       accentColor: accentColor,
     );
+
+    _cachedFaces = built;
+    _cacheMuscleColors = Map<String, Color>.of(widget.muscleColors);
+    _cacheMuscleIntensity = Map<String, double>.of(widget.muscleIntensity);
+    _cacheSelectedMuscle = widget.selectedMuscle;
+    _cachePulsingMuscles = Set<String>.of(widget.pulsingMuscles);
+    _cacheAccentColor = accentColor;
+    _cacheAnimSeconds = _animSeconds;
+    return built;
   }
 
   bool get _isFrontFacing => math.cos(_yaw) >= 0;
@@ -796,7 +845,7 @@ class _AnatomyCanvasPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
 
-    // 1. Rotating 3D perspective holo-pedestal & floor reflection grid.
+    // 1. Rotating 3D perspective holo-pedestal, grounded boot shadows & floor reflection grid.
     renderer.paintHoloPedestal(
       canvas,
       size,
@@ -805,6 +854,10 @@ class _AnatomyCanvasPainter extends CustomPainter {
       accentColor: accentColor,
       secondaryColor: secondaryColor,
       pulse: pulse,
+      shadowAnchors: const [
+        Vec3(0.132, -1.04, 0.036),
+        Vec3(-0.132, -1.04, 0.036),
+      ],
     );
 
     // 2. Project, backface-cull, studio-shade, and Z-sort all 3D anatomical faces.

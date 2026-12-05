@@ -62,7 +62,9 @@ class ChallengesScreen extends ConsumerWidget {
     final isMobileShell = MediaQuery.sizeOf(context).width < 960;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Desafíos')),
+      appBar: AppBar(
+        title: const Text('Desafíos', maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
       floatingActionButton: Padding(
         padding: EdgeInsets.only(bottom: isMobileShell ? 84 : 0),
         child: FloatingActionButton.extended(
@@ -76,7 +78,7 @@ class ChallengesScreen extends ConsumerWidget {
       body: ResponsiveContainer(
         maxWidth: 960,
         child: challenges.when(
-          loading: () => const SkeletonList(),
+          loading: () => const ListCardsSkeleton(count: 4, height: 140),
           error: (e, _) => ErrorState(
             apiErrorMessage(e),
             onRetry: () => ref.invalidate(challengesProvider),
@@ -92,8 +94,11 @@ class ChallengesScreen extends ConsumerWidget {
               );
             }
             return RefreshIndicator(
+              color: brand.primary,
+              backgroundColor: AppTheme.card,
               onRefresh: () => ref.refresh(challengesProvider.future),
               child: ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(16, 12, 16, isMobileShell ? 168 : 100),
                 itemCount: list.length,
                 itemBuilder: (_, i) => _ChallengeCard(challenge: list[i]),
@@ -144,7 +149,7 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
       }
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text(apiErrorMessage(e)), backgroundColor: AppTheme.error),
+        errorSnackBar(apiErrorMessage(e)),
       );
     }
     if (mounted) setState(() => _joining = false);
@@ -166,9 +171,10 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
     final end = c.endDate != null ? DateTime.tryParse(c.endDate!) : null;
     final isOrg = c.scope.toUpperCase() == 'ORGANIZATION';
     final isCustom = c.type.toUpperCase() == 'CUSTOM';
-    final hasTarget = c.targetValue != null && c.targetValue! > 0;
+    final hasTarget = c.targetValue != null && c.targetValue!.isFinite && c.targetValue! > 0;
+    final rawProgress = hasTarget ? ((c.myProgress ?? 0) / c.targetValue!) : null;
     final progressRatio =
-        hasTarget ? ((c.myProgress ?? 0) / c.targetValue!).clamp(0.0, 1.0) : null;
+        rawProgress == null ? null : (rawProgress.isFinite ? rawProgress.clamp(0.0, 1.0) : 0.0);
 
     final icon = switch (c.type.toUpperCase()) {
       'WEEKLY' => Icons.date_range_rounded,
@@ -178,7 +184,7 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
 
     return AppCard(
       onTap: _openLeaderboard,
-      glow: c.joined ? AppTheme.accent : (isOrg ? brand.primary : null),
+      glow: c.joined ? brand.secondary : (isOrg ? brand.primary : null),
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -203,7 +209,7 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
                   children: [
                     _Pill(
                       text: challengeTypeLabel(c.type),
-                      color: isCustom ? AppTheme.accent : brand.primary,
+                      color: isCustom ? brand.secondary : brand.primary,
                     ),
                     if (isOrg)
                       _Pill(
@@ -254,7 +260,11 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
                 hasTarget
                     ? 'Tu progreso: ${formatChallengeMetricValue(c.targetMetric, c.myProgress ?? 0)} / ${formatChallengeMetricValue(c.targetMetric, c.targetValue!)}'
                     : 'Tu progreso: ${formatChallengeMetricValue(c.targetMetric, c.myProgress ?? 0)}',
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
               ),
             ),
             TextButton.icon(
@@ -270,16 +280,11 @@ class _ChallengeCardState extends ConsumerState<_ChallengeCard> {
           ]),
           if (progressRatio != null) ...[
             const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: LinearProgressIndicator(
-                value: progressRatio,
-                minHeight: 7,
-                backgroundColor: AppTheme.surface,
-                valueColor: AlwaysStoppedAnimation(
-                  c.rewardClaimed ? AppTheme.success : brand.primary,
-                ),
-              ),
+            AnimatedProgressBar(
+              value: progressRatio,
+              height: 8,
+              gradient: c.rewardClaimed ? AppTheme.successGradient : brand.brandGradient,
+              semanticLabel: 'Progreso del desafío ${c.title}',
             ),
           ],
           if (c.rewardClaimed) ...[
@@ -436,6 +441,7 @@ class _ChallengeLeaderboardSheetState
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final c = widget.challenge;
     final myId = ref.watch(currentUserIdProvider);
 
@@ -491,9 +497,10 @@ class _ChallengeLeaderboardSheetState
                         future: _departmentFuture,
                         builder: (context, snap) {
                           if (snap.connectionState == ConnectionState.waiting) {
-                            return const Padding(
-                              padding: EdgeInsets.all(32),
-                              child: Center(child: CircularProgressIndicator()),
+                            return const ListCardsSkeleton(
+                              count: 4,
+                              height: 66,
+                              padding: EdgeInsets.symmetric(vertical: 6),
                             );
                           }
                           if (snap.hasError) {
@@ -554,7 +561,9 @@ class _ChallengeLeaderboardSheetState
                                   const SizedBox(width: 8),
                                   Text(
                                     formatChallengeMetricValue(c.targetMetric, d.totalScore),
-                                    style: AppTheme.display(18, color: AppTheme.accent),
+                                    style: AppTheme.display(18, color: brand.secondary).copyWith(
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
                                   ),
                                 ]),
                               );
@@ -566,9 +575,10 @@ class _ChallengeLeaderboardSheetState
                         future: _individualFuture,
                         builder: (context, snap) {
                           if (snap.connectionState == ConnectionState.waiting) {
-                            return const Padding(
-                              padding: EdgeInsets.all(32),
-                              child: Center(child: CircularProgressIndicator()),
+                            return const ListCardsSkeleton(
+                              count: 5,
+                              height: 66,
+                              padding: EdgeInsets.symmetric(vertical: 6),
                             );
                           }
                           if (snap.hasError) {
@@ -598,7 +608,7 @@ class _ChallengeLeaderboardSheetState
                               return AppCard(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                glow: isMe ? AppTheme.accent : null,
+                                glow: isMe ? brand.secondary : null,
                                 onTap: () {
                                   Navigator.pop(context);
                                   context.push('/user/${entry.userId}');
@@ -613,7 +623,7 @@ class _ChallengeLeaderboardSheetState
                                         color: entry.position == 1
                                             ? AppTheme.warning
                                             : entry.position == 2
-                                                ? AppTheme.accent
+                                                ? brand.secondary
                                                 : AppTheme.textMuted,
                                       ),
                                     ),
@@ -636,7 +646,9 @@ class _ChallengeLeaderboardSheetState
                                   const SizedBox(width: 8),
                                   Text(
                                     formatChallengeMetricValue(c.targetMetric, entry.currentValue),
-                                    style: AppTheme.display(18, color: AppTheme.accent),
+                                    style: AppTheme.display(18, color: brand.secondary).copyWith(
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
                                   ),
                                 ]),
                               );
@@ -809,18 +821,9 @@ class _CreateChallengeSheetState extends ConsumerState<_CreateChallengeSheet> {
               const SizedBox(height: 14),
               if (_metric == 'max_weight') ...[
                 if (exercisesAsync.isLoading && exercises.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Row(children: [
-                      SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Cargando catálogo de ejercicios...',
-                          style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-                        ),
-                      ),
-                    ]),
+                  Semantics(
+                    label: 'Cargando catálogo de ejercicios',
+                    child: const ShimmerBox(height: 54, radius: 16),
                   )
                 else if (exercisesAsync.hasError && exercises.isEmpty)
                   Row(children: [

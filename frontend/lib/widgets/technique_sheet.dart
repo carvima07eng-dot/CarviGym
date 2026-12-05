@@ -803,14 +803,14 @@ class _StrengthStandardStrip extends StatelessWidget {
           ),
           if (lift.nextTierName != null && safeKgToNext > 0) ...[
             const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 5,
-                color: tier.color,
-                backgroundColor: AppTheme.cardHigh,
-              ),
+            AnimatedProgressBar(
+              value: progress,
+              height: 6,
+              borderRadius: 6,
+              color: tier.color,
+              trackColor: AppTheme.cardHigh,
+              semanticLabel:
+                  'Progreso hacia ${StrengthTier.parse(lift.nextTierName).label}',
             ),
             const SizedBox(height: 4),
             Text(

@@ -18,7 +18,7 @@ enum AppCardVariant {
   subtle,
 }
 
-class AppCard extends StatelessWidget {
+class AppCard extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final EdgeInsetsGeometry margin;
@@ -45,55 +45,100 @@ class AppCard extends StatelessWidget {
   });
 
   @override
+  State<AppCard> createState() => _AppCardState();
+}
+
+class _AppCardState extends State<AppCard> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  void didUpdateWidget(covariant AppCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onTap == null && (_hovered || _focused)) {
+      _hovered = false;
+      _focused = false;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
-    final isElevatedGlow = glow != null || highlight || variant == AppCardVariant.hero;
-    final effectiveGlow = glow ?? brand.primary;
+    final interactive = widget.onTap != null;
+    final activeHighlight = interactive && (_hovered || _focused);
+    final isElevatedGlow =
+        widget.glow != null || widget.highlight || widget.variant == AppCardVariant.hero;
+    final effectiveGlow = widget.glow ?? brand.primary;
     final borderWidth = isElevatedGlow ? 1.2 : 1.0;
 
-    final LinearGradient borderGradient;
-    if (borderColor != null) {
-      borderGradient = LinearGradient(
+    final safeRadius = widget.radius.isFinite ? math.max(0.0, widget.radius) : 0.0;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final baseTopAlpha = widget.borderColor != null
+        ? 0.55
+        : isElevatedGlow
+            ? (widget.variant == AppCardVariant.hero ? 0.62 : 0.52)
+            : switch (widget.variant) {
+                AppCardVariant.glass => 0.14,
+                AppCardVariant.subtle => 0.07,
+                AppCardVariant.standard || AppCardVariant.hero => 0.10,
+              };
+    final baseBottomAlpha = widget.borderColor != null || isElevatedGlow
+        ? 0.14
+        : switch (widget.variant) {
+            AppCardVariant.glass => 0.03,
+            AppCardVariant.subtle => 0.015,
+            AppCardVariant.standard || AppCardVariant.hero => 0.02,
+          };
+
+    LinearGradient resolveBorderGradient(double hoverT) {
+      if (widget.borderColor != null) {
+        final topAlpha = baseTopAlpha + (0.72 - baseTopAlpha) * hoverT;
+        final bottomAlpha = baseBottomAlpha + (0.26 - baseBottomAlpha) * hoverT;
+        return LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            widget.borderColor!.withValues(alpha: topAlpha),
+            widget.borderColor!.withValues(alpha: bottomAlpha),
+          ],
+        );
+      }
+      if (isElevatedGlow) {
+        final topTint = Color.lerp(Colors.white, effectiveGlow, 0.72) ?? effectiveGlow;
+        final hoverTop = math.min(0.84, baseTopAlpha + 0.16);
+        final topAlpha = baseTopAlpha + (hoverTop - baseTopAlpha) * hoverT;
+        final bottomAlpha = baseBottomAlpha + (0.26 - baseBottomAlpha) * hoverT;
+        return LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            topTint.withValues(alpha: topAlpha),
+            effectiveGlow.withValues(alpha: bottomAlpha),
+          ],
+        );
+      }
+      final restTop = Colors.white.withValues(alpha: baseTopAlpha);
+      final activeTop = (Color.lerp(Colors.white, brand.primary, 0.22) ?? Colors.white)
+          .withValues(alpha: math.min(0.32, baseTopAlpha + 0.14));
+      final restBottom = Colors.white.withValues(alpha: baseBottomAlpha);
+      final activeBottom = brand.primary.withValues(alpha: 0.18);
+      return LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [
-          borderColor!.withValues(alpha: 0.55),
-          borderColor!.withValues(alpha: 0.14),
-        ],
-      );
-    } else if (isElevatedGlow) {
-      final topTint = Color.lerp(Colors.white, effectiveGlow, 0.72) ?? effectiveGlow;
-      borderGradient = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          topTint.withValues(alpha: variant == AppCardVariant.hero ? 0.62 : 0.52),
-          effectiveGlow.withValues(alpha: 0.14),
-        ],
-      );
-    } else {
-      final (topAlpha, bottomAlpha) = switch (variant) {
-        AppCardVariant.glass => (0.14, 0.03),
-        AppCardVariant.subtle => (0.07, 0.015),
-        AppCardVariant.standard || AppCardVariant.hero => (0.10, 0.02),
-      };
-      borderGradient = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Colors.white.withValues(alpha: topAlpha),
-          Colors.white.withValues(alpha: bottomAlpha),
+          Color.lerp(restTop, activeTop, hoverT) ?? restTop,
+          Color.lerp(restBottom, activeBottom, hoverT) ?? restBottom,
         ],
       );
     }
 
     final Gradient? effectiveSurfaceGradient;
     final Color? effectiveSurfaceColor;
-    if (gradient != null) {
-      effectiveSurfaceGradient = gradient;
+    if (widget.gradient != null) {
+      effectiveSurfaceGradient = widget.gradient;
       effectiveSurfaceColor = null;
     } else {
-      switch (variant) {
+      switch (widget.variant) {
         case AppCardVariant.standard:
           effectiveSurfaceGradient = const LinearGradient(
             begin: Alignment.topLeft,
@@ -126,9 +171,9 @@ class AppCard extends StatelessWidget {
       shadows = [
         BoxShadow(
           color: effectiveGlow.withValues(
-            alpha: variant == AppCardVariant.hero ? 0.28 : 0.22,
+            alpha: widget.variant == AppCardVariant.hero ? 0.28 : 0.22,
           ),
-          blurRadius: variant == AppCardVariant.hero ? 32 : 28,
+          blurRadius: widget.variant == AppCardVariant.hero ? 32 : 28,
           spreadRadius: -4,
           offset: const Offset(0, 8),
         ),
@@ -138,7 +183,7 @@ class AppCard extends StatelessWidget {
           offset: const Offset(0, 10),
         ),
       ];
-    } else if (variant == AppCardVariant.glass) {
+    } else if (widget.variant == AppCardVariant.glass) {
       shadows = [
         BoxShadow(
           color: Colors.black.withValues(alpha: 0.30),
@@ -146,7 +191,7 @@ class AppCard extends StatelessWidget {
           offset: const Offset(0, 10),
         ),
       ];
-    } else if (variant == AppCardVariant.standard) {
+    } else if (widget.variant == AppCardVariant.standard) {
       shadows = [
         BoxShadow(
           color: Colors.black.withValues(alpha: 0.22),
@@ -158,30 +203,57 @@ class AppCard extends StatelessWidget {
       shadows = null;
     }
 
-    final card = Container(
-      margin: margin,
+    final borderRadius = BorderRadius.circular(safeRadius);
+
+    Widget surface = Container(
       decoration: BoxDecoration(
         color: effectiveSurfaceColor,
         gradient: effectiveSurfaceGradient,
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: borderRadius,
         boxShadow: shadows,
       ),
-      child: CustomPaint(
-        foregroundPainter: _SpecularBorderPainter(
-          radius: radius,
-          strokeWidth: borderWidth,
-          gradient: borderGradient,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(
+          begin: activeHighlight ? 1.0 : 0.0,
+          end: activeHighlight ? 1.0 : 0.0,
         ),
+        duration:
+            disableAnimations ? Duration.zero : const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
         child: Padding(
-          padding: padding,
+          padding: widget.padding,
+          child: widget.child,
+        ),
+        builder: (_, hoverT, child) => CustomPaint(
+          foregroundPainter: _SpecularBorderPainter(
+            radius: safeRadius,
+            strokeWidth: borderWidth,
+            gradient: resolveBorderGradient(hoverT),
+          ),
           child: child,
         ),
       ),
     );
 
-    return onTap == null
-        ? card
-        : Pressable(onTap: onTap, pressedScale: 0.98, child: card);
+    if (interactive) {
+      surface = Pressable(
+        onTap: widget.onTap,
+        pressedScale: 0.98,
+        borderRadius: borderRadius,
+        onHoverChanged: (v) {
+          if (_hovered != v) setState(() => _hovered = v);
+        },
+        onFocusChanged: (v) {
+          if (_focused != v) setState(() => _focused = v);
+        },
+        child: surface,
+      );
+    }
+
+    if (widget.margin == EdgeInsets.zero) {
+      return surface;
+    }
+    return Padding(padding: widget.margin, child: surface);
   }
 }
 
@@ -287,6 +359,7 @@ class SectionHeader extends StatelessWidget {
             const SizedBox(width: 10),
             Pressable(
               onTap: onAction,
+              borderRadius: BorderRadius.circular(10),
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
                 decoration: BoxDecoration(

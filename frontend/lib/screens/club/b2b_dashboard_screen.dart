@@ -682,6 +682,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     final recentSection = _buildRecentCheckInsSection(dash, brand);
 
     return RefreshIndicator(
+      color: brand.primary,
+      backgroundColor: AppTheme.card,
       onRefresh: _refresh,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
@@ -761,14 +763,11 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                             ],
                           ),
                           const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: LinearProgressIndicator(
-                              value: (d.participationPct / 100.0).clamp(0.0, 1.0),
-                              minHeight: 7,
-                              backgroundColor: AppTheme.surface,
-                              valueColor: AlwaysStoppedAnimation(brand.primary),
-                            ),
+                          AnimatedProgressBar(
+                            value: (d.participationPct / 100.0).clamp(0.0, 1.0),
+                            height: 7,
+                            color: brand.primary,
+                            trackColor: AppTheme.surface,
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -1500,6 +1499,8 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
     }).toList();
 
     return RefreshIndicator(
+      color: brand.primary,
+      backgroundColor: AppTheme.card,
       onRefresh: _refresh,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
@@ -1546,6 +1547,7 @@ class _B2bDashboardScreenState extends ConsumerState<B2bDashboardScreen> {
                     prefixIcon: const Icon(Icons.search_rounded, size: 20),
                     suffixIcon: _retentionSearch.isNotEmpty
                         ? IconButton(
+                            tooltip: 'Limpiar búsqueda',
                             icon: const Icon(Icons.clear_rounded, size: 18),
                             onPressed: () {
                               _retentionSearchCtrl.clear();
@@ -2315,14 +2317,11 @@ class _SeatBar extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 4),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: pct,
-            minHeight: 6,
-            backgroundColor: AppTheme.surface,
-            valueColor: AlwaysStoppedAnimation(pct >= 0.9 ? AppTheme.error : color),
-          ),
+        AnimatedProgressBar(
+          value: pct,
+          height: 6,
+          color: pct >= 0.9 ? AppTheme.error : color,
+          trackColor: AppTheme.surface,
         ),
       ],
     );
@@ -2885,6 +2884,8 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
         final roiMult = platformCost > 0 ? (annualSavings / platformCost) : 0.0;
 
         return RefreshIndicator(
+          color: widget.brand.primary,
+          backgroundColor: AppTheme.card,
           onRefresh: () async => ref.invalidate(hrDashboardProvider(widget.orgId)),
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
@@ -3087,14 +3088,11 @@ class _CorporateHrTabState extends ConsumerState<_CorporateHrTab> {
                                 ],
                               ),
                               const SizedBox(height: 6),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(5),
-                                child: LinearProgressIndicator(
-                                  value: (d.participationPct / 100.0).clamp(0.0, 1.0),
-                                  minHeight: 7,
-                                  backgroundColor: AppTheme.surface,
-                                  valueColor: AlwaysStoppedAnimation(widget.brand.primary),
-                                ),
+                              AnimatedProgressBar(
+                                value: (d.participationPct / 100.0).clamp(0.0, 1.0),
+                                height: 7,
+                                color: widget.brand.primary,
+                                trackColor: AppTheme.surface,
                               ),
                               const SizedBox(height: 6),
                               if (d.suppressed)
@@ -3446,6 +3444,8 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
     }
 
     return RefreshIndicator(
+      color: widget.brand.primary,
+      backgroundColor: AppTheme.card,
       onRefresh: () async => _refreshCrm(),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 48),
@@ -3546,16 +3546,11 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
                                     ],
                                   ),
                                   const SizedBox(height: 6),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(5),
-                                    child: LinearProgressIndicator(
-                                      value: (t.utilizationPct / 100.0).clamp(0.0, 1.0),
-                                      minHeight: 7,
-                                      backgroundColor: AppTheme.surface,
-                                      valueColor: AlwaysStoppedAnimation(
-                                        t.utilizationPct >= 90 ? AppTheme.warning : widget.brand.primary,
-                                      ),
-                                    ),
+                                  AnimatedProgressBar(
+                                    value: (t.utilizationPct / 100.0).clamp(0.0, 1.0),
+                                    height: 7,
+                                    color: t.utilizationPct >= 90 ? AppTheme.warning : widget.brand.primary,
+                                    trackColor: AppTheme.surface,
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
@@ -3612,16 +3607,11 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(5),
-                            child: LinearProgressIndicator(
-                              value: (coach.utilizationPct / 100.0).clamp(0.0, 1.0),
-                              minHeight: 7,
-                              backgroundColor: AppTheme.surface,
-                              valueColor: AlwaysStoppedAnimation(
-                                coach.utilizationPct >= 90 ? AppTheme.warning : widget.brand.primary,
-                              ),
-                            ),
+                          AnimatedProgressBar(
+                            value: (coach.utilizationPct / 100.0).clamp(0.0, 1.0),
+                            height: 7,
+                            color: coach.utilizationPct >= 90 ? AppTheme.warning : widget.brand.primary,
+                            trackColor: AppTheme.surface,
                           ),
                         ],
                       ),
@@ -3698,6 +3688,7 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
                     prefixIcon: const Icon(Icons.search_rounded, size: 20),
                     suffixIcon: _search.isNotEmpty
                         ? IconButton(
+                            tooltip: 'Limpiar búsqueda',
                             icon: const Icon(Icons.clear_rounded, size: 18),
                             onPressed: () {
                               _searchCtrl.clear();
@@ -3849,16 +3840,11 @@ class _CoachingCrmTabState extends ConsumerState<_CoachingCrmTab> {
             ],
           ),
           const SizedBox(height: 5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(5),
-            child: LinearProgressIndicator(
-              value: (c.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
-              minHeight: 6,
-              backgroundColor: AppTheme.surface,
-              valueColor: AlwaysStoppedAnimation(
-                c.weeklyAdherencePct >= 75 ? AppTheme.success : AppTheme.warning,
-              ),
-            ),
+          AnimatedProgressBar(
+            value: (c.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
+            height: 6,
+            color: c.weeklyAdherencePct >= 75 ? AppTheme.success : AppTheme.warning,
+            trackColor: AppTheme.surface,
           ),
           if (c.activeAssignedRoutineName != null) ...[
             const SizedBox(height: 6),
@@ -4011,6 +3997,7 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final org = widget.dash.organization;
     final slug = org.slug.isNotEmpty ? org.slug : 'club-${org.id}';
     final repo = ref.read(organizationRepositoryProvider);
@@ -4046,7 +4033,7 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
                 ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.qr_code_2_rounded, color: AppTheme.accent),
+                leading: Icon(Icons.qr_code_2_rounded, color: brand.secondary),
                 title: const Text(
                   'Póster QR A4 para pared del club',
                   style: TextStyle(fontWeight: FontWeight.w700),
@@ -4079,7 +4066,7 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.print_rounded, color: AppTheme.primary),
+                  leading: Icon(Icons.print_rounded, color: brand.primary),
                   title: const Text('Informe Ejecutivo Imprimible (HTML)',
                       style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: const Text('Maquetado corporativo listo para Guardar como PDF'),
@@ -4095,7 +4082,7 @@ class _ExportReportSheetState extends ConsumerState<_ExportReportSheet> {
                 if (org.isCorporate) ...[
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.health_and_safety_rounded, color: AppTheme.accent),
+                    leading: Icon(Icons.health_and_safety_rounded, color: brand.secondary),
                     title: const Text('Informe Bienestar RRHH (CSV RGPD)',
                         style: TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: const Text('Métricas agregadas con k-anonimato por departamento'),

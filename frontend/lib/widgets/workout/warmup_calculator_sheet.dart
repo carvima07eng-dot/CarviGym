@@ -477,23 +477,30 @@ class _WarmupCalculatorSheetState extends State<WarmupCalculatorSheet> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: brand.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: brand.primary.withValues(alpha: 0.38),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 116),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: brand.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: brand.primary.withValues(alpha: 0.38),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      '${_fmtKg(_workingWeight)}×$_workingReps',
-                      style: TextStyle(
-                        fontFamily: AppTheme.fontDisplay,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: brand.primary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${_fmtKg(_workingWeight)}×$_workingReps',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontFamily: AppTheme.fontDisplay,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: brand.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -749,94 +756,112 @@ class _WarmupStepCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              // Step index pill
-              Container(
-                width: 28,
-                height: 28,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: accentColor.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: accentColor.withValues(alpha: 0.5)),
-                ),
-                child: Text(
-                  '${step.stepNumber}',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: accentColor,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              // Step label & % badge
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      step.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.textPrimary,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxPillWidth = constraints.hasBoundedWidth
+                  ? math.max(0.0, (constraints.maxWidth - 46) * 0.46)
+                  : 160.0;
+              return Row(
+                children: [
+                  // Step index pill
+                  Container(
+                    width: 28,
+                    height: 28,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: accentColor.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: accentColor.withValues(alpha: 0.5)),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '${step.stepNumber}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: accentColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                  ),
+                  const SizedBox(width: 10),
+                  // Step label & % badge
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (step.percentOfWorking > 0)
-                          Text(
-                            fmtPct(step.percentOfWorking),
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: accentColor,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
                         Text(
-                          'Descanso ${step.restSeconds}s',
+                          step.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 11.5,
-                            color: AppTheme.textSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.textPrimary,
                           ),
+                        ),
+                        const SizedBox(height: 2),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (step.percentOfWorking > 0)
+                              Text(
+                                fmtPct(step.percentOfWorking),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: accentColor,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            Text(
+                              'Descanso ${step.restSeconds}s',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              // Weight x Reps readout
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: AppTheme.cardHigh,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-                ),
-                child: Text(
-                  step.weightKg > 0
-                      ? '${fmtKg(step.weightKg)} kg × ${step.reps}'
-                      : 'Corporal × ${step.reps}',
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textPrimary,
-                    fontFeatures: [FontFeature.tabularFigures()],
                   ),
-                ),
-              ),
-            ],
+                  const SizedBox(width: 8),
+                  // Weight x Reps readout
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxPillWidth),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AppTheme.cardHigh,
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                        ),
+                        child: Text(
+                          step.weightKg > 0
+                              ? '${fmtKg(step.weightKg)} kg × ${step.reps}'
+                              : 'Corporal × ${step.reps}',
+                          maxLines: 1,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.textPrimary,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
           if (groupedPlates.isNotEmpty) ...[
             const SizedBox(height: 8),

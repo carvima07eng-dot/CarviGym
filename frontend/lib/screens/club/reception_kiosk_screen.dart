@@ -204,7 +204,11 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
           title: const FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text('Quiosco de Recepción'),
+            child: Text(
+              'Quiosco de Recepción',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           actions: [
             Padding(
@@ -253,7 +257,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
           ],
         ),
         body: detailAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
+          loading: () => const ClubSkeleton(),
           error: (e, _) => ErrorState(
             apiErrorMessage(e),
             onRetry: _refreshAll,
@@ -270,7 +274,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
               children: [
                 _buildClubBanner(organization, detail, scopedBrand, occ, occPct),
                 _buildScannerCard(scopedBrand),
-                if (_lastResult != null) _buildAccessDecisionBanner(_lastResult!),
+                if (_lastResult != null) _buildAccessDecisionBanner(_lastResult!, scopedBrand),
               ],
             );
 
@@ -360,7 +364,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
       );
 
   Widget _buildScannerCard(BrandTheme brand) => AppCard(
-        glow: _checkOutMode ? AppTheme.accent : brand.primary,
+        glow: _checkOutMode ? brand.secondary : brand.primary,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -402,7 +406,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                 hintText: 'CGPASS:... o código de pase (Enter para fichar)',
                 prefixIcon: Icon(
                   Icons.qr_code_scanner_rounded,
-                  color: _checkOutMode ? AppTheme.accent : brand.primary,
+                  color: _checkOutMode ? brand.secondary : brand.primary,
                 ),
               ),
               onSubmitted: (_) => _submit(isCheckOut: _checkOutMode),
@@ -434,7 +438,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
         ),
       );
 
-  Widget _buildAccessDecisionBanner(CheckInResult res) {
+  Widget _buildAccessDecisionBanner(CheckInResult res, BrandTheme brand) {
     final isDenied = !res.accessGranted;
     final isOut = res.isCheckOut;
     final bannerColor = isDenied
@@ -526,10 +530,10 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                       color: SpanishLabels.membershipStatusColor(res.membershipStatus),
                     ),
                     if (res.planName.isNotEmpty)
-                      _KioskBadge(label: res.planName, color: AppTheme.primary),
+                      _KioskBadge(label: res.planName, color: brand.primary),
                     _KioskBadge(
                       label: SpanishLabels.checkInMethodLabel(res.method),
-                      color: AppTheme.accent,
+                      color: brand.secondary,
                     ),
                     if (res.currentStreak != null && res.currentStreak! > 0)
                       _KioskBadge(
@@ -719,6 +723,7 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
               prefixIcon: const Icon(Icons.search_rounded, size: 20),
               suffixIcon: _searchQuery.isNotEmpty
                   ? IconButton(
+                      tooltip: 'Limpiar búsqueda',
                       icon: const Icon(Icons.clear_rounded, size: 18),
                       onPressed: () {
                         _searchCtrl.clear();
@@ -795,8 +800,8 @@ class _ReceptionKioskScreenState extends ConsumerState<ReceptionKioskScreen> {
                                 ? null
                                 : () => _submit(isCheckOut: true, memberUserId: m.userId),
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: AppTheme.accent,
-                              side: BorderSide(color: AppTheme.accent.withValues(alpha: 0.5)),
+                              foregroundColor: brand.secondary,
+                              side: BorderSide(color: brand.secondary.withValues(alpha: 0.5)),
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             ),
                             child: const Text('Salida', style: TextStyle(fontSize: 12)),

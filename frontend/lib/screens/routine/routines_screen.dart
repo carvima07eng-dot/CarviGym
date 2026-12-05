@@ -39,9 +39,10 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
   @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
+    final isMobileShell = MediaQuery.sizeOf(context).width < 960;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Rutinas'),
+        title: const Text('Rutinas', maxLines: 1, overflow: TextOverflow.ellipsis),
         bottom: TabBar(
           controller: _tabCtrl,
           tabs: const [
@@ -51,7 +52,8 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
         ),
       ),
       floatingActionButton: Padding(
-        padding: const EdgeInsets.only(bottom: 84),
+        key: const Key('routines_fab_padding'),
+        padding: EdgeInsets.only(bottom: isMobileShell ? 84 : 0),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -78,7 +80,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
       ),
       body: TabBarView(
         controller: _tabCtrl,
-        children: [_myRoutines(), _publicRoutines()],
+        children: [_myRoutines(isMobileShell), _publicRoutines(isMobileShell)],
       ),
     );
   }
@@ -120,10 +122,11 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
         ),
       );
 
-  Widget _myRoutines() {
+  Widget _myRoutines(bool isMobileShell) {
     final routines = ref.watch(myRoutinesProvider);
     final active = ref.watch(activeWorkoutProvider).valueOrNull != null;
     final brand = BrandTheme.of(context);
+    final bottomPad = isMobileShell ? 220.0 : 148.0;
 
     return routines.when(
       loading: () => const ResponsiveContainer(
@@ -139,7 +142,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
             onRefresh: () => ref.refresh(myRoutinesProvider.future),
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 220),
+              padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
               children: [
                 _mesocycleBanner(brand),
                 const SizedBox(height: 12),
@@ -165,7 +168,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
           onRefresh: () => ref.refresh(myRoutinesProvider.future),
           child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 220),
+            padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
             itemCount: ordered.length + 1,
             itemBuilder: (_, i) {
               if (i == 0) return _mesocycleBanner(brand);
@@ -226,9 +229,10 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
     );
   }
 
-  Widget _publicRoutines() {
+  Widget _publicRoutines(bool isMobileShell) {
     final routines = ref.watch(publicRoutinesProvider(null));
     final brand = BrandTheme.of(context);
+    final bottomPad = isMobileShell ? 220.0 : 148.0;
     return routines.when(
       loading: () => const ResponsiveContainer(
         maxWidth: 960,
@@ -265,7 +269,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> with SingleTick
           onRefresh: () => ref.refresh(publicRoutinesProvider(null).future),
           child: ListView.builder(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 220),
+            padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
             itemCount: result.content.length,
             itemBuilder: (_, i) {
               final r = result.content[i];

@@ -35,17 +35,20 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
   @override
   void dispose() { _input.dispose(); _scroll.dispose(); super.dispose(); }
 
-  void _send([String? text]) {
+  void _send([String? text, bool haptic = true]) {
     final question = (text ?? _input.text).trim();
     if (question.isEmpty) return;
-    AppTheme.tap();
+    if (haptic) AppTheme.tap();
     _input.clear();
     ref.read(coachChatProvider.notifier).send(question);
     _scrollToEnd();
   }
 
   void _scrollToEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (_scroll.hasClients) {
+    if (!mounted || !_scroll.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    } else {
       _scroll.animateTo(_scroll.position.maxScrollExtent,
         duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
     }
@@ -74,7 +77,7 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
     ref.listen(coachChatProvider, (prev, next) {
       final s = next.valueOrNull;
       if (s?.error != null && s?.error != prev?.valueOrNull?.error) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s!.error!)));
+        ScaffoldMessenger.of(context).showSnackBar(errorSnackBar(s!.error!));
       }
       if ((s?.messages.length ?? 0) != (prev?.valueOrNull?.messages.length ?? 0)) _scrollToEnd();
     });
@@ -114,7 +117,10 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
         ],
       ),
       body: status.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
+        loading: () => const ResponsiveContainer(
+          maxWidth: 860,
+          child: _CoachChatSkeleton(),
+        ),
         error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(coachStatusProvider)),
         data: (s) => !s.configured
           ? ResponsiveContainer(
@@ -126,7 +132,7 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
                 child: ResponsiveContainer(
                   maxWidth: 860,
                   child: chat.when(
-                    loading: () => const Center(child: CircularProgressIndicator()),
+                    loading: () => const _CoachChatSkeleton(),
                     error: (e, _) => ErrorState(apiErrorMessage(e),
                       onRetry: () => ref.read(coachChatProvider.notifier).load()),
                     data: (c) => c.messages.isEmpty && !c.thinking
@@ -142,7 +148,11 @@ class _CoachScreenState extends ConsumerState<CoachScreen> {
                   ),
                 ),
               ),
-              _InputBar(controller: _input, busy: chat.valueOrNull?.thinking ?? false, onSend: _send),
+              _InputBar(
+                controller: _input,
+                busy: chat.valueOrNull?.thinking ?? false,
+                onSend: (text, {bool haptic = true}) => _send(text, haptic),
+              ),
             ]),
       ),
     );
@@ -154,12 +164,80 @@ class CoachAvatar extends StatelessWidget {
   const CoachAvatar({super.key, this.size = 40});
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size, height: size,
-    decoration: BoxDecoration(shape: BoxShape.circle, gradient: AppTheme.brandGradient,
-      boxShadow: [BoxShadow(color: AppTheme.primary.withValues(alpha: 0.4), blurRadius: size * 0.4)]),
-    child: Icon(Icons.auto_awesome_rounded, size: size * 0.5, color: Colors.white),
-  );
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: brand.brandGradient,
+        boxShadow: [
+          BoxShadow(
+            color: brand.primary.withValues(alpha: 0.4),
+            blurRadius: size * 0.4,
+          ),
+        ],
+      ),
+      child: Icon(
+        Icons.auto_awesome_rounded,
+        size: size * 0.5,
+        color: brand.onBrandGradient,
+      ),
+    );
+  }
+}
+
+class _CoachChatSkeleton extends StatelessWidget {
+  const _CoachChatSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    const bubbles = [
+      (false, 220.0, 56.0),
+      (true, 175.0, 42.0),
+      (false, 260.0, 74.0),
+      (true, 195.0, 44.0),
+    ];
+
+    return Semantics(
+      label: 'Cargando conversación con Coach IA',
+      child: ExcludeSemantics(
+        child: ListView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+          children: [
+            for (final (mine, width, height) in bubbles)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (!mine) ...[
+                      const ShimmerBox.circle(size: 28),
+                      const SizedBox(width: 8),
+                    ],
+                    Flexible(
+                      child: ShimmerBox(
+                        width: width,
+                        height: height,
+                        borderRadius: BorderRadius.only(
+                          topLeft: const Radius.circular(18),
+                          topRight: const Radius.circular(18),
+                          bottomLeft: Radius.circular(mine ? 18 : 4),
+                          bottomRight: Radius.circular(mine ? 4 : 18),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _Welcome extends StatelessWidget {
@@ -167,27 +245,51 @@ class _Welcome extends StatelessWidget {
   const _Welcome({required this.onPick});
 
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(24, 40, 24, 24), children: [
-    const Center(child: CoachAvatar(size: 96))
-      .animate(onPlay: (c) => c.repeat(reverse: true))
-      .scale(begin: const Offset(0.94, 0.94), end: const Offset(1.04, 1.04), duration: 1800.ms, curve: Curves.easeInOut),
-    const SizedBox(height: 22),
-    Text('Tu entrenador personal', textAlign: TextAlign.center, style: AppTheme.display(34)),
-    const SizedBox(height: 8),
-    const Text('Conoce tus récords, tus rangos y cómo de recuperado está cada músculo. Pregúntale lo que quieras.',
-      textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, height: 1.4)),
-    const SizedBox(height: 26),
-    Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
-      for (final (i, s) in _suggestions.indexed)
-        ActionChip(label: Text(s), onPressed: () => onPick(s))
-          .animate().fadeIn(delay: (200 + 80 * i).ms).slideY(begin: 0.3),
-    ]),
-    const SizedBox(height: 18),
-    Center(child: TextButton.icon(
-      onPressed: () => showCoachRoutineSheet(context),
-      icon: const Icon(Icons.auto_awesome_rounded),
-      label: const Text('Crear una rutina con IA'))),
-  ]);
+  Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    const avatar = Center(child: CoachAvatar(size: 96));
+
+    return ListView(padding: const EdgeInsets.fromLTRB(24, 40, 24, 24), children: [
+      if (disableAnimations)
+        avatar
+      else
+        avatar
+            .animate(onPlay: (c) => c.repeat(reverse: true))
+            .scale(
+              begin: const Offset(0.94, 0.94),
+              end: const Offset(1.04, 1.04),
+              duration: 1800.ms,
+              curve: Curves.easeInOut,
+            ),
+      const SizedBox(height: 22),
+      Text('Tu entrenador personal', textAlign: TextAlign.center, style: AppTheme.display(34)),
+      const SizedBox(height: 8),
+      const Text(
+        'Conoce tus récords, tus rangos y cómo de recuperado está cada músculo. Pregúntale lo que quieras.',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: AppTheme.textSecondary, height: 1.4),
+      ),
+      const SizedBox(height: 26),
+      Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+        for (final (i, s) in _suggestions.indexed)
+          if (disableAnimations)
+            ActionChip(label: Text(s), onPressed: () => onPick(s))
+          else
+            ActionChip(label: Text(s), onPressed: () => onPick(s))
+                .animate()
+                .fadeIn(delay: (200 + 80 * i).ms)
+                .slideY(begin: 0.3),
+      ]),
+      const SizedBox(height: 18),
+      Center(
+        child: TextButton.icon(
+          onPressed: () => showCoachRoutineSheet(context),
+          icon: const Icon(Icons.auto_awesome_rounded),
+          label: const Text('Crear una rutina con IA'),
+        ),
+      ),
+    ]);
+  }
 }
 
 /// The saved chats; tapping one returns its id, and each can be deleted.
@@ -209,7 +311,14 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
       content: Text('Se borrará "${c.title}" y sus mensajes.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Borrar')),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.error,
+            foregroundColor: pickOnColor(AppTheme.error),
+          ),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Borrar'),
+        ),
       ],
     ));
     if (ok != true || !mounted) return;
@@ -268,8 +377,11 @@ class _HistorySheetState extends ConsumerState<_HistorySheet> {
             ]),
           ),
         Flexible(child: conversations.when(
-          loading: () => const Padding(padding: EdgeInsets.all(32),
-            child: Center(child: CircularProgressIndicator())),
+          loading: () => const ListCardsSkeleton(
+            count: 4,
+            height: 68,
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
+          ),
           error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(coachConversationsProvider)),
           data: (list) => list.isEmpty
             ? const Padding(padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
@@ -338,50 +450,60 @@ class _NotConfiguredState extends ConsumerState<_NotConfigured> {
       messenger.showSnackBar(const SnackBar(content: Text('¡Coach IA activado!')));
       ref.invalidate(coachStatusProvider);
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+      messenger.showSnackBar(errorSnackBar(apiErrorMessage(e)));
     }
     if (mounted) setState(() => _saving = false);
   }
 
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(24), children: [
-    const Center(child: CoachAvatar(size: 84)),
-    const SizedBox(height: 20),
-    Text('Activa tu Coach IA', textAlign: TextAlign.center, style: AppTheme.display(32)),
-    const SizedBox(height: 8),
-    const Text('Funciona con una API key gratuita de Groq: sin tarjeta y sin pagar nada. Solo hay que hacerlo una vez.',
-      textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, height: 1.4)),
-    const SizedBox(height: 20),
-    AppCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _step(1, 'Entra en console.groq.com/keys e inicia sesión (por ejemplo con tu cuenta de Google).'),
-      _step(2, 'Pulsa "Create API Key" y copia la clave (empieza por gsk_).'),
-      if (_onServerPc)
-        _step(3, 'Pégala aquí debajo y pulsa "Activar coach".')
-      else ...[
-        _step(3, 'Abre CarviGym en el PC donde está el servidor, entra en Coach IA y pégala allí.'),
-        _step(4, 'Vuelve aquí y pulsa "Comprobar".'),
-      ],
-    ])),
-    const SizedBox(height: 16),
-    if (_onServerPc) ...[
-      TextField(
-        controller: _key, obscureText: true, enabled: !_saving,
-        decoration: const InputDecoration(hintText: 'gsk_...', prefixIcon: Icon(Icons.key_rounded)),
-        onSubmitted: (_) => _save(),
-      ),
-      const SizedBox(height: 12),
-      GradientButton(label: 'Activar coach', icon: Icons.auto_awesome_rounded, loading: _saving,
-        onPressed: _saving ? null : _save),
-    ] else
-      GradientButton(label: 'Comprobar', icon: Icons.refresh_rounded, onPressed: widget.onRetry),
-  ]);
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    return ListView(padding: const EdgeInsets.all(24), children: [
+      const Center(child: CoachAvatar(size: 84)),
+      const SizedBox(height: 20),
+      Text('Activa tu Coach IA', textAlign: TextAlign.center, style: AppTheme.display(32)),
+      const SizedBox(height: 8),
+      const Text('Funciona con una API key gratuita de Groq: sin tarjeta y sin pagar nada. Solo hay que hacerlo una vez.',
+        textAlign: TextAlign.center, style: TextStyle(color: AppTheme.textSecondary, height: 1.4)),
+      const SizedBox(height: 20),
+      AppCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _step(brand, 1, 'Entra en console.groq.com/keys e inicia sesión (por ejemplo con tu cuenta de Google).'),
+        _step(brand, 2, 'Pulsa "Create API Key" y copia la clave (empieza por gsk_).'),
+        if (_onServerPc)
+          _step(brand, 3, 'Pégala aquí debajo y pulsa "Activar coach".')
+        else ...[
+          _step(brand, 3, 'Abre CarviGym en el PC donde está el servidor, entra en Coach IA y pégala allí.'),
+          _step(brand, 4, 'Vuelve aquí y pulsa "Comprobar".'),
+        ],
+      ])),
+      const SizedBox(height: 16),
+      if (_onServerPc) ...[
+        TextField(
+          controller: _key, obscureText: true, enabled: !_saving,
+          decoration: const InputDecoration(hintText: 'gsk_...', prefixIcon: Icon(Icons.key_rounded)),
+          onSubmitted: (_) => _save(),
+        ),
+        const SizedBox(height: 12),
+        GradientButton(label: 'Activar coach', icon: Icons.auto_awesome_rounded, loading: _saving,
+          onPressed: _saving ? null : _save),
+      ] else
+        GradientButton(label: 'Comprobar', icon: Icons.refresh_rounded, onPressed: widget.onRetry),
+    ]);
+  }
 
-  Widget _step(int n, String text) => Padding(
+  Widget _step(BrandTheme brand, int n, String text) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 6),
     child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Container(width: 24, height: 24, alignment: Alignment.center,
-        decoration: const BoxDecoration(gradient: AppTheme.brandGradient, shape: BoxShape.circle),
-        child: Text('$n', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12))),
+        decoration: BoxDecoration(gradient: brand.brandGradient, shape: BoxShape.circle),
+        child: Text(
+          '$n',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 12,
+            color: brand.onBrandGradient,
+          ),
+        )),
       const SizedBox(width: 12),
       Expanded(child: Padding(padding: const EdgeInsets.only(top: 2),
         child: Text(text, style: const TextStyle(height: 1.35)))),
@@ -396,13 +518,14 @@ class _Bubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     final mine = message.fromUser;
     final maxBubbleWidth = math.min(MediaQuery.of(context).size.width * 0.82, 620.0);
     final bubble = Container(
       constraints: BoxConstraints(maxWidth: maxBubbleWidth),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: BoxDecoration(
-        gradient: mine ? AppTheme.brandGradient : null,
+        gradient: mine ? brand.brandGradient : null,
         color: mine ? null : AppTheme.card,
         border: mine ? null : Border.all(color: AppTheme.border),
         borderRadius: BorderRadius.only(
@@ -410,7 +533,7 @@ class _Bubble extends StatelessWidget {
           bottomLeft: Radius.circular(mine ? 18 : 4), bottomRight: Radius.circular(mine ? 4 : 18)),
       ),
       child: mine
-        ? Text(message.content, style: const TextStyle(height: 1.35))
+        ? Text(message.content, style: TextStyle(height: 1.35, color: brand.onBrandGradient))
         : RichMessage(message.content),
     );
     return Padding(
@@ -463,6 +586,7 @@ class RichMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     const base = TextStyle(height: 1.4, color: AppTheme.textPrimary, fontSize: 14.5);
     final children = <Widget>[];
     for (final raw in text.split('\n')) {
@@ -482,7 +606,7 @@ class RichMessage extends StatelessWidget {
               constraints: const BoxConstraints(minWidth: 24),
               child: Padding(
                 padding: const EdgeInsets.only(right: 4),
-                child: Text(marker, style: base.copyWith(color: AppTheme.accent, fontWeight: FontWeight.w800)),
+                child: Text(marker, style: base.copyWith(color: brand.secondary, fontWeight: FontWeight.w800)),
               ),
             ),
             Expanded(child: Text.rich(TextSpan(style: base, children: _inline(body)))),
@@ -502,65 +626,114 @@ class _TypingBubble extends StatelessWidget {
   const _TypingBubble();
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(children: [
-      const CoachAvatar(size: 28),
-      const SizedBox(width: 8),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppTheme.border)),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          for (var i = 0; i < 3; i++)
-            Container(width: 8, height: 8, margin: const EdgeInsets.symmetric(horizontal: 3),
-              decoration: const BoxDecoration(color: AppTheme.accent, shape: BoxShape.circle))
-              .animate(onPlay: (c) => c.repeat())
-              .moveY(begin: 0, end: -6, delay: (150 * i).ms, duration: 350.ms, curve: Curves.easeOut)
-              .then().moveY(begin: -6, end: 0, duration: 350.ms, curve: Curves.easeIn),
-        ]),
-      ),
-    ]),
-  );
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(children: [
+        const CoachAvatar(size: 28),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppTheme.border)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            for (var i = 0; i < 3; i++)
+              if (disableAnimations)
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(color: brand.secondary, shape: BoxShape.circle),
+                )
+              else
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(color: brand.secondary, shape: BoxShape.circle),
+                )
+                    .animate(onPlay: (c) => c.repeat())
+                    .moveY(begin: 0, end: -6, delay: (150 * i).ms, duration: 350.ms, curve: Curves.easeOut)
+                    .then()
+                    .moveY(begin: -6, end: 0, duration: 350.ms, curve: Curves.easeIn),
+          ]),
+        ),
+      ]),
+    );
+  }
 }
 
 class _InputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool busy;
-  final ValueChanged<String?> onSend;
+  final void Function(String? text, {bool haptic}) onSend;
   const _InputBar({required this.controller, required this.busy, required this.onSend});
 
   @override
-  Widget build(BuildContext context) => SafeArea(top: false, child: Container(
-    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-    decoration: const BoxDecoration(color: AppTheme.surface, border: Border(top: BorderSide(color: AppTheme.border))),
-    child: ResponsiveContainer(
-      maxWidth: 860,
-      child: Row(children: [
-        Expanded(child: TextField(
-          controller: controller,
-          minLines: 1, maxLines: 4, maxLength: 1000,
-          textInputAction: TextInputAction.send,
-          onSubmitted: busy ? null : (_) => onSend(null),
-          decoration: const InputDecoration(hintText: 'Pregunta a tu coach...', counterText: '',
-            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12)),
-        )),
-        const SizedBox(width: 8),
-        Pressable(
-          onTap: busy ? null : () => onSend(null),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            width: 48, height: 48,
-            decoration: BoxDecoration(shape: BoxShape.circle,
-              gradient: busy ? null : AppTheme.brandGradient, color: busy ? AppTheme.cardHigh : null),
-            child: busy
-              ? const Padding(padding: EdgeInsets.all(14), child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.arrow_upward_rounded, color: Colors.white),
-          ),
+  Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        decoration: const BoxDecoration(
+          color: AppTheme.surface,
+          border: Border(top: BorderSide(color: AppTheme.border)),
         ),
-      ]),
-    ),
-  ));
+        child: ResponsiveContainer(
+          maxWidth: 860,
+          child: Row(children: [
+            Expanded(
+              child: TextField(
+                controller: controller,
+                minLines: 1,
+                maxLines: 4,
+                maxLength: 1000,
+                textInputAction: TextInputAction.send,
+                onSubmitted: busy ? null : (_) => onSend(null, haptic: true),
+                decoration: const InputDecoration(
+                  hintText: 'Pregunta a tu coach...',
+                  counterText: '',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Pressable(
+              haptic: false,
+              tooltip: 'Enviar',
+              semanticLabel: 'Enviar mensaje',
+              borderRadius: BorderRadius.circular(24),
+              onTap: busy ? null : () => onSend(null, haptic: true),
+              child: AnimatedContainer(
+                duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 200),
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: busy ? null : brand.brandGradient,
+                  color: busy ? AppTheme.cardHigh : null,
+                ),
+                child: busy
+                    ? Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: CircularProgressIndicator(
+                          value: disableAnimations ? 0.72 : null,
+                          strokeWidth: 2,
+                          color: brand.primary,
+                        ),
+                      )
+                    : Icon(Icons.arrow_upward_rounded, color: brand.onBrandGradient),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

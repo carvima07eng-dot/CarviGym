@@ -12,8 +12,10 @@ import '../../models/routine.dart';
 import '../../models/stats.dart';
 import '../../models/workout.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/chat_provider.dart';
 import '../../providers/coaching_provider.dart';
 import '../../providers/organization_provider.dart';
+import '../../providers/program_provider.dart';
 import '../../providers/routine_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/coaching_repository.dart';
@@ -125,6 +127,12 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
     }
     if (outcome.program != null) {
       _refresh();
+      ref.invalidate(conversationsProvider);
+      if (dossier.userId == ref.read(currentUserIdProvider)) {
+        ref.invalidate(activeProgramProvider);
+        ref.invalidate(programsProvider);
+        ref.invalidate(myRoutinesProvider);
+      }
       AppTheme.celebrate();
       showBrandedSnackBar(
         context,
@@ -232,7 +240,11 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
           title: const FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text('Dossier 360° del Cliente'),
+            child: Text(
+              'Dossier 360° del Cliente',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           actions: [
             IconButton(
@@ -278,6 +290,8 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
     final activitySection = _buildWorkoutsAndPrsSection(d, brand);
 
     return RefreshIndicator(
+      color: brand.primary,
+      backgroundColor: AppTheme.card,
       onRefresh: () async => _refresh(),
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -613,14 +627,11 @@ class _ClientDossierScreenState extends ConsumerState<ClientDossierScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(5),
-                      child: LinearProgressIndicator(
-                        value: (r.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
-                        minHeight: 7,
-                        backgroundColor: AppTheme.surface,
-                        valueColor: AlwaysStoppedAnimation(brand.primary),
-                      ),
+                    AnimatedProgressBar(
+                      value: (r.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
+                      height: 7,
+                      color: brand.primary,
+                      trackColor: AppTheme.surface,
                     ),
                     const SizedBox(height: 6),
                     Text(

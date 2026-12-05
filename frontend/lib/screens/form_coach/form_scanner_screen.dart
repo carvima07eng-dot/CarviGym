@@ -120,6 +120,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   _SkeletonOverlayPainter? _cachedPainter;
   FormProfile? _cachedPainterProfile;
   bool? _cachedPainterLiveCamera;
+  Color? _cachedPainterBrandPrimary;
 
   @override
   void initState() {
@@ -998,7 +999,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
+      builder: (ctx) {
+        final brand = BrandTheme.of(ctx);
+        return SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
           child: Column(
@@ -1012,7 +1015,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                     decoration: BoxDecoration(
                       color: (result.verified
                               ? AppTheme.success
-                              : AppTheme.primary)
+                              : brand.primary)
                           .withValues(alpha: 0.18),
                       borderRadius: BorderRadius.circular(14),
                     ),
@@ -1021,7 +1024,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                           ? Icons.verified_rounded
                           : Icons.analytics_rounded,
                       color:
-                          result.verified ? AppTheme.success : AppTheme.accent,
+                          result.verified ? AppTheme.success : brand.secondary,
                       size: 24,
                     ),
                   ),
@@ -1034,6 +1037,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                           result.verified
                               ? 'Serie verificada ✓'
                               : 'Resumen de la serie',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w700,
@@ -1061,7 +1066,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                       label: 'REPS',
                       value: '${result.reps}',
                       subtitle: 'Completadas',
-                      accent: AppTheme.accent,
+                      accent: brand.secondary,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1085,7 +1090,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                       subtitle: result.estimatedRir != null
                           ? 'm/s · RIR ~${result.estimatedRir}'
                           : 'm/s',
-                      accent: AppTheme.primary,
+                      accent: brand.primary,
                     ),
                   ),
                 ],
@@ -1172,7 +1177,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
             ],
           ),
         ),
-      ),
+      );
+      },
     ).whenComplete(() {
       if (mounted && !wasPaused && _paused) {
         setState(() => _paused = false);
@@ -1183,63 +1189,68 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   void _showProfilePicker() {
     showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Perfil biomecánico',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Elige el patrón de movimiento para ajustar los ángulos y avisos en tiempo real.',
-                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-                ),
-                const SizedBox(height: 14),
-                ...FormProfile.values.map((p) {
-                  final selected = p == _profile;
-                  return ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    tileColor: selected
-                        ? AppTheme.primary.withValues(alpha: 0.16)
-                        : null,
-                    leading: Icon(
-                      selected
-                          ? Icons.check_circle_rounded
-                          : Icons.accessibility_new_rounded,
-                      color:
-                          selected ? AppTheme.accent : AppTheme.textSecondary,
-                    ),
-                    title: Text(
-                      p.label,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      p.cameraTip,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.textSecondary,
+      builder: (ctx) {
+        final brand = BrandTheme.of(ctx);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Perfil biomecánico',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Elige el patrón de movimiento para ajustar los ángulos y avisos en tiempo real.',
+                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                  ),
+                  const SizedBox(height: 14),
+                  ...FormProfile.values.map((p) {
+                    final selected = p == _profile;
+                    return ListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
-                    ),
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _changeProfile(p);
-                    },
-                  );
-                }),
-              ],
+                      tileColor: selected
+                          ? brand.primary.withValues(alpha: 0.16)
+                          : null,
+                      leading: Icon(
+                        selected
+                            ? Icons.check_circle_rounded
+                            : Icons.accessibility_new_rounded,
+                        color:
+                            selected ? brand.secondary : AppTheme.textSecondary,
+                      ),
+                      title: Text(
+                        p.label,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        p.cameraTip,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        _changeProfile(p);
+                      },
+                    );
+                  }),
+                ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1262,18 +1273,21 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
     super.dispose();
   }
 
-  Widget _buildSkeletonLayer(bool isLiveCamera) {
+  Widget _buildSkeletonLayer(bool isLiveCamera, BrandTheme brand) {
     if (_cachedPainter == null ||
         _cachedPainterProfile != _profile ||
-        _cachedPainterLiveCamera != isLiveCamera) {
+        _cachedPainterLiveCamera != isLiveCamera ||
+        _cachedPainterBrandPrimary != brand.primary) {
       _cachedPainter = _SkeletonOverlayPainter(
         frameListenable: _frameNotifier,
         snapshotListenable: _snapshotNotifier,
         profile: _profile,
         isLiveCamera: isLiveCamera,
+        brandPrimary: brand.primary,
       );
       _cachedPainterProfile = _profile;
       _cachedPainterLiveCamera = isLiveCamera;
+      _cachedPainterBrandPrimary = brand.primary;
     }
     final painter = _cachedPainter!;
 
@@ -1452,7 +1466,8 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                   exerciseName: _exerciseName,
                                   muscleGroup: _resolvedMuscleGroup,
                                   height: 234,
-                                  autoPlay: _isAppActive,
+                                  autoPlay: _isAppActive &&
+                                      !MediaQuery.disableAnimationsOf(context),
                                   showControls: false,
                                   interactive: false,
                                   accentColor: brand.primary,
@@ -1476,6 +1491,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
   @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final showStatusNote = _statusNote != null &&
         _statusNote!.isNotEmpty &&
         _statusNote != 'Cámara IA en vivo activa';
@@ -1495,7 +1511,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
           fit: StackFit.expand,
           children: [
             // Isolated 60 FPS skeleton + bar-path neon overlay (zero Scaffold rebuilds)
-            _buildSkeletonLayer(isLiveCamera),
+            _buildSkeletonLayer(isLiveCamera, brand),
 
             // Subtle framing guide when live camera sees no athlete yet
             if (isLiveCamera)
@@ -1666,7 +1682,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                               border: Border.all(
                                 color: (isLiveCamera
                                         ? AppTheme.success
-                                        : AppTheme.primary)
+                                        : brand.primary)
                                     .withValues(alpha: 0.55),
                               ),
                             ),
@@ -1712,17 +1728,17 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
-                                color: AppTheme.primary.withValues(alpha: 0.28),
+                                color: brand.primary.withValues(alpha: 0.28),
                                 borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: AppTheme.accent),
+                                border: Border.all(color: brand.secondary),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.timer_rounded,
                                     size: 13,
-                                    color: AppTheme.accent,
+                                    color: brand.secondary,
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
@@ -1734,28 +1750,34 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                     ),
                                   ),
                                   const SizedBox(width: 5),
-                                  InkWell(
-                                    onTap: () => ref
-                                        .read(restTimerProvider.notifier)
-                                        .add(30),
-                                    child: const Text(
-                                      '+30s',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.accent,
+                                  Tooltip(
+                                    message: 'Añadir 30 segundos',
+                                    child: InkWell(
+                                      onTap: () => ref
+                                          .read(restTimerProvider.notifier)
+                                          .add(30),
+                                      child: Text(
+                                        '+30s',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          color: brand.secondary,
+                                        ),
                                       ),
                                     ),
                                   ),
                                   const SizedBox(width: 5),
-                                  InkWell(
-                                    onTap: () => ref
-                                        .read(restTimerProvider.notifier)
-                                        .stop(),
-                                    child: const Icon(
-                                      Icons.close_rounded,
-                                      size: 13,
-                                      color: Colors.white70,
+                                  Tooltip(
+                                    message: 'Detener descanso',
+                                    child: InkWell(
+                                      onTap: () => ref
+                                          .read(restTimerProvider.notifier)
+                                          .stop(),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 13,
+                                        color: Colors.white70,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1844,7 +1866,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                             CueSeverity.error => AppTheme.error,
                           };
                           return AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
+                            duration: disableAnimations
+                                ? Duration.zero
+                                : const Duration(milliseconds: 220),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
                               vertical: 10,
@@ -2021,7 +2045,7 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                         ? snap.currentVelocity
                                             .toStringAsFixed(2)
                                         : '--',
-                                    accent: AppTheme.primary,
+                                    accent: brand.primary,
                                     subtitle: snap?.estimatedRir != null
                                         ? 'm/s · RIR ~${snap!.estimatedRir}'
                                         : 'm/s · En espera',
@@ -2044,8 +2068,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                     onTap: _toggleMic,
                                     borderRadius: BorderRadius.circular(14),
                                     child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 200),
+                                      duration: disableAnimations
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 200),
                                       height: 42,
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 12,
@@ -2053,13 +2078,13 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                       decoration: BoxDecoration(
                                         gradient: _listening
                                             ? AppTheme.fireGradient
-                                            : AppTheme.brandGradient,
+                                            : brand.brandGradient,
                                         borderRadius: BorderRadius.circular(14),
                                         boxShadow: [
                                           BoxShadow(
                                             color: (_listening
                                                     ? AppTheme.hot
-                                                    : AppTheme.accent)
+                                                    : brand.secondary)
                                                 .withValues(
                                               alpha: _listening ? 0.5 : 0.25,
                                             ),
@@ -2075,7 +2100,11 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                             _listening
                                                 ? Icons.graphic_eq_rounded
                                                 : Icons.mic_rounded,
-                                            color: Colors.white,
+                                            color: _listening
+                                                ? pickOnGradient(
+                                                    AppTheme.fireGradient.colors,
+                                                  )
+                                                : brand.onBrandGradient,
                                             size: 19,
                                           ),
                                           const SizedBox(width: 6),
@@ -2084,8 +2113,13 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                               _listening ? 'Oigo…' : 'Hablar',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: Colors.white,
+                                              style: TextStyle(
+                                                color: _listening
+                                                    ? pickOnGradient(
+                                                        AppTheme
+                                                            .fireGradient.colors,
+                                                      )
+                                                    : brand.onBrandGradient,
                                                 fontWeight: FontWeight.w700,
                                                 fontSize: 12.5,
                                               ),
@@ -2108,7 +2142,9 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                     onTap: _toggleHandsFree,
                                     borderRadius: BorderRadius.circular(14),
                                     child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 200),
+                                      duration: disableAnimations
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 200),
                                       height: 42,
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 11,
@@ -2223,11 +2259,11 @@ class _FormScannerScreenState extends ConsumerState<FormScannerScreen>
                                         minimumSize: const Size(0, 44),
                                         backgroundColor: verified
                                             ? AppTheme.success
-                                            : AppTheme.primary,
+                                            : brand.primary,
                                         // Dark #0A0A12 foreground on neon #22D39B green for WCAG AAA contrast
                                         foregroundColor: verified
                                             ? AppTheme.background
-                                            : Colors.white,
+                                            : brand.onPrimary,
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 14,
                                           vertical: 11,
@@ -2301,6 +2337,7 @@ class _SpotterAskSheetState extends State<_SpotterAskSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -2315,13 +2352,17 @@ class _SpotterAskSheetState extends State<_SpotterAskSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.record_voice_over_rounded, color: AppTheme.accent),
-                  SizedBox(width: 8),
-                  Text(
-                    'Habla con tu Spotter IA',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  Icon(Icons.record_voice_over_rounded, color: brand.secondary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Habla con tu Spotter IA',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ],
               ),
@@ -2367,6 +2408,7 @@ class _SpotterAskSheetState extends State<_SpotterAskSheet> {
                   const SizedBox(width: 8),
                   IconButton.filled(
                     onPressed: _submitText,
+                    tooltip: 'Enviar pregunta',
                     icon: const Icon(Icons.send_rounded),
                   ),
                 ],
@@ -2540,13 +2582,16 @@ class _SoundBars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final norm = (level / 10.0).clamp(0.15, 1.0);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final factor in [0.55, 1.0, 0.72])
           AnimatedContainer(
-            duration: const Duration(milliseconds: 100),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 100),
             margin: const EdgeInsets.symmetric(horizontal: 1.5),
             width: 3.5,
             height: 8 + (16 * norm * factor),
@@ -2575,6 +2620,7 @@ class _HudIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     return Tooltip(
       message: tooltip,
       child: InkWell(
@@ -2584,17 +2630,23 @@ class _HudIconButton extends StatelessWidget {
           width: 42,
           height: 42,
           decoration: BoxDecoration(
+            // Keep active fill opaque so brand.onPrimary guarantees WCAG AA >= 4.5:1
+            // over both dark gym backgrounds and bright camera frames.
             color: active
-                ? AppTheme.primary.withValues(alpha: 0.78)
+                ? brand.primary
                 : Colors.black.withValues(alpha: 0.58),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: active
-                  ? AppTheme.accent
+                  ? brand.secondary
                   : Colors.white.withValues(alpha: 0.18),
             ),
           ),
-          child: Icon(icon, color: Colors.white, size: 20),
+          child: Icon(
+            icon,
+            color: active ? brand.onPrimary : Colors.white,
+            size: 20,
+          ),
         ),
       ),
     );
@@ -2721,6 +2773,7 @@ class _SkeletonOverlayPainter extends CustomPainter {
   final ValueListenable<FormAnalysisSnapshot?> snapshotListenable;
   final FormProfile profile;
   final bool isLiveCamera;
+  final Color brandPrimary;
 
   // Hoisted reusable Paint objects (zero per-frame allocations)
   final Paint _underStrokePaint = Paint()
@@ -2764,6 +2817,7 @@ class _SkeletonOverlayPainter extends CustomPainter {
     required this.snapshotListenable,
     required this.profile,
     required this.isLiveCamera,
+    required this.brandPrimary,
   }) : super(repaint: Listenable.merge([frameListenable, snapshotListenable]));
 
   static const _bones = <(JointId, JointId)>[
@@ -2830,7 +2884,7 @@ class _SkeletonOverlayPainter extends CustomPainter {
         final p0 = _project(frame, pathPoints[i - 1].dx, pathPoints[i - 1].dy, size);
         final p1 = _project(frame, pathPoints[i].dx, pathPoints[i].dy, size);
         _barPathPaint
-          ..color = Color.lerp(AppTheme.primary, AppTheme.accent, t)!
+          ..color = Color.lerp(brandPrimary, AppTheme.accent, t)!
               .withValues(alpha: t * 0.85)
           ..strokeWidth = 2.0 + t * 3.0;
         canvas.drawLine(p0, p1, _barPathPaint);
@@ -2915,6 +2969,7 @@ class _SkeletonOverlayPainter extends CustomPainter {
   bool shouldRepaint(covariant _SkeletonOverlayPainter oldDelegate) =>
       oldDelegate.profile != profile ||
       oldDelegate.isLiveCamera != isLiveCamera ||
+      oldDelegate.brandPrimary != brandPrimary ||
       oldDelegate.frameListenable != frameListenable ||
       oldDelegate.snapshotListenable != snapshotListenable;
 }

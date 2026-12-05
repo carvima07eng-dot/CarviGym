@@ -313,12 +313,23 @@ public class StatsService {
             String liftKey = matchBigSixLiftKey(ws.getExercise().getName());
             if (liftKey == null) continue;
 
-            double e1rm = ws.getEstimated1RM() != null ? ws.getEstimated1RM() : 0.0;
-            if (e1rm <= 0.0 && ws.getWeight() != null && ws.getReps() != null && ws.getReps() > 0) {
-                if (ws.getWeight() > 0) {
+            double e1rm;
+            if ("PULL_UP".equals(liftKey) && ws.getReps() != null && ws.getReps() > 0) {
+                double loggedWeight = ws.getWeight() != null ? ws.getWeight() : 0.0;
+                double effectiveLoad;
+                if (loggedWeight <= 0.0) {
+                    effectiveLoad = bodyWeightKg;
+                } else if (loggedWeight < bodyWeightKg) {
+                    effectiveLoad = bodyWeightKg + loggedWeight;
+                } else {
+                    effectiveLoad = loggedWeight;
+                }
+                e1rm = OneRMCalculator.calculate(effectiveLoad, ws.getReps());
+            } else {
+                e1rm = ws.getEstimated1RM() != null ? ws.getEstimated1RM() : 0.0;
+                if (e1rm <= 0.0 && ws.getWeight() != null && ws.getWeight() > 0
+                        && ws.getReps() != null && ws.getReps() > 0) {
                     e1rm = OneRMCalculator.calculate(ws.getWeight(), ws.getReps());
-                } else if ("PULL_UP".equals(liftKey)) {
-                    e1rm = OneRMCalculator.calculate(bodyWeightKg, ws.getReps());
                 }
             }
             if (e1rm <= 0.0) continue;
@@ -381,9 +392,10 @@ public class StatsService {
                 chosen = m.getWeightKg();
             } else if (l.getLogDate().isAfter(m.getMeasuredOn())) {
                 chosen = l.getBodyWeightKg();
-            } else if (l.getLogDate().equals(LocalDate.now())) {
-                // Today's BodyMeasurement always syncs forward to DailyWellnessLog, whereas
-                // subsequent DailyWellnessLog weight edits do not sync back.
+            } else if (!l.getLogDate().isBefore(LocalDate.now().minusDays(1))
+                    && !l.getLogDate().isAfter(LocalDate.now().plusDays(1))) {
+                // Recent BodyMeasurement (today +/- 1d) syncs forward to DailyWellnessLog when weight is provided,
+                // whereas subsequent DailyWellnessLog weight edits do not sync back.
                 chosen = l.getBodyWeightKg();
             } else if (l.getUpdatedAt() != null && m.getCreatedAt() != null && l.getUpdatedAt().isAfter(m.getCreatedAt())) {
                 chosen = l.getBodyWeightKg();
@@ -398,7 +410,7 @@ public class StatsService {
         if (chosen == null || !Double.isFinite(chosen) || chosen <= 0) {
             return DEFAULT_BODY_WEIGHT_KG;
         }
-        return Math.max(30.0, Math.min(250.0, chosen));
+        return Math.max(25.0, Math.min(350.0, chosen));
     }
 
     public static String matchBigSixLiftKey(String rawName) {

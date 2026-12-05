@@ -57,8 +57,8 @@ public class UpdateWellnessRequest {
     @Max(5)
     private Integer sorenessLevel;
 
-    @DecimalMin("30.0")
-    @DecimalMax("250.0")
+    @DecimalMin("25.0")
+    @DecimalMax("350.0")
     private Double bodyWeightKg;
 
     @Min(0)

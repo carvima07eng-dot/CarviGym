@@ -43,13 +43,12 @@ public class BodyMeasurementService {
         validateDate(date);
         validateMetrics(req);
 
-        Double syncedWeightKg = null;
+        Double syncedWeightKg = req.getWeightKg() != null ? round1(req.getWeightKg()) : null;
         Optional<BodyMeasurement> existing = measurementRepository.findByUserIdAndMeasuredOnForUpdate(user.getId(), date);
         if (existing.isPresent()) {
             BodyMeasurement entity = existing.get();
             applyMetrics(entity, req);
             measurementRepository.saveAndFlush(entity);
-            syncedWeightKg = entity.getWeightKg();
         } else {
             boolean insertedInNewTx = false;
             try {
@@ -65,7 +64,6 @@ public class BodyMeasurementService {
                     measurementRepository.saveAndFlush(fresh);
                 });
                 insertedInNewTx = true;
-                syncedWeightKg = req.getWeightKg() != null ? round1(req.getWeightKg()) : null;
             } catch (DataIntegrityViolationException ignored) {
                 // Either a concurrent request inserted this user/date row first, or the user exists only in an uncommitted outer tx.
             }
@@ -79,12 +77,12 @@ public class BodyMeasurementService {
                                 .build());
                 applyMetrics(entity, req);
                 measurementRepository.saveAndFlush(entity);
-                syncedWeightKg = entity.getWeightKg();
             }
         }
 
-        if (date.equals(LocalDate.now()) && syncedWeightKg != null) {
-            wellnessService.syncTodayWeightFromMeasurement(user, syncedWeightKg);
+        LocalDate today = LocalDate.now();
+        if (syncedWeightKg != null && !date.isBefore(today.minusDays(1)) && !date.isAfter(today.plusDays(1))) {
+            wellnessService.syncWeightFromMeasurement(user, date, syncedWeightKg);
         }
 
         return buildOverview(user.getId());

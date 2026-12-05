@@ -51,6 +51,25 @@ public class ProgramService {
     private record SplitSlot(String title, String focusMuscles, List<ExercisePick> picks) {}
     private record ExercisePick(String preferredName, MuscleGroup fallbackMuscle, boolean primaryCompound) {}
 
+    public record AutoCompleteOutcome(
+            Long programId,
+            Long dayId,
+            String dayTitle,
+            String programName,
+            boolean dayCompleted,
+            boolean programCompleted,
+            int dayXp,
+            int completionXp) {
+
+        public int totalXp() {
+            return dayXp + completionXp;
+        }
+
+        public static AutoCompleteOutcome none() {
+            return new AutoCompleteOutcome(null, null, null, null, false, false, 0, 0);
+        }
+    }
+
     @Transactional
     public TrainingProgramDTO generateProgram(User user, GenerateProgramRequest req) {
         return generateProgramForUser(user, req, null, null);
@@ -213,6 +232,18 @@ public class ProgramService {
 
     @Transactional
     public TrainingProgramDTO completeProgramDay(User user, Long programId, Long dayId, CompleteProgramDayRequest req) {
+        // Strict global lock order: Workout -> TrainingProgram -> UserProgress.
+        // Lock the referenced Workout BEFORE TrainingProgram so PostgreSQL FK FOR KEY SHARE never
+        // deadlocks against WorkoutService.finishWorkout (which locks Workout -> TrainingProgram).
+        Workout linkedWorkout = null;
+        if (req != null && req.getWorkoutId() != null) {
+            linkedWorkout = workoutRepository.findByIdForUpdate(req.getWorkoutId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Entrenamiento no encontrado."));
+            if (!linkedWorkout.getUser().getId().equals(user.getId())) {
+                throw new ForbiddenException("El entrenamiento indicado no pertenece a tu cuenta.");
+            }
+        }
+
         TrainingProgram program = programRepository.findByIdForUpdate(programId)
                 .orElseThrow(() -> new ResourceNotFoundException("Programa de entrenamiento no encontrado."));
         if (!program.getUser().getId().equals(user.getId())) {
@@ -224,13 +255,8 @@ public class ProgramService {
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Sesión del programa no encontrada."));
 
-        if (req != null && req.getWorkoutId() != null) {
-            Workout workout = workoutRepository.findById(req.getWorkoutId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Entrenamiento no encontrado."));
-            if (!workout.getUser().getId().equals(user.getId())) {
-                throw new ForbiddenException("El entrenamiento indicado no pertenece a tu cuenta.");
-            }
-            day.setCompletedWorkout(workout);
+        if (linkedWorkout != null) {
+            day.setCompletedWorkout(linkedWorkout);
         }
 
         int xpAwarded = 0;
@@ -271,6 +297,137 @@ public class ProgramService {
 
         programRepository.saveAndFlush(program);
         return toDTO(program, xpAwarded);
+    }
+
+    /**
+     * Phase 1 of deadlock-safe workout-finish auto-completion: acquires the pessimistic write lock on
+     * the user's active TrainingProgram BEFORE ChallengeParticipant or UserProgress locks are taken,
+     * preserving the strict global lock order: Workout -> TrainingProgram -> ChallengeParticipant -> UserProgress.
+     */
+    @Transactional
+    public AutoCompleteOutcome lockAndMarkNextMatchingDayForWorkout(User user, Workout workout) {
+        if (user == null || workout == null || workout.getRoutine() == null) {
+            return AutoCompleteOutcome.none();
+        }
+        Long routineId = workout.getRoutine().getId();
+        if (routineId == null) {
+            return AutoCompleteOutcome.none();
+        }
+
+        // Select scalar ID only so Hibernate's L1 cache does not hold a pre-lock TrainingProgram snapshot
+        List<Long> activeIds = programRepository.findActiveProgramIdsByUserId(user.getId());
+        if (activeIds.isEmpty()) {
+            return AutoCompleteOutcome.none();
+        }
+
+        TrainingProgram program = programRepository.findByIdForUpdate(activeIds.get(0)).orElse(null);
+        if (program == null || !Boolean.TRUE.equals(program.getActive())) {
+            return AutoCompleteOutcome.none();
+        }
+
+        // Guard against double-linking if the athlete manually linked this workout before finishing it
+        if (workout.getId() != null) {
+            boolean alreadyLinked = program.getDays().stream()
+                    .anyMatch(d -> d.getCompletedWorkout() != null && workout.getId().equals(d.getCompletedWorkout().getId()));
+            if (alreadyLinked) {
+                return AutoCompleteOutcome.none();
+            }
+        }
+
+        Optional<ProgramDay> matchingDayOpt = program.getDays().stream()
+                .filter(d -> d.getCompletedAt() == null
+                        && d.getRoutine() != null
+                        && routineId.equals(d.getRoutine().getId()))
+                .min(Comparator.comparingInt(ProgramDay::getWeekNumber)
+                        .thenComparingInt(ProgramDay::getDayNumber));
+
+        if (matchingDayOpt.isEmpty()) {
+            return AutoCompleteOutcome.none();
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        ProgramDay day = matchingDayOpt.get();
+        day.setCompletedWorkout(workout);
+        day.setCompletedAt(now);
+        programDayRepository.saveAndFlush(day);
+
+        Optional<Integer> lowestIncompleteWeek = program.getDays().stream()
+                .filter(d -> d.getCompletedAt() == null)
+                .map(ProgramDay::getWeekNumber)
+                .min(Integer::compareTo);
+
+        boolean programCompleted = false;
+        if (lowestIncompleteWeek.isEmpty()) {
+            program.setCurrentWeek(program.getDurationWeeks());
+            if (program.getCompletedAt() == null) {
+                program.setCompletedAt(now);
+                programCompleted = true;
+            }
+        } else {
+            program.setCurrentWeek(lowestIncompleteWeek.get());
+        }
+        programRepository.saveAndFlush(program);
+
+        return new AutoCompleteOutcome(
+                program.getId(),
+                day.getId(),
+                day.getTitle(),
+                program.getName(),
+                true,
+                programCompleted,
+                0,
+                0
+        );
+    }
+
+    /**
+     * Phase 2 of deadlock-safe auto-completion: awards idempotent milestone XP (+30 day, +200 mesocycle)
+     * once TrainingProgram and UserProgress locks are ordered cleanly in the active transaction.
+     */
+    @Transactional
+    public AutoCompleteOutcome awardProgramMilestoneXp(User user, AutoCompleteOutcome marked) {
+        if (user == null || marked == null || !marked.dayCompleted()) {
+            return AutoCompleteOutcome.none();
+        }
+        String dayTag = "[Programa:P" + marked.programId() + ":D" + marked.dayId() + "]";
+        int dayXp = progressService.awardUniqueMilestoneXp(
+                user.getId(),
+                dayTag,
+                XP_PROGRAM_DAY,
+                dayTag + " Sesión completada: " + marked.dayTitle());
+
+        int completionXp = 0;
+        if (marked.programCompleted()) {
+            String finishTag = "[Programa:P" + marked.programId() + ":COMPLETADO]";
+            completionXp = progressService.awardUniqueMilestoneXp(
+                    user.getId(),
+                    finishTag,
+                    XP_PROGRAM_COMPLETE,
+                    finishTag + " Mesociclo completado: " + marked.programName());
+        }
+        return new AutoCompleteOutcome(
+                marked.programId(),
+                marked.dayId(),
+                marked.dayTitle(),
+                marked.programName(),
+                true,
+                marked.programCompleted(),
+                dayXp,
+                completionXp
+        );
+    }
+
+    /**
+     * Self-contained convenience method that atomically locks the active TrainingProgram, marks the
+     * earliest matching uncompleted ProgramDay completed, and awards idempotent milestone XP.
+     */
+    @Transactional
+    public AutoCompleteOutcome autoCompleteNextMatchingDayForWorkout(User user, Workout workout) {
+        AutoCompleteOutcome marked = lockAndMarkNextMatchingDayForWorkout(user, workout);
+        if (!marked.dayCompleted()) {
+            return marked;
+        }
+        return awardProgramMilestoneXp(user, marked);
     }
 
     @Transactional

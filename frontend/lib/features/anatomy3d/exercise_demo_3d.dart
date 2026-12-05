@@ -1,9 +1,16 @@
+import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../config/theme.dart';
 import 'exercise_rig_3d.dart';
 import 'math3d.dart';
 import 'muscle_mesh_builder.dart';
+
+typedef _ExerciseCameraFraming = ({
+  Vec3 target,
+  double distance,
+  double defaultYaw,
+});
 
 enum _DemoCameraPreset {
   threeQuarter('3/4', 0.62, 0.18),
@@ -19,8 +26,9 @@ enum _DemoCameraPreset {
 /// Interactive, 60fps pure-Flutter 3D Articulated Animated Exercise Mannequin widget.
 ///
 /// Renders a sculpted cyber-athletic 3D mannequin performing any of 15 biomechanically
-/// accurate looping gym movements with 3D barbells, hex dumbbells, gym bench, or pull-up rig,
-/// live contraction muscle glow, 360° orbit camera, playback speed & X-Ray wireframe controls.
+/// accurate looping gym movements with 3D barbells, hex dumbbells, gym bench, seated/prone
+/// leg machines, or pull-up rig, live contraction glow, 3D motion trajectory arcs,
+/// smart per-exercise hero framing, 360° orbit camera, playback speed & X-Ray controls.
 class ExerciseDemo3D extends StatefulWidget {
   final String exerciseName;
   final String? muscleGroup;
@@ -78,35 +86,69 @@ class ExerciseDemo3D extends StatefulWidget {
 }
 
 class _ExerciseDemo3DState extends State<ExerciseDemo3D>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const Renderer3D _renderer = Renderer3D();
   static const List<double> _speeds = [0.5, 1.0, 1.5];
   static const int _baseCycleMs = 2800;
+  static const double _defaultInitialYaw = 0.62;
 
   late final AnimationController _controller;
+  late final AnimationController _cameraTransitionController;
   late double _yaw;
   late double _pitch;
-  double _distance = 4.45;
+  late double _distance;
+  late Vec3 _target;
   double _dragStartDistance = 4.45;
+  bool _didPinch = false;
   int _speedIndex = 1; // 1× default
   late bool _isPlaying;
   late bool _xrayMode;
   _DemoCameraPreset? _activePreset;
   bool _didInitDeps = false;
 
-  static _DemoCameraPreset? _matchPreset(double yaw) {
+  // Smooth 280ms cubic ease-out camera transition snapshots
+  double _camStartYaw = 0.62;
+  double _camTargetYaw = 0.62;
+  double _camStartPitch = 0.18;
+  double _camTargetPitch = 0.18;
+  double _camStartDistance = 4.45;
+  double _camTargetDistance = 4.45;
+  Vec3 _camStartTarget = const Vec3(0, -0.08, 0);
+  Vec3 _camTargetTarget = const Vec3(0, -0.08, 0);
+
+  static _ExerciseCameraFraming _framingFor(ExerciseAnimationType type) => switch (type) {
+        ExerciseAnimationType.pushUp ||
+        ExerciseAnimationType.corePlankCrunch =>
+          (target: const Vec3(0, -0.68, -0.05), distance: 2.95, defaultYaw: 1.05),
+        ExerciseAnimationType.benchPress ||
+        ExerciseAnimationType.legCurl ||
+        ExerciseAnimationType.legExtension =>
+          (target: const Vec3(0, -0.44, 0.0), distance: 4.05, defaultYaw: 0.85),
+        ExerciseAnimationType.overheadPress ||
+        ExerciseAnimationType.pullUp ||
+        ExerciseAnimationType.tricepExtension =>
+          (target: const Vec3(0, 0.14, 0.0), distance: 5.05, defaultYaw: 0.62),
+        _ => (target: const Vec3(0, -0.08, 0.0), distance: 4.45, defaultYaw: 0.62),
+      };
+
+  static ExerciseAnimationType _resolveTypeFor(ExerciseDemo3D w) =>
+      w.animationType ??
+      ExerciseAnimationType.detect(
+        w.exerciseName,
+        muscleGroup: w.muscleGroup,
+      );
+
+  static _DemoCameraPreset? _matchPreset(double yaw, _ExerciseCameraFraming framing) {
+    if ((yaw - framing.defaultYaw).abs() <= 0.05) {
+      return _DemoCameraPreset.threeQuarter;
+    }
     for (final preset in _DemoCameraPreset.values) {
       if ((yaw - preset.yaw).abs() <= 0.05) return preset;
     }
     return null;
   }
 
-  ExerciseAnimationType get _resolvedType =>
-      widget.animationType ??
-      ExerciseAnimationType.detect(
-        widget.exerciseName,
-        muscleGroup: widget.muscleGroup,
-      );
+  ExerciseAnimationType get _resolvedType => _resolveTypeFor(widget);
 
   double get _speed => _speeds[_speedIndex];
 
@@ -122,15 +164,65 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
   @override
   void initState() {
     super.initState();
-    _yaw = widget.initialYaw;
+    final framing = _framingFor(_resolvedType);
+    final useCustomYaw = (widget.initialYaw - _defaultInitialYaw).abs() > 1e-4;
+    _yaw = useCustomYaw ? widget.initialYaw : framing.defaultYaw;
     _pitch = widget.initialPitch.clamp(Camera3D.minPitch, Camera3D.maxPitch);
-    _activePreset = _matchPreset(_yaw);
+    _distance = framing.distance;
+    _target = framing.target;
+    _dragStartDistance = _distance;
+    _activePreset = _matchPreset(_yaw, framing);
     _xrayMode = widget.initialXray;
     _isPlaying = widget.autoPlay;
+
     _controller = AnimationController(
       vsync: this,
       duration: _durationForSpeed(_speed),
     );
+    _cameraTransitionController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+    )..addListener(_onCameraTransitionTick);
+  }
+
+  void _onCameraTransitionTick() {
+    final t = Curves.easeOutCubic.transform(_cameraTransitionController.value);
+    final deltaYaw = math.atan2(
+      math.sin(_camTargetYaw - _camStartYaw),
+      math.cos(_camTargetYaw - _camStartYaw),
+    );
+    _yaw = _camStartYaw + deltaYaw * t;
+    _pitch = _camStartPitch + (_camTargetPitch - _camStartPitch) * t;
+    _distance = _camStartDistance + (_camTargetDistance - _camStartDistance) * t;
+    _target = _camStartTarget.lerp(_camTargetTarget, t);
+  }
+
+  void _transitionCameraTo({
+    required double yaw,
+    required double pitch,
+    required double distance,
+    required Vec3 target,
+  }) {
+    final safePitch = pitch.clamp(Camera3D.minPitch, Camera3D.maxPitch);
+    final safeDist = distance.clamp(2.4, 6.6);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (disableAnimations) {
+      _cameraTransitionController.stop();
+      _yaw = yaw;
+      _pitch = safePitch;
+      _distance = safeDist;
+      _target = target;
+      return;
+    }
+    _camStartYaw = _yaw;
+    _camTargetYaw = yaw;
+    _camStartPitch = _pitch;
+    _camTargetPitch = safePitch;
+    _camStartDistance = _distance;
+    _camTargetDistance = safeDist;
+    _camStartTarget = _target;
+    _camTargetTarget = target;
+    _cameraTransitionController.forward(from: 0.0);
   }
 
   @override
@@ -147,15 +239,51 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
       } else {
         _controller.value = 0.48;
       }
-    } else if (disableAnimations && _controller.isAnimating) {
-      _controller.stop();
-      _isPlaying = false;
+    } else if (disableAnimations) {
+      if (_controller.isAnimating) {
+        _controller.stop();
+        _isPlaying = false;
+      }
+      if (_cameraTransitionController.isAnimating) {
+        _cameraTransitionController.stop();
+        _yaw = _camTargetYaw;
+        _pitch = _camTargetPitch;
+        _distance = _camTargetDistance;
+        _target = _camTargetTarget;
+      }
     }
   }
 
   @override
   void didUpdateWidget(covariant ExerciseDemo3D oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldType = _resolveTypeFor(oldWidget);
+    final newType = _resolveTypeFor(widget);
+    if (oldType != newType) {
+      final framing = _framingFor(newType);
+      final useCustomYaw = (widget.initialYaw - _defaultInitialYaw).abs() > 1e-4;
+      final targetYaw = useCustomYaw ? widget.initialYaw : framing.defaultYaw;
+      _activePreset = _matchPreset(targetYaw, framing);
+      _transitionCameraTo(
+        yaw: targetYaw,
+        pitch: widget.initialPitch,
+        distance: framing.distance,
+        target: framing.target,
+      );
+    } else if ((oldWidget.initialYaw - widget.initialYaw).abs() > 1e-4 ||
+        (oldWidget.initialPitch - widget.initialPitch).abs() > 1e-4) {
+      final framing = _framingFor(newType);
+      final useCustomYaw = (widget.initialYaw - _defaultInitialYaw).abs() > 1e-4;
+      final targetYaw = useCustomYaw ? widget.initialYaw : framing.defaultYaw;
+      _activePreset = _matchPreset(targetYaw, framing);
+      _transitionCameraTo(
+        yaw: targetYaw,
+        pitch: widget.initialPitch,
+        distance: _distance,
+        target: _target,
+      );
+    }
+
     if (oldWidget.autoPlay != widget.autoPlay) {
       final disableAnimations = MediaQuery.disableAnimationsOf(context);
       if (widget.autoPlay && !disableAnimations) {
@@ -170,6 +298,8 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
 
   @override
   void dispose() {
+    _cameraTransitionController.removeListener(_onCameraTransitionTick);
+    _cameraTransitionController.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -202,23 +332,34 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
 
   void _selectPreset(_DemoCameraPreset preset) {
     AppTheme.tap();
+    final framing = _framingFor(_resolvedType);
+    final targetYaw = preset == _DemoCameraPreset.threeQuarter ? framing.defaultYaw : preset.yaw;
     setState(() {
       _activePreset = preset;
-      _yaw = preset.yaw;
-      _pitch = preset.pitch;
+      _transitionCameraTo(
+        yaw: targetYaw,
+        pitch: preset.pitch,
+        distance: framing.distance,
+        target: framing.target,
+      );
     });
   }
 
   void _handleScaleStart(ScaleStartDetails details) {
+    _cameraTransitionController.stop();
+    _didPinch = details.pointerCount >= 2;
     _dragStartDistance = _distance;
   }
 
   void _handleScaleUpdate(ScaleUpdateDetails details) {
     setState(() {
       _activePreset = null;
-      if (details.pointerCount >= 2 && details.scale != 1.0 && details.scale.isFinite) {
-        _distance = (_dragStartDistance / details.scale).clamp(2.8, 6.4);
-      } else {
+      if (details.pointerCount >= 2) {
+        _didPinch = true;
+        if (details.scale != 1.0 && details.scale.isFinite) {
+          _distance = (_dragStartDistance / details.scale).clamp(2.4, 6.6);
+        }
+      } else if (!_didPinch) {
         _yaw -= details.focalPointDelta.dx * 0.012;
         _pitch = (_pitch + details.focalPointDelta.dy * 0.008)
             .clamp(Camera3D.minPitch, Camera3D.maxPitch);
@@ -226,12 +367,17 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
     });
   }
 
+  void _handleScaleEnd(ScaleEndDetails details) {
+    _didPinch = false;
+  }
+
   void _handlePointerSignal(PointerSignalEvent event) {
     if (!widget.interactive || event is! PointerScrollEvent) return;
     final dy = event.scrollDelta.dy;
     if (dy == 0) return;
+    _cameraTransitionController.stop();
     setState(() {
-      _distance = (_distance + dy * 0.0025).clamp(2.8, 6.4);
+      _distance = (_distance + dy * 0.0025).clamp(2.4, 6.6);
     });
   }
 
@@ -254,7 +400,7 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
       child: ClipRRect(
         borderRadius: BorderRadius.circular(22),
         child: AnimatedBuilder(
-          animation: _controller,
+          animation: Listenable.merge([_controller, _cameraTransitionController]),
           builder: (context, _) {
             final frame = ExerciseRig3D.buildFrame(
               type,
@@ -266,7 +412,7 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
               yaw: _yaw,
               pitch: _pitch,
               distance: _distance,
-              target: const Vec3(0, -0.06, 0),
+              target: _target,
             );
             final phaseCol = _phaseColor(frame.phase, accent);
 
@@ -280,12 +426,13 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
                   size: size,
                   painter: _ExerciseCanvasPainter(
                     renderer: _renderer,
-                    faces: frame.faces,
+                    type: type,
+                    frame: frame,
                     camera: camera,
                     xrayMode: _xrayMode,
                     accentColor: AppTheme.accent,
                     secondaryColor: secondary,
-                    contraction: frame.contraction,
+                    phaseColor: phaseCol,
                   ),
                 );
                 if (!widget.interactive) return painter;
@@ -295,6 +442,7 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
                     behavior: HitTestBehavior.opaque,
                     onScaleStart: _handleScaleStart,
                     onScaleUpdate: _handleScaleUpdate,
+                    onScaleEnd: _handleScaleEnd,
                     child: painter,
                   ),
                 );
@@ -324,10 +472,10 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // 3D Articulated Mannequin & Equipment Viewport
+                  // 3D Articulated Mannequin, Equipment & 3D Trajectory Arc Viewport
                   canvasArea,
 
-                  // Top HUD: Live Phase Pill + Contraction Bar (left) & Target Muscle Tags (right)
+                  // Top HUD: Live Phase Pill + 28x3 Contraction Bar (left) & Target Muscle Tags (right)
                   Positioned(
                     top: 10,
                     left: 10,
@@ -336,53 +484,81 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // Live Movement Phase Pill
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.background.withValues(alpha: 0.80),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: phaseCol.withValues(alpha: 0.55),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: phaseCol,
-                                    shape: BoxShape.circle,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: phaseCol.withValues(
-                                          alpha: 0.4 + 0.5 * frame.contraction,
-                                        ),
-                                        blurRadius: 6,
+                          // Live Movement Phase Pill + Live Contraction Bar (overflow-safe even on narrow PiP / 1.5× text scale)
+                          Flexible(
+                            flex: 5,
+                            fit: FlexFit.loose,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.background.withValues(alpha: 0.80),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: phaseCol.withValues(alpha: 0.55),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: phaseCol,
+                                        shape: BoxShape.circle,
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: phaseCol.withValues(
+                                              alpha: 0.4 + 0.5 * frame.contraction,
+                                            ),
+                                            blurRadius: 6,
+                                          ),
+                                        ],
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      frame.phase.label,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      width: 28,
+                                      height: 3,
+                                      decoration: BoxDecoration(
+                                        color: AppTheme.surface.withValues(alpha: 0.90),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      alignment: Alignment.centerLeft,
+                                      child: FractionallySizedBox(
+                                        widthFactor: frame.contraction.clamp(0.08, 1.0),
+                                        child: Container(
+                                          decoration: BoxDecoration(
+                                            color: phaseCol,
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  frame.phase.label,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.textPrimary,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
                           const SizedBox(width: 8),
                           // Target Muscle Chips (auto-scaled down so narrow padded cards never clip or overflow)
                           Expanded(
+                            flex: 5,
                             child: Align(
                               alignment: Alignment.topRight,
                               child: FittedBox(
@@ -504,21 +680,23 @@ class _ExerciseDemo3DState extends State<ExerciseDemo3D>
 
 class _ExerciseCanvasPainter extends CustomPainter {
   final Renderer3D renderer;
-  final List<MeshFace3D> faces;
+  final ExerciseAnimationType type;
+  final ExerciseFrame3D frame;
   final Camera3D camera;
   final bool xrayMode;
   final Color accentColor;
   final Color secondaryColor;
-  final double contraction;
+  final Color phaseColor;
 
   _ExerciseCanvasPainter({
     required this.renderer,
-    required this.faces,
+    required this.type,
+    required this.frame,
     required this.camera,
     required this.xrayMode,
     required this.accentColor,
     required this.secondaryColor,
-    required this.contraction,
+    required this.phaseColor,
   });
 
   @override
@@ -532,11 +710,12 @@ class _ExerciseCanvasPainter extends CustomPainter {
       floorY: ExerciseRig3D.floorY,
       accentColor: accentColor,
       secondaryColor: secondaryColor,
-      pulse: contraction,
+      pulse: frame.contraction,
+      shadowAnchors: ExerciseRig3D.shadowAnchors(frame.pose, type),
     );
 
     final sorted = renderer.prepareFaces(
-      faces: faces,
+      faces: frame.faces,
       camera: camera,
       viewport: size,
       xrayMode: xrayMode,
@@ -550,6 +729,18 @@ class _ExerciseCanvasPainter extends CustomPainter {
       xrayMode: xrayMode,
       wireColor: AppTheme.accent,
     );
+
+    Renderer3D.paintTrajectoryGuide(
+      canvas,
+      size,
+      camera,
+      pathPoints: ExerciseRig3D.trajectoryPath(type),
+      repProgress: frame.repProgress,
+      isConcentric: frame.phase == ExercisePhase.concentric,
+      forwardOnConcentric: ExerciseRig3D.startsConcentric(type),
+      isPaused: frame.phase == ExercisePhase.pause,
+      phaseColor: phaseColor,
+    );
   }
 
   @override
@@ -557,11 +748,16 @@ class _ExerciseCanvasPainter extends CustomPainter {
       old.camera.yaw != camera.yaw ||
       old.camera.pitch != camera.pitch ||
       old.camera.distance != camera.distance ||
+      old.camera.target != camera.target ||
       old.xrayMode != xrayMode ||
       old.accentColor != accentColor ||
       old.secondaryColor != secondaryColor ||
-      old.contraction != contraction ||
-      old.faces != faces;
+      old.phaseColor != phaseColor ||
+      old.type != type ||
+      old.frame.contraction != frame.contraction ||
+      old.frame.repProgress != frame.repProgress ||
+      old.frame.phase != frame.phase ||
+      old.frame.faces != frame.faces;
 }
 
 class _MuscleTagPill extends StatelessWidget {

@@ -378,7 +378,7 @@ Vec3 computeFaceCentroid(List<Vec3> vertices) {
   return Vec3(sx * inv, sy * inv, sz * inv);
 }
 
-/// A 3D shaded polygon face (triangle or quad) with PBR-inspired Phong & emissive params.
+/// A 3D shaded polygon face (triangle or quad) with PBR-inspired Phong, AO & emissive params.
 class MeshFace3D {
   final List<Vec3> vertices;
   final Vec3 normal;
@@ -389,8 +389,10 @@ class MeshFace3D {
   final String? muscleGroup;
   final double metallic;
   final double roughness;
+  final double ao;
   final bool doubleSided;
   final bool castHalo;
+  final bool isSelected;
   final int sortKey;
 
   MeshFace3D({
@@ -403,8 +405,10 @@ class MeshFace3D {
     this.muscleGroup,
     this.metallic = 0.18,
     this.roughness = 0.36,
+    this.ao = 1.0,
     this.doubleSided = false,
     this.castHalo = false,
+    this.isSelected = false,
     this.sortKey = 0,
   })  : assert(vertices.length == 3 || vertices.length == 4,
             'MeshFace3D supports triangles (3) or quads (4)'),
@@ -421,8 +425,10 @@ class MeshFace3D {
     String? muscleGroup,
     double? metallic,
     double? roughness,
+    double? ao,
     bool? doubleSided,
     bool? castHalo,
+    bool? isSelected,
     int? sortKey,
   }) {
     final nextVerts = vertices ?? this.vertices;
@@ -436,19 +442,21 @@ class MeshFace3D {
       muscleGroup: muscleGroup ?? this.muscleGroup,
       metallic: metallic ?? this.metallic,
       roughness: roughness ?? this.roughness,
+      ao: ao ?? this.ao,
       doubleSided: doubleSided ?? this.doubleSided,
       castHalo: castHalo ?? this.castHalo,
+      isSelected: isSelected ?? this.isSelected,
       sortKey: sortKey ?? this.sortKey,
     );
   }
 }
 
-/// Studio dual-light + Fresnel rim + Blinn-Phong specular shader.
+/// Studio PBR dual-light + Fresnel rim + dual-lobe specular + chrome horizon shader.
 class ShadingRig3D {
   /// Cool-white key light direction in camera-view space (upper front-right).
   final Vec3 keyViewDir;
 
-  /// Rim/fill light direction in camera-view space (lower back-left).
+  /// Secondary cool violet fill light direction in camera-view space (front-left).
   final Vec3 fillViewDir;
 
   final Color keyColor;
@@ -459,7 +467,7 @@ class ShadingRig3D {
 
   const ShadingRig3D({
     this.keyViewDir = const Vec3(0.46, 0.64, 0.61),
-    this.fillViewDir = const Vec3(-0.68, 0.24, -0.69),
+    this.fillViewDir = const Vec3(-0.76, 0.16, 0.63),
     this.keyColor = const Color(0xFFF3F7FF),
     this.rimColor = const Color(0xFF00D9FF),
     this.secondaryRimColor = const Color(0xFF7C5CFF),
@@ -468,6 +476,16 @@ class ShadingRig3D {
   });
 
   static const ShadingRig3D studio = ShadingRig3D();
+
+  /// Soft perceptual highlight rolloff preventing flat channel clipping on bright muscles.
+  static double _rolloff(double c) {
+    if (!c.isFinite || c <= 0.0) return 0.0;
+    if (c > 0.78) {
+      final excess = c - 0.78;
+      c = 0.78 + excess / (1.0 + 1.8 * excess);
+    }
+    return c.clamp(0.0, 1.0);
+  }
 
   /// Computes final lit RGB color with all channels strictly clamped to `[0.0, 1.0]`.
   Color shadeFace({
@@ -485,27 +503,37 @@ class ShadingRig3D {
     final lKey = worldKeyDir.normalized();
     final lFill = worldFillDir.normalized();
 
-    // Diffuse key + soft wrap lighting so muscles stay sculptural in shadow.
-    final rawKeyDot = n.dot(lKey);
-    final keyDiff = math.max(0.0, rawKeyDot) * 0.82 +
-        math.max(0.0, (rawKeyDot + 0.35) / 1.35) * 0.16;
-
-    // Secondary cool fill light.
-    final fillDiff = math.max(0.0, n.dot(lFill)) * 0.34;
-
-    // Hemispheric obsidian ambient (slightly lifted facing upward).
-    final hemi = 0.20 + 0.12 * (n.y * 0.5 + 0.5);
-
-    // Blinn-Phong specular highlight.
-    final halfVec = (lKey + v).normalized();
-    final ndoth = math.max(0.0, n.dot(halfVec));
+    final ao = (face.ao.isFinite ? face.ao : 1.0).clamp(0.15, 1.0);
     final rough = (face.roughness.isFinite ? face.roughness : 0.36).clamp(0.05, 1.0);
     final metal = (face.metallic.isFinite ? face.metallic : 0.18).clamp(0.0, 1.0);
-    final shininess = 10.0 + (1.0 - rough) * 62.0;
-    final specStrength = (0.26 + 0.56 * (1.0 - rough)) * (0.75 + 0.45 * metal);
-    final spec = math.pow(ndoth, shininess).toDouble() * specStrength;
 
-    // Fresnel edge rim light: pow(1 - |N·V|, 2.4).
+    // Energy-conserving metallic diffuse attenuation.
+    final diffAlbedoScale = 1.0 - metal * 0.70;
+
+    // Diffuse key + soft wrap lighting modulated by baked crevice AO.
+    final rawKeyDot = n.dot(lKey);
+    final rawKeyDiff = math.max(0.0, rawKeyDot) * 0.82 +
+        math.max(0.0, (rawKeyDot + 0.35) / 1.35) * 0.16;
+    final keyDiff = rawKeyDiff * ao;
+
+    // Secondary front-left cool violet fill light.
+    final fillDiff = math.max(0.0, n.dot(lFill)) * 0.42 * ao;
+
+    // Hemispheric obsidian ambient modulated by crevice AO.
+    final hemi = (0.20 + 0.12 * (n.y * 0.5 + 0.5)) * ao;
+
+    // Dual-lobe Blinn-Phong specular (broad satin sheen + tight clearcoat crest).
+    final halfVec = (lKey + v).normalized();
+    final ndoth = math.max(0.0, n.dot(halfVec));
+    final specBroad = math.pow(ndoth, 10.0).toDouble() *
+        (0.12 + 0.20 * (1.0 - rough)) *
+        (0.65 + 0.55 * metal);
+    final specTight = math.pow(ndoth, 68.0).toDouble() *
+        (0.26 + 0.64 * (1.0 - rough)) *
+        (0.75 + 0.55 * metal);
+    final spec = (specBroad + specTight) * (0.45 + 0.55 * ao);
+
+    // Fresnel edge rim light: pow(1 - |N·V|, rimExponent) modulated by AO.
     final ndotv = n.dot(v).abs().clamp(0.0, 1.0);
     final rimFactor = math.pow(1.0 - ndotv, rimExponent).toDouble();
 
@@ -517,7 +545,27 @@ class ShadingRig3D {
     final specTintG = 1.0 * (1.0 - metal * 0.55) + baseG * (metal * 0.55);
     final specTintB = 1.0 * (1.0 - metal * 0.55) + baseB * (metal * 0.55);
 
-    final emissive = (face.emissiveIntensity.isFinite ? face.emissiveIntensity : 0.0).clamp(0.0, 1.0);
+    // Procedural studio-horizon chrome reflection band for metallic surfaces (metal > 0.45).
+    var envR = 0.0;
+    var envG = 0.0;
+    var envB = 0.0;
+    if (metal > 0.45) {
+      final metalFactor = ((metal - 0.45) / 0.55).clamp(0.0, 1.0) * (1.0 - rough * 0.60);
+      final signedNdotv = n.dot(v);
+      final reflN = signedNdotv >= 0.0 ? n : -n;
+      final reflY = (2.0 * ndotv * reflN.y - v.y).clamp(-1.0, 1.0);
+      final tSky = ((reflY + 0.08) / 0.52).clamp(0.0, 1.0);
+      final skySmooth = tSky * tSky * (3.0 - 2.0 * tSky);
+      final bandDist = ((reflY - 0.20).abs() / 0.24).clamp(0.0, 1.0);
+      final bandGlow = 1.0 - bandDist * bandDist * (3.0 - 2.0 * bandDist);
+      final envStrength = (0.14 + 0.48 * skySmooth + 0.34 * bandGlow) * metalFactor * ao;
+      envR = envStrength * (0.58 * keyColor.r + 0.42 * baseR);
+      envG = envStrength * (0.60 * keyColor.g + 0.40 * baseG);
+      envB = envStrength * (0.66 * keyColor.b + 0.34 * baseB);
+    }
+
+    final emissive =
+        (face.emissiveIntensity.isFinite ? face.emissiveIntensity : 0.0).clamp(0.0, 1.0);
     final effRim = accentRimOverride ??
         (emissive > 0.12 ? face.emissiveColor : rimColor);
     final rimAxis = (cameraRight != null && cameraRight.isFinite) ? cameraRight : Vec3.unitX;
@@ -526,36 +574,50 @@ class ShadingRig3D {
     final rimG = effRim.g * rimBlend + secondaryRimColor.g * (1.0 - rimBlend);
     final rimB = effRim.b * rimBlend + secondaryRimColor.b * (1.0 - rimBlend);
 
-    final rimBoost = 0.42 + emissive * 0.52;
+    final rimBoost = (0.42 + emissive * 0.52) * ao;
 
-    final r = baseR * (hemi + keyDiff * keyColor.r) +
-        ambientObsidian.r * 0.18 +
-        baseR * fillDiff * secondaryRimColor.r * 0.65 +
+    // Upward holo-pedestal bounce light grounding boots, calves, and lower surfaces.
+    final cy = face.centroid.y.isFinite ? face.centroid.y : 0.0;
+    final upBounce =
+        math.max(0.0, -n.y) * ((0.2 - cy).clamp(0.0, 1.2) / 1.2) * 0.20;
+
+    // Tempered emissive floor preserves 3D gradient & crisp white specular crests.
+    final emissiveGain = emissive * (0.26 + 0.26 * keyDiff);
+
+    final rawR = baseR * diffAlbedoScale * (hemi + keyDiff * keyColor.r) +
+        ambientObsidian.r * 0.18 * ao +
+        baseR * diffAlbedoScale * fillDiff * secondaryRimColor.r * 0.65 +
         spec * specTintR * keyColor.r +
+        envR +
         rimFactor * rimR * rimBoost +
-        face.emissiveColor.r * emissive * (0.38 + 0.32 * keyDiff);
+        upBounce * effRim.r +
+        face.emissiveColor.r * emissiveGain;
 
-    final g = baseG * (hemi + keyDiff * keyColor.g) +
-        ambientObsidian.g * 0.18 +
-        baseG * fillDiff * secondaryRimColor.g * 0.65 +
+    final rawG = baseG * diffAlbedoScale * (hemi + keyDiff * keyColor.g) +
+        ambientObsidian.g * 0.18 * ao +
+        baseG * diffAlbedoScale * fillDiff * secondaryRimColor.g * 0.65 +
         spec * specTintG * keyColor.g +
+        envG +
         rimFactor * rimG * rimBoost +
-        face.emissiveColor.g * emissive * (0.38 + 0.32 * keyDiff);
+        upBounce * effRim.g +
+        face.emissiveColor.g * emissiveGain;
 
-    final b = baseB * (hemi + keyDiff * keyColor.b) +
-        ambientObsidian.b * 0.18 +
-        baseB * fillDiff * secondaryRimColor.b * 0.65 +
+    final rawB = baseB * diffAlbedoScale * (hemi + keyDiff * keyColor.b) +
+        ambientObsidian.b * 0.18 * ao +
+        baseB * diffAlbedoScale * fillDiff * secondaryRimColor.b * 0.65 +
         spec * specTintB * keyColor.b +
+        envB +
         rimFactor * rimB * rimBoost +
-        face.emissiveColor.b * emissive * (0.38 + 0.32 * keyDiff);
+        upBounce * effRim.b +
+        face.emissiveColor.b * emissiveGain;
 
     final safeAlphaMult = alphaMultiplier.isFinite ? alphaMultiplier : 1.0;
     final alpha = (face.baseColor.a * safeAlphaMult).clamp(0.0, 1.0);
     return Color.from(
       alpha: alpha,
-      red: r.isFinite ? r.clamp(0.0, 1.0) : 0.0,
-      green: g.isFinite ? g.clamp(0.0, 1.0) : 0.0,
-      blue: b.isFinite ? b.clamp(0.0, 1.0) : 0.0,
+      red: _rolloff(rawR),
+      green: _rolloff(rawG),
+      blue: _rolloff(rawB),
     );
   }
 }
@@ -652,6 +714,8 @@ class ProjectedFace3D {
   final double depth;
   final Color shadedColor;
   final int originalIndex;
+  final double ndotv;
+  final bool isBackfacing;
 
   const ProjectedFace3D({
     required this.face,
@@ -659,11 +723,14 @@ class ProjectedFace3D {
     required this.depth,
     required this.shadedColor,
     required this.originalIndex,
+    this.ndotv = 1.0,
+    this.isBackfacing = false,
   });
 }
 
 /// Pure-Flutter Canvas 3D renderer with Painter's Z-sorting, backface culling,
-/// studio Phong+Rim lighting, volumetric neon glow, X-Ray wireframe, and holo-pedestal.
+/// studio PBR+Rim lighting, volumetric neon glow, muscle striations, 3-path X-Ray,
+/// grounded holo-pedestal, and 3D motion trajectory guide.
 class Renderer3D {
   final ShadingRig3D shadingRig;
 
@@ -698,12 +765,13 @@ class Renderer3D {
       final viewDir = (camera.position - face.centroid).normalized();
       var n = face.normal;
       final facing = n.dot(viewDir);
+      final isBackfacing = facing < 0.0;
 
-      // Backface culling for closed solids (skipped in X-Ray mode for holographic depth).
+      // Strict backface culling for closed solids (skipped in X-Ray mode for holographic depth).
       if (!xrayMode) {
-        if (!face.doubleSided && facing <= -0.02) continue;
+        if (!face.doubleSided && facing <= 0.0) continue;
       }
-      if (facing < 0) n = -n;
+      if (isBackfacing) n = -n;
 
       final pts = <Offset>[];
       var depthSum = 0.0;
@@ -720,8 +788,22 @@ class Renderer3D {
       if (clipped || pts.length < 3) continue;
 
       final avgDepth = depthSum / pts.length;
+      final ndotv = n.dot(viewDir).abs().clamp(0.0, 1.0);
       final isActiveMuscle = face.muscleGroup != null && face.emissiveIntensity > 0.15;
-      final alphaMult = xrayMode ? (isActiveMuscle ? 0.86 : 0.26) : 1.0;
+
+      final double alphaMult;
+      if (xrayMode) {
+        if (isActiveMuscle) {
+          alphaMult = isBackfacing ? 0.34 : 0.86;
+        } else if (isBackfacing) {
+          alphaMult = 0.08;
+        } else {
+          final rimFactor = math.pow(1.0 - ndotv, shadingRig.rimExponent).toDouble();
+          alphaMult = 0.18 + 0.22 * rimFactor;
+        }
+      } else {
+        alphaMult = 1.0;
+      }
 
       final litColor = shadingRig.shadeFace(
         face: face,
@@ -740,6 +822,8 @@ class Renderer3D {
         depth: avgDepth,
         shadedColor: litColor,
         originalIndex: i,
+        ndotv: ndotv,
+        isBackfacing: isBackfacing,
       ));
     }
 
@@ -811,7 +895,8 @@ class Renderer3D {
     return bestMuscle;
   }
 
-  /// Paints the 3D rotating perspective holo-pedestal & floor reflection grid.
+  /// Paints a yaw-invariant grounded 3D perspective holo-pedestal, circularly clipped
+  /// reflection grid, 3D plinth bevel rim, and optional grounded contact shadows.
   void paintHoloPedestal(
     Canvas canvas,
     Size size,
@@ -820,17 +905,57 @@ class Renderer3D {
     Color accentColor = const Color(0xFF00D9FF),
     Color secondaryColor = const Color(0xFF7C5CFF),
     double pulse = 0.0,
+    List<Vec3> shadowAnchors = const [],
   }) {
+    if (size.width <= 0 || size.height <= 0) return;
     final centerProj = camera.project(Vec3(0, floorY, 0), size);
     if (centerProj == null) return;
 
-    // Soft radial floor reflection glow beneath the mannequin's feet.
-    final glowRadius = (centerProj.scale * 0.92).clamp(24.0, size.width * 0.48);
-    final glowRect = Rect.fromCenter(
-      center: centerProj.screen,
-      width: glowRadius * 2.1,
-      height: glowRadius * (0.55 + 0.55 * camera.pitch.abs()),
-    );
+    // Project outer holo ring first so radial floor glow matches exact projected disc bounds
+    // across every camera yaw and pitch (100% yaw-invariant).
+    const radii = [0.40, 0.64, 0.85];
+    const segs = 36;
+    final outerRad = radii.last;
+    final isSlim = size.height <= 180.0;
+    final plinthDrop = isSlim ? 0.012 : 0.022;
+
+    final outerRingPts = <Offset>[];
+    final plinthRingPts = <Offset>[];
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    var minY = double.infinity;
+    var maxY = double.negativeInfinity;
+
+    for (var s = 0; s <= segs; s++) {
+      final ang = (s / segs) * math.pi * 2;
+      final wx = math.cos(ang) * outerRad;
+      final wz = math.sin(ang) * outerRad;
+      final topPt = camera.project(Vec3(wx, floorY, wz), size);
+      if (topPt != null) {
+        outerRingPts.add(topPt.screen);
+        if (topPt.screen.dx < minX) minX = topPt.screen.dx;
+        if (topPt.screen.dx > maxX) maxX = topPt.screen.dx;
+        if (topPt.screen.dy < minY) minY = topPt.screen.dy;
+        if (topPt.screen.dy > maxY) maxY = topPt.screen.dy;
+      }
+      final botPt = camera.project(Vec3(wx, floorY - plinthDrop, wz), size);
+      if (botPt != null) {
+        plinthRingPts.add(botPt.screen);
+      }
+    }
+
+    // Soft radial floor reflection glow fitted directly to projected outer-ring bounding box.
+    final Rect glowRect;
+    if (minX.isFinite && maxX > minX + 4.0 && maxY > minY + 2.0) {
+      glowRect = Rect.fromLTRB(minX, minY, maxX, maxY);
+    } else {
+      final fallbackR = (centerProj.scale * outerRad).clamp(20.0, size.width * 0.44);
+      glowRect = Rect.fromCenter(
+        center: centerProj.screen,
+        width: fallbackR * 2.0,
+        height: fallbackR * (0.45 + 0.55 * camera.pitch.abs()),
+      );
+    }
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: [
@@ -838,89 +963,340 @@ class Renderer3D {
           secondaryColor.withValues(alpha: 0.12),
           Colors.transparent,
         ],
-        stops: const [0.0, 0.55, 1.0],
+        stops: const [0.0, 0.58, 1.0],
       ).createShader(glowRect);
     canvas.drawOval(glowRect, glowPaint);
 
-    // Subtle 3D perspective grid lines on the holo floor.
+    // Subtle 3D plinth rim ring beneath outer edge for physical turntable depth.
+    if (plinthRingPts.length >= 4) {
+      final plinthPath = Path()..moveTo(plinthRingPts[0].dx, plinthRingPts[0].dy);
+      for (var i = 1; i < plinthRingPts.length; i++) {
+        plinthPath.lineTo(plinthRingPts[i].dx, plinthRingPts[i].dy);
+      }
+      canvas.drawPath(
+        plinthPath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSlim ? 0.85 : 1.35
+          ..color = secondaryColor.withValues(alpha: 0.26),
+      );
+    }
+
+    // Subtle 3D perspective grid lines cleanly clipped inside the circular holo disc (r = 0.84).
     final gridPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.85
+      ..strokeWidth = isSlim ? 0.70 : 0.85
       ..color = secondaryColor.withValues(alpha: 0.18);
-    const gridExtent = 0.92;
+    const clipRadSq = 0.84 * 0.84;
+    const gridExtent = 0.76;
     const gridSteps = 4;
     for (var i = -gridSteps; i <= gridSteps; i++) {
       final coord = (i / gridSteps) * gridExtent;
-      final a1 = camera.project(Vec3(coord, floorY, -gridExtent), size);
-      final a2 = camera.project(Vec3(coord, floorY, gridExtent), size);
+      final remSq = clipRadSq - coord * coord;
+      if (remSq <= 0.001) continue;
+      final halfSpan = math.sqrt(remSq);
+      final a1 = camera.project(Vec3(coord, floorY, -halfSpan), size);
+      final a2 = camera.project(Vec3(coord, floorY, halfSpan), size);
       if (a1 != null && a2 != null) {
         canvas.drawLine(a1.screen, a2.screen, gridPaint);
       }
-      final b1 = camera.project(Vec3(-gridExtent, floorY, coord), size);
-      final b2 = camera.project(Vec3(gridExtent, floorY, coord), size);
+      final b1 = camera.project(Vec3(-halfSpan, floorY, coord), size);
+      final b2 = camera.project(Vec3(halfSpan, floorY, coord), size);
       if (b1 != null && b2 != null) {
         canvas.drawLine(b1.screen, b2.screen, gridPaint);
       }
     }
 
-    // Concentric glowing 3D holo rings.
-    const radii = [0.46, 0.74, 0.98];
-    const segs = 36;
+    // Concentric glowing 3D holo rings ([0.40, 0.64, 0.85]).
     for (var rIdx = 0; rIdx < radii.length; rIdx++) {
-      final rad = radii[rIdx];
       final path = Path();
       var started = false;
-      for (var s = 0; s <= segs; s++) {
-        final ang = (s / segs) * math.pi * 2;
-        final p = camera.project(
-          Vec3(math.cos(ang) * rad, floorY, math.sin(ang) * rad),
-          size,
-        );
-        if (p == null) continue;
-        if (!started) {
-          path.moveTo(p.screen.dx, p.screen.dy);
-          started = true;
-        } else {
-          path.lineTo(p.screen.dx, p.screen.dy);
+      if (rIdx == radii.length - 1) {
+        for (final pt in outerRingPts) {
+          if (!started) {
+            path.moveTo(pt.dx, pt.dy);
+            started = true;
+          } else {
+            path.lineTo(pt.dx, pt.dy);
+          }
+        }
+      } else {
+        final rad = radii[rIdx];
+        for (var s = 0; s <= segs; s++) {
+          final ang = (s / segs) * math.pi * 2;
+          final p = camera.project(
+            Vec3(math.cos(ang) * rad, floorY, math.sin(ang) * rad),
+            size,
+          );
+          if (p == null) continue;
+          if (!started) {
+            path.moveTo(p.screen.dx, p.screen.dy);
+            started = true;
+          } else {
+            path.lineTo(p.screen.dx, p.screen.dy);
+          }
         }
       }
       if (!started) continue;
       final ringAlpha = rIdx == 1
-          ? 0.42 + 0.12 * pulse
-          : (rIdx == 0 ? 0.28 : 0.20);
+          ? 0.44 + 0.12 * pulse
+          : (rIdx == 0 ? 0.28 : 0.24);
       final ringColor = rIdx == 1 ? accentColor : secondaryColor;
       canvas.drawPath(
         path,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = rIdx == 1 ? 1.4 : 0.95
+          ..strokeWidth = rIdx == 1 ? (isSlim ? 1.1 : 1.4) : (isSlim ? 0.75 : 0.95)
           ..color = ringColor.withValues(alpha: ringAlpha),
       );
     }
 
-    // 12 radial holo calibration ticks rotating with the pedestal.
+    // 12 radial holo calibration ticks neatly nestled between middle & outer rings.
     final tickPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
+      ..strokeWidth = isSlim ? 0.85 : 1.1
       ..color = accentColor.withValues(alpha: 0.34);
     for (var i = 0; i < 12; i++) {
       final ang = (i / 12) * math.pi * 2;
-      final inner = camera.project(
-        Vec3(math.cos(ang) * 0.74, floorY, math.sin(ang) * 0.74),
-        size,
-      );
-      final outer = camera.project(
-        Vec3(math.cos(ang) * 0.86, floorY, math.sin(ang) * 0.86),
-        size,
-      );
+      final cosA = math.cos(ang);
+      final sinA = math.sin(ang);
+      final inner = camera.project(Vec3(cosA * 0.64, floorY, sinA * 0.64), size);
+      final outer = camera.project(Vec3(cosA * 0.76, floorY, sinA * 0.76), size);
       if (inner != null && outer != null) {
         canvas.drawLine(inner.screen, outer.screen, tickPaint);
       }
     }
+
+    // Grounded soft contact shadow ellipses projected onto `floorY` for boots/equipment.
+    // Projected along camera-right & camera-forward XZ axes so ellipse area stays 100% yaw-invariant.
+    if (shadowAnchors.isNotEmpty) {
+      var camRightXZ = Vec3(camera.right.x, 0.0, camera.right.z).normalized();
+      if (camRightXZ.lengthSquared < 0.5) camRightXZ = Vec3.unitX;
+      var camFwdXZ = Vec3(camera.forward.x, 0.0, camera.forward.z).normalized();
+      if (camFwdXZ.lengthSquared < 0.5) camFwdXZ = Vec3.unitZ;
+
+      for (final anchor in shadowAnchors) {
+        if (!anchor.isFinite) continue;
+        final heightAbove = math.max(0.0, anchor.y - floorY - 0.12).clamp(0.0, 1.4);
+        final shadowRad = 0.135 + heightAbove * 0.085;
+        final heightAtten = (1.0 - heightAbove * 0.42).clamp(0.32, 1.0);
+
+        final groundPt = Vec3(anchor.x, floorY, anchor.z);
+        final c = camera.project(groundPt, size);
+        final pR = camera.project(groundPt + camRightXZ * shadowRad, size);
+        final pL = camera.project(groundPt - camRightXZ * shadowRad, size);
+        final pF = camera.project(groundPt + camFwdXZ * shadowRad, size);
+        final pB = camera.project(groundPt - camFwdXZ * shadowRad, size);
+        if (c == null || pR == null || pL == null || pF == null || pB == null) {
+          continue;
+        }
+        final sMinX = math.min(math.min(pR.screen.dx, pL.screen.dx), math.min(pF.screen.dx, pB.screen.dx));
+        final sMaxX = math.max(math.max(pR.screen.dx, pL.screen.dx), math.max(pF.screen.dx, pB.screen.dx));
+        final sMinY = math.min(math.min(pR.screen.dy, pL.screen.dy), math.min(pF.screen.dy, pB.screen.dy));
+        final sMaxY = math.max(math.max(pR.screen.dy, pL.screen.dy), math.max(pF.screen.dy, pB.screen.dy));
+        if (sMaxX - sMinX < 2.0 || sMaxY - sMinY < 1.0) continue;
+
+        final shadowRect = Rect.fromLTRB(sMinX, sMinY, sMaxX, sMaxY);
+        final shadowPaint = Paint()
+          ..shader = RadialGradient(
+            colors: [
+              const Color(0xFF04050C).withValues(alpha: 0.68 * heightAtten),
+              const Color(0xFF04050C).withValues(alpha: 0.24 * heightAtten),
+              Colors.transparent,
+            ],
+            stops: const [0.0, 0.55, 1.0],
+          ).createShader(shadowRect);
+        canvas.drawOval(shadowRect, shadowPaint);
+      }
+    }
   }
 
-  /// Renders sorted 3D faces onto [canvas] with batched volumetric neon glow halos
-  /// and optional X-Ray wireframe. Returns front-to-back [HitPolygon3D] list for 3D tap hit testing.
+  /// Renders a 3D motion trajectory arc guide (dashed full-ROM spline, glowing live
+  /// progress trail, tangent-aligned directional chevron, and peak-ROM target ring).
+  static void paintTrajectoryGuide(
+    Canvas canvas,
+    Size size,
+    Camera3D camera, {
+    required List<Vec3> pathPoints,
+    required double repProgress,
+    required bool isConcentric,
+    required Color phaseColor,
+    bool forwardOnConcentric = true,
+    bool isPaused = false,
+  }) {
+    if (size.width <= 0 || size.height <= 0 || pathPoints.length < 2) return;
+    final scale = (size.height / 310.0).clamp(0.65, 1.15);
+
+    // Project all valid 3D samples preserving indices so near-plane clipping never skews repProgress.
+    final projPts = <Offset?>[
+      for (final pt in pathPoints) pt.isFinite ? camera.project(pt, size)?.screen : null,
+    ];
+    var validCount = 0;
+    for (final p in projPts) {
+      if (p != null) validCount++;
+    }
+    if (validCount < 2) return;
+
+    // 1. Translucent dashed full-ROM reference guide.
+    final dashPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.35 * scale
+      ..strokeCap = StrokeCap.round
+      ..color = phaseColor.withValues(alpha: 0.26);
+    for (var i = 0; i < projPts.length - 1; i++) {
+      final a = projPts[i];
+      final b = projPts[i + 1];
+      if (a == null || b == null) continue;
+      final segEnd = Offset.lerp(a, b, 0.62)!;
+      canvas.drawLine(a, segEnd, dashPaint);
+    }
+
+    // Subtle start-ROM dot & peak-ROM target marker ring.
+    if (projPts.first != null) {
+      canvas.drawCircle(
+        projPts.first!,
+        2.1 * scale,
+        Paint()..color = phaseColor.withValues(alpha: 0.36),
+      );
+    }
+    if (projPts.last != null) {
+      canvas.drawCircle(
+        projPts.last!,
+        4.4 * scale,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.35 * scale
+          ..color = phaseColor.withValues(alpha: 0.58),
+      );
+    }
+
+    // 2. Evaluate live progress head & tangent directly in 3D world space before projecting.
+    final clampedRep = (repProgress.isFinite ? repProgress : 0.0).clamp(0.0, 1.0);
+    final scaledIdx = clampedRep * (pathPoints.length - 1);
+    final segIdx = scaledIdx.floor().clamp(0, pathPoints.length - 2);
+    final segFrac = (scaledIdx - segIdx).clamp(0.0, 1.0);
+    final p0 = pathPoints[segIdx];
+    final p1 = pathPoints[segIdx + 1];
+    if (!p0.isFinite || !p1.isFinite) return;
+    final liveWorld = p0.lerp(p1, segFrac);
+    final liveProj = camera.project(liveWorld, size);
+    if (liveProj == null) return;
+    final liveHead = liveProj.screen;
+
+    if (clampedRep > 0.01) {
+      final trailPath = Path();
+      var trailStarted = false;
+      for (var i = 0; i <= segIdx; i++) {
+        final pt = projPts[i];
+        if (pt == null) {
+          trailStarted = false;
+          continue;
+        }
+        if (!trailStarted) {
+          trailPath.moveTo(pt.dx, pt.dy);
+          trailStarted = true;
+        } else {
+          trailPath.lineTo(pt.dx, pt.dy);
+        }
+      }
+      if (trailStarted) {
+        trailPath.lineTo(liveHead.dx, liveHead.dy);
+
+        // Soft translucent outer glow stroke (zero extra MaskFilter.blur cost).
+        canvas.drawPath(
+          trailPath,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 4.4 * scale
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..color = phaseColor.withValues(alpha: 0.20),
+        );
+        canvas.drawPath(
+          trailPath,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0 * scale
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..color = Color.lerp(phaseColor, Colors.white, 0.35)!.withValues(alpha: 0.88),
+        );
+      }
+    }
+
+    // 3. Isometric pause beacon OR tangent-aligned 3D directional chevron.
+    final coreColor = Color.lerp(phaseColor, Colors.white, 0.55)!.withValues(alpha: 0.95);
+    if (isPaused) {
+      canvas.drawCircle(
+        liveHead,
+        6.2 * scale,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6 * scale
+          ..color = phaseColor.withValues(alpha: 0.52),
+      );
+      canvas.drawCircle(liveHead, 3.0 * scale, Paint()..color = coreColor);
+      return;
+    }
+
+    final pPrev = projPts[segIdx];
+    final pNext = projPts[segIdx + 1];
+    var tangent = (pPrev != null && pNext != null) ? (pNext - pPrev) : Offset.zero;
+    if (tangent.distanceSquared < 2.25) {
+      final winA = projPts[math.max(0, segIdx - 1)];
+      final winB = projPts[math.min(projPts.length - 1, segIdx + 2)];
+      if (winA != null && winB != null) {
+        tangent = winB - winA;
+      }
+    }
+
+    final movingForward = forwardOnConcentric ? isConcentric : !isConcentric;
+    if (!movingForward) {
+      tangent = Offset(-tangent.dx, -tangent.dy);
+    }
+
+    if (tangent.distanceSquared >= 2.25) {
+      final invLen = 1.0 / tangent.distance;
+      final tx = tangent.dx * invLen;
+      final ty = tangent.dy * invLen;
+      final px = -ty;
+      final py = tx;
+      final armLen = 6.8 * scale;
+      final spread = 4.2 * scale;
+      final tip = Offset(liveHead.dx + tx * 2.2 * scale, liveHead.dy + ty * 2.2 * scale);
+      final wingL = Offset(tip.dx - tx * armLen + px * spread, tip.dy - ty * armLen + py * spread);
+      final wingR = Offset(tip.dx - tx * armLen - px * spread, tip.dy - ty * armLen - py * spread);
+
+      final chevPath = Path()
+        ..moveTo(wingL.dx, wingL.dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo(wingR.dx, wingR.dy);
+      canvas.drawPath(
+        chevPath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.8 * scale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..color = phaseColor.withValues(alpha: 0.30),
+      );
+      canvas.drawPath(
+        chevPath,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.85 * scale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..color = coreColor,
+      );
+    } else {
+      canvas.drawCircle(liveHead, 3.2 * scale, Paint()..color = coreColor);
+    }
+  }
+
+  /// Renders sorted 3D faces onto [canvas] with capped volumetric neon glow halos,
+  /// occlusion-aware batched 3D muscle-fiber striations, grazing rims, and 3-path X-Ray hierarchy.
+  /// Returns front-to-back [HitPolygon3D] list for 3D tap hit testing.
   List<HitPolygon3D> paintFaces(
     Canvas canvas,
     Size size,
@@ -928,103 +1304,377 @@ class Renderer3D {
     bool xrayMode = false,
     Color wireColor = const Color(0xFF00D9FF),
   }) {
-    // Batch halo polygons by quantized (RGB, intensity bucket) so MaskFilter.blur executes
-    // only once per unique neon color (~1-6 calls/frame) instead of once per face (~360 calls/frame).
-    final outerHaloBatches = <int, ({Color color, Path path})>{};
-    final surfaceBloomBatches = <int, ({Color color, Path path})>{};
+    // Batch halo polygons by RGB (capped to <=4 Pass-1 halos + <=2 Pass-3 blooms = <=6 GPU blur passes).
+    // Selected muscles carry priority so they are never evicted in worst-case 7-tier Ranks mode.
+    final outerHaloBatches =
+        <int, ({Color color, double maxInten, bool hasSelected, Path path})>{};
+    final surfaceBloomBatches =
+        <int, ({Color color, double maxInten, bool hasSelected, Path path})>{};
 
     for (final pf in sortedFaces) {
-      if (!pf.face.castHalo) continue;
+      if (!pf.face.castHalo && !pf.face.isSelected) continue;
       final inten = pf.face.emissiveIntensity;
-      if (!inten.isFinite || inten < 0.35) continue;
+      if (!inten.isFinite || (!pf.face.isSelected && inten < 0.45)) continue;
 
       final rgb = pf.face.emissiveColor.toARGB32() & 0x00FFFFFF;
-      final bucket = ((inten * 5).round().clamp(1, 5));
-      final key = (rgb << 4) | bucket;
-
       final outerAlpha = (inten * 0.30).clamp(0.0, 0.34);
-      final outerEntry = outerHaloBatches.putIfAbsent(
-        key,
-        () => (
+      final existingOuter = outerHaloBatches[rgb];
+      if (existingOuter == null) {
+        final p = Path();
+        _addPolygonToPath(p, pf.screenPoints);
+        outerHaloBatches[rgb] = (
           color: pf.face.emissiveColor.withValues(alpha: outerAlpha),
-          path: Path(),
-        ),
-      );
-      _addPolygonToPath(outerEntry.path, pf.screenPoints);
-
-      // High-intensity / selected muscles also receive a subtle post-fill volumetric bloom
-      // so torso muscles (CHEST, ABS, BACK, LATS) cast neon light onto adjacent obsidian surfaces.
-      if (inten >= 0.55) {
-        final bloomAlpha = ((inten - 0.35) * 0.28).clamp(0.0, 0.22);
-        final bloomEntry = surfaceBloomBatches.putIfAbsent(
-          key,
-          () => (
-            color: pf.face.emissiveColor.withValues(alpha: bloomAlpha),
-            path: Path(),
-          ),
+          maxInten: inten,
+          hasSelected: pf.face.isSelected,
+          path: p,
         );
-        _addPolygonToPath(bloomEntry.path, pf.screenPoints);
+      } else {
+        _addPolygonToPath(existingOuter.path, pf.screenPoints);
+        final nextSel = existingOuter.hasSelected || pf.face.isSelected;
+        if (inten > existingOuter.maxInten || nextSel != existingOuter.hasSelected) {
+          outerHaloBatches[rgb] = (
+            color: inten > existingOuter.maxInten
+                ? pf.face.emissiveColor.withValues(alpha: outerAlpha)
+                : existingOuter.color,
+            maxInten: math.max(inten, existingOuter.maxInten),
+            hasSelected: nextSel,
+            path: existingOuter.path,
+          );
+        }
+      }
+
+      // Pass 3 volumetric bloom strictly reserved for high-intensity (>= 0.78) or selected muscles.
+      if (inten >= 0.78 || pf.face.isSelected) {
+        final bloomAlpha = ((inten - 0.42) * 0.34).clamp(0.08, 0.22);
+        final existingBloom = surfaceBloomBatches[rgb];
+        if (existingBloom == null) {
+          final p = Path();
+          _addPolygonToPath(p, pf.screenPoints);
+          surfaceBloomBatches[rgb] = (
+            color: pf.face.emissiveColor.withValues(alpha: bloomAlpha),
+            maxInten: inten,
+            hasSelected: pf.face.isSelected,
+            path: p,
+          );
+        } else {
+          _addPolygonToPath(existingBloom.path, pf.screenPoints);
+          final nextSel = existingBloom.hasSelected || pf.face.isSelected;
+          if (inten > existingBloom.maxInten || nextSel != existingBloom.hasSelected) {
+            surfaceBloomBatches[rgb] = (
+              color: inten > existingBloom.maxInten
+                  ? pf.face.emissiveColor.withValues(alpha: bloomAlpha)
+                  : existingBloom.color,
+              maxInten: math.max(inten, existingBloom.maxInten),
+              hasSelected: nextSel,
+              path: existingBloom.path,
+            );
+          }
+        }
       }
     }
 
-    // Pass 1: Batched soft outer neon silhouette halo behind the mannequin.
+    // Pass 1: Capped batched soft outer neon silhouette halo behind the mannequin (max 4 blur calls).
     if (outerHaloBatches.isNotEmpty) {
+      final outerList = outerHaloBatches.values.toList(growable: false);
+      if (outerList.length > 4) {
+        outerList.sort((a, b) {
+          if (a.hasSelected != b.hasSelected) return a.hasSelected ? -1 : 1;
+          return b.maxInten.compareTo(a.maxInten);
+        });
+      }
+      final limit = math.min(outerList.length, 4);
       final haloPaint = Paint()
         ..style = PaintingStyle.fill
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10);
-      for (final entry in outerHaloBatches.values) {
-        haloPaint.color = entry.color;
-        canvas.drawPath(entry.path, haloPaint);
+      for (var i = 0; i < limit; i++) {
+        haloPaint.color = outerList[i].color;
+        canvas.drawPath(outerList[i].path, haloPaint);
       }
     }
 
-    // Pass 2: Shaded solid faces + anti-seam hairline + optional X-Ray holographic wireframe.
+    // Pass 2: Shaded solid faces + anti-seam hairline + grazing rims + batched striations / 3-path X-Ray.
     final fillPaint = Paint()..style = PaintingStyle.fill;
     final seamPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.55
       ..strokeJoin = StrokeJoin.round;
-    final wirePaint = Paint()
+    final rimWirePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.85
       ..strokeJoin = StrokeJoin.round;
 
-    for (final pf in sortedFaces) {
+    // 3-path flagship X-Ray accumulators (used only when xrayMode == true).
+    Path? xrayBackGhostPath;
+    Path? xrayFrontHoloPath;
+    Map<int, ({Color color, Path path})>? xrayActivePaths;
+    if (xrayMode) {
+      xrayBackGhostPath = Path();
+      xrayFrontHoloPath = Path();
+      xrayActivePaths = <int, ({Color color, Path path})>{};
+    }
+
+    // Precompute compact 2D AABBs once for solid-mode occlusion-aware striation culling.
+    Float64List? faceBounds;
+    if (!xrayMode && sortedFaces.isNotEmpty) {
+      faceBounds = _computeFaceBounds(sortedFaces);
+    }
+
+    // Batched 3D muscle-fiber striation accumulators (max 3 Paths by emissive color).
+    final striationBatches = <int, ({Color color, Path path})>{};
+    Path? striationOverflowPath;
+
+    for (var i = 0; i < sortedFaces.length; i++) {
+      final pf = sortedFaces[i];
       final path = _polygonPath(pf.screenPoints);
       fillPaint.color = pf.shadedColor;
       canvas.drawPath(path, fillPaint);
 
       if (xrayMode) {
-        final isActive = pf.face.muscleGroup != null && pf.face.emissiveIntensity > 0.2;
-        wirePaint.color = isActive
-            ? pf.face.emissiveColor.withValues(alpha: 0.85)
-            : wireColor.withValues(alpha: 0.36);
-        canvas.drawPath(path, wirePaint);
+        final isActive = pf.face.muscleGroup != null && pf.face.emissiveIntensity > 0.15;
+        if (pf.isBackfacing) {
+          _addPolygonToPath(xrayBackGhostPath!, pf.screenPoints);
+        } else if (isActive) {
+          final rgb = pf.face.emissiveColor.toARGB32() & 0x00FFFFFF;
+          final entry = xrayActivePaths!.putIfAbsent(
+            rgb,
+            () => (
+              color: pf.face.emissiveColor.withValues(alpha: 0.92),
+              path: Path(),
+            ),
+          );
+          _addPolygonToPath(entry.path, pf.screenPoints);
+        } else {
+          _addPolygonToPath(xrayFrontHoloPath!, pf.screenPoints);
+        }
       } else {
         // Hairline stroke in same shaded tone eliminates sub-pixel polygon seam cracks.
         seamPaint.color = pf.shadedColor;
         canvas.drawPath(path, seamPaint);
 
-        // Crisp neon rim contour on strongly highlighted / selected muscle facets.
-        if (pf.face.castHalo && pf.face.emissiveIntensity >= 0.72) {
-          wirePaint.color = pf.face.emissiveColor.withValues(alpha: 0.34);
-          canvas.drawPath(path, wirePaint);
+        // Grazing-edge neon rim ONLY on silhouette-grazing active facets (ndotv < 0.40),
+        // preventing harsh wireframe lines across front-facing muscle interiors.
+        if (pf.face.castHalo && pf.face.emissiveIntensity >= 0.72 && pf.ndotv < 0.40) {
+          rimWirePaint.color = pf.face.emissiveColor.withValues(alpha: 0.38);
+          canvas.drawPath(path, rimWirePaint);
+        }
+
+        // Occlusion-aware batched 3D muscle-fiber striations across active front-facing quads.
+        if (pf.face.muscleGroup != null &&
+            pf.face.emissiveIntensity >= 0.35 &&
+            pf.screenPoints.length == 4 &&
+            pf.face.vertices.length == 4 &&
+            pf.ndotv > 0.25) {
+          final rgb = pf.face.emissiveColor.toARGB32() & 0x00FFFFFF;
+          Path targetPath;
+          final existing = striationBatches[rgb];
+          if (existing != null) {
+            targetPath = existing.path;
+          } else if (striationBatches.length < 2) {
+            final p = Path();
+            final tint = Color.lerp(pf.face.emissiveColor, Colors.white, 0.45)!
+                .withValues(alpha: 0.28);
+            striationBatches[rgb] = (color: tint, path: p);
+            targetPath = p;
+          } else {
+            targetPath = (striationOverflowPath ??= Path());
+          }
+          _addQuadStriations(
+            targetPath,
+            pf.screenPoints,
+            pf.face.vertices,
+            sortedFaces: sortedFaces,
+            faceBounds: faceBounds!,
+            faceIndex: i,
+          );
         }
       }
     }
 
-    // Pass 3: Batched volumetric outer-edge neon bloom over adjacent dark obsidian surfaces.
+    if (xrayMode) {
+      // 3-path X-Ray depth hierarchy: back ghost -> front holo -> active muscle highlight.
+      canvas.drawPath(
+        xrayBackGhostPath!,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.55
+          ..strokeJoin = StrokeJoin.round
+          ..color = wireColor.withValues(alpha: 0.13),
+      );
+      canvas.drawPath(
+        xrayFrontHoloPath!,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.85
+          ..strokeJoin = StrokeJoin.round
+          ..color = wireColor.withValues(alpha: 0.44),
+      );
+      final activePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.05
+        ..strokeJoin = StrokeJoin.round;
+      for (final entry in xrayActivePaths!.values) {
+        activePaint.color = entry.color;
+        canvas.drawPath(entry.path, activePaint);
+      }
+    } else {
+      // Draw 1–3 batched 3D muscle-fiber striation Paths (zero Z-bleed over foreground geometry).
+      if (striationBatches.isNotEmpty || striationOverflowPath != null) {
+        final striationPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.75
+          ..strokeCap = StrokeCap.round;
+        for (final entry in striationBatches.values) {
+          striationPaint.color = entry.color;
+          canvas.drawPath(entry.path, striationPaint);
+        }
+        if (striationOverflowPath != null) {
+          striationPaint.color = Colors.white.withValues(alpha: 0.24);
+          canvas.drawPath(striationOverflowPath, striationPaint);
+        }
+      }
+    }
+
+    // Pass 3: Capped batched volumetric outer-edge neon bloom (max 2 blur calls).
     if (surfaceBloomBatches.isNotEmpty) {
+      final bloomList = surfaceBloomBatches.values.toList(growable: false);
+      if (bloomList.length > 2) {
+        bloomList.sort((a, b) {
+          if (a.hasSelected != b.hasSelected) return a.hasSelected ? -1 : 1;
+          return b.maxInten.compareTo(a.maxInten);
+        });
+      }
+      final limit = math.min(bloomList.length, 2);
       final bloomPaint = Paint()
         ..style = PaintingStyle.fill
         ..maskFilter = const MaskFilter.blur(BlurStyle.outer, 7);
-      for (final entry in surfaceBloomBatches.values) {
-        bloomPaint.color = entry.color;
-        canvas.drawPath(entry.path, bloomPaint);
+      for (var i = 0; i < limit; i++) {
+        bloomPaint.color = bloomList[i].color;
+        canvas.drawPath(bloomList[i].path, bloomPaint);
       }
     }
 
     return extractHitPolygons(sortedFaces);
+  }
+
+  static Float64List _computeFaceBounds(List<ProjectedFace3D> faces) {
+    final bounds = Float64List(faces.length * 4);
+    for (var i = 0; i < faces.length; i++) {
+      final pts = faces[i].screenPoints;
+      var minX = pts[0].dx;
+      var maxX = pts[0].dx;
+      var minY = pts[0].dy;
+      var maxY = pts[0].dy;
+      for (var k = 1; k < pts.length; k++) {
+        final p = pts[k];
+        if (p.dx < minX) minX = p.dx;
+        if (p.dx > maxX) maxX = p.dx;
+        if (p.dy < minY) minY = p.dy;
+        if (p.dy > maxY) maxY = p.dy;
+      }
+      final base = i * 4;
+      bounds[base] = minX;
+      bounds[base + 1] = minY;
+      bounds[base + 2] = maxX;
+      bounds[base + 3] = maxY;
+    }
+    return bounds;
+  }
+
+  static bool _pointInScreenPoly(double px, double py, List<Offset> pts) {
+    var inside = false;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      final pi = pts[i];
+      final pj = pts[j];
+      if ((pi.dy > py) != (pj.dy > py)) {
+        final denom = pj.dy - pi.dy;
+        if (denom.abs() > 1e-12 &&
+            px < (pj.dx - pi.dx) * (py - pi.dy) / denom + pi.dx) {
+          inside = !inside;
+        }
+      }
+    }
+    return inside;
+  }
+
+  static bool _isOccludedByCloserFace(
+    double px,
+    double py,
+    List<ProjectedFace3D> sortedFaces,
+    Float64List faceBounds,
+    int faceIndex,
+  ) {
+    final n = sortedFaces.length;
+    for (var j = faceIndex + 1; j < n; j++) {
+      final b = j * 4;
+      if (px < faceBounds[b] ||
+          px > faceBounds[b + 2] ||
+          py < faceBounds[b + 1] ||
+          py > faceBounds[b + 3]) {
+        continue;
+      }
+      if (_pointInScreenPoly(px, py, sortedFaces[j].screenPoints)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Appends 2 inner muscle-fiber striation strokes inset 12% from quad edges along the
+  /// quad's camera-invariant 3D longitudinal axis, skipping segments occluded by closer faces.
+  static void _addQuadStriations(
+    Path path,
+    List<Offset> pts,
+    List<Vec3> worldVerts, {
+    required List<ProjectedFace3D> sortedFaces,
+    required Float64List faceBounds,
+    required int faceIndex,
+  }) {
+    final p0 = pts[0];
+    final p1 = pts[1];
+    final p2 = pts[2];
+    final p3 = pts[3];
+
+    final screenSpanASq = ((p1 - p0).distanceSquared + (p2 - p3).distanceSquared) * 0.5;
+    final screenSpanBSq = ((p3 - p0).distanceSquared + (p2 - p1).distanceSquared) * 0.5;
+    if (math.max(screenSpanASq, screenSpanBSq) < 25.0) return;
+
+    // Determine dominant fiber axis in 3D world space so striations never snap 90° during orbit.
+    final wSpanASq =
+        (worldVerts[1] - worldVerts[0]).lengthSquared + (worldVerts[2] - worldVerts[3]).lengthSquared;
+    final wSpanBSq =
+        (worldVerts[3] - worldVerts[0]).lengthSquared + (worldVerts[2] - worldVerts[1]).lengthSquared;
+    final alongB = wSpanBSq >= wSpanASq;
+
+    Offset bilerp(double u, double v) {
+      final tx = p0.dx + (p1.dx - p0.dx) * u;
+      final ty = p0.dy + (p1.dy - p0.dy) * u;
+      final bx = p3.dx + (p2.dx - p3.dx) * u;
+      final by = p3.dy + (p2.dy - p3.dy) * u;
+      return Offset(tx + (bx - tx) * v, ty + (by - ty) * v);
+    }
+
+    const lanes = [0.34, 0.66];
+    const insetLo = 0.12;
+    const insetHi = 0.88;
+    for (final lane in lanes) {
+      final a = alongB ? bilerp(lane, insetLo) : bilerp(insetLo, lane);
+      final b = alongB ? bilerp(lane, insetHi) : bilerp(insetHi, lane);
+      final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+      final occA = _isOccludedByCloserFace(a.dx, a.dy, sortedFaces, faceBounds, faceIndex);
+      final occM = _isOccludedByCloserFace(mid.dx, mid.dy, sortedFaces, faceBounds, faceIndex);
+      final occB = _isOccludedByCloserFace(b.dx, b.dy, sortedFaces, faceBounds, faceIndex);
+      if (occA && occM && occB) continue;
+      if (!occA && !occM && !occB) {
+        path.moveTo(a.dx, a.dy);
+        path.lineTo(b.dx, b.dy);
+      } else if (!occA && !occM) {
+        path.moveTo(a.dx, a.dy);
+        path.lineTo(mid.dx, mid.dy);
+      } else if (!occM && !occB) {
+        path.moveTo(mid.dx, mid.dy);
+        path.lineTo(b.dx, b.dy);
+      }
+    }
   }
 
   static void _addPolygonToPath(Path path, List<Offset> pts) {

@@ -7,6 +7,7 @@ import '../../features/anatomy3d/anatomy3d.dart';
 import '../../models/program.dart';
 import '../../providers/program_provider.dart';
 import '../../providers/progress_provider.dart';
+import '../../providers/routine_provider.dart';
 import '../../repositories/api_client.dart';
 import '../../repositories/program_repository.dart';
 import '../../widgets/ui/ui.dart';
@@ -102,7 +103,9 @@ class _MesocyclePlannerScreenState
       }
       ref.invalidate(activeProgramProvider);
       ref.invalidate(programsProvider);
+      ref.invalidate(programDetailProvider(program.id));
       ref.invalidate(progressProvider);
+      ref.invalidate(leagueProvider);
       AppTheme.celebrate();
       final xp = updated.xpAwarded ?? 30;
       final msg = updated.isCompleted && xp >= 200
@@ -119,8 +122,8 @@ class _MesocyclePlannerScreenState
     }
   }
 
-  void _startDayWorkout(ProgramDay day) {
-    AppTheme.impact();
+  void _startDayWorkout(ProgramDay day, {bool withHaptic = false}) {
+    if (withHaptic) AppTheme.impact();
     final router = GoRouter.maybeOf(context);
     if (router == null) return;
     if (day.routineId != null) {
@@ -144,6 +147,7 @@ class _MesocyclePlannerScreenState
     if (created == null || !mounted) return;
     ref.invalidate(activeProgramProvider);
     ref.invalidate(programsProvider);
+    ref.invalidate(myRoutinesProvider);
     setState(() {
       _selectedWeekProgramId = created.id;
       _selectedWeek = created.currentWeek;
@@ -191,6 +195,7 @@ class _MesocyclePlannerScreenState
       }
       ref.invalidate(activeProgramProvider);
       ref.invalidate(programsProvider);
+      ref.invalidate(programDetailProvider(program.id));
       messenger.showSnackBar(
         SnackBar(content: Text('Mesociclo "${program.name}" eliminado')),
       );
@@ -1040,7 +1045,7 @@ class _MesocyclePlannerScreenState
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: () => _startDayWorkout(day),
+                  onPressed: () => _startDayWorkout(day, withHaptic: true),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -1178,12 +1183,11 @@ class _MesocyclePlannerScreenState
                   ],
                 ),
                 const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: LinearProgressIndicator(
-                    value: p.progress,
-                    minHeight: 5,
-                  ),
+                AnimatedProgressBar(
+                  value: p.progress,
+                  height: 6,
+                  gradient: p.isCompleted ? AppTheme.successGradient : brand.brandGradient,
+                  trackColor: AppTheme.surface,
                 ),
               ],
             ),

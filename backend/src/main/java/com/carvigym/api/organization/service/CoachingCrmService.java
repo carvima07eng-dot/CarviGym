@@ -142,9 +142,15 @@ public class CoachingCrmService {
             for (Object[] row : noteRepository.countPinnedByClients(orgId, clientIds)) {
                 pinnedNotesMap.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
             }
-            for (DailyWellnessLog w : wellnessLogRepository.findByUserIdInAndWellbeingCheckInLoggedTrueAndLogDateBetween(
-                    clientIds, today, today)) {
-                todayReadinessMap.put(w.getUser().getId(), WellnessService.computeReadinessScore(w));
+            List<Long> wellnessConsentedIds = clients.stream()
+                    .filter(c -> Boolean.TRUE.equals(c.getShareWellnessAggregate()))
+                    .map(c -> c.getUser().getId())
+                    .toList();
+            if (!wellnessConsentedIds.isEmpty()) {
+                for (DailyWellnessLog w : wellnessLogRepository.findByUserIdInAndWellbeingCheckInLoggedTrueAndLogDateBetween(
+                        wellnessConsentedIds, today, today)) {
+                    todayReadinessMap.put(w.getUser().getId(), WellnessService.computeReadinessScore(w));
+                }
             }
             for (Routine r : routineRepository.findByCreatorIdsAndAssignedByOrgIdOrderByAssignedAtDesc(clientIds, orgId)) {
                 latestAssignedRoutineByClient.putIfAbsent(r.getCreator().getId(), r.getName());
@@ -300,12 +306,15 @@ public class CoachingCrmService {
                 .toList();
 
         List<PersonalRecordDTO> prs = statsService.getPersonalRecords(clientUserId).stream().limit(10).toList();
-        RecoveryDTO recovery = recoveryService.getRecovery(clientUserId);
+        boolean wellnessConsent = Boolean.TRUE.equals(client.getShareWellnessAggregate());
+        RecoveryDTO recovery = recoveryService.getRecovery(clientUserId, wellnessConsent);
 
-        List<DailyWellnessDTO> wellness7d = wellnessLogRepository
-                .findByUserIdAndLogDateBetweenOrderByLogDateAsc(clientUserId, today.minusDays(6), today).stream()
-                .map(WellnessService::toDTO)
-                .toList();
+        List<DailyWellnessDTO> wellness7d = wellnessConsent
+                ? wellnessLogRepository
+                        .findByUserIdAndLogDateBetweenOrderByLogDateAsc(clientUserId, today.minusDays(6), today).stream()
+                        .map(WellnessService::toDTO)
+                        .toList()
+                : List.of();
 
         List<ClientDossierDTO.AssignedRoutineAdherenceDTO> assignedRoutines =
                 buildAssignedRoutineAdherence(clientUserId, orgId, today);
@@ -342,7 +351,7 @@ public class CoachingCrmService {
                 .goalTargetDate(client.getGoalTargetDate())
                 .lastCoachCheckinAt(client.getLastCoachCheckinAt())
                 .currentStreak(streak.getCurrentStreak())
-                .wellnessConsentGranted(Boolean.TRUE.equals(client.getShareWellnessAggregate()))
+                .wellnessConsentGranted(wellnessConsent)
                 .recentWorkouts(recentWorkouts)
                 .personalRecords(prs)
                 .recovery(recovery)
@@ -822,6 +831,7 @@ public class CoachingCrmService {
                 .totalSets(w.getSets().size())
                 .exerciseCount(exerciseCount)
                 .routineId(w.getRoutine() != null ? w.getRoutine().getId() : null)
+                .routineName(w.getRoutine() != null ? w.getRoutine().getName() : null)
                 .build();
     }
 

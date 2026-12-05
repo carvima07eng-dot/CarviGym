@@ -13,7 +13,7 @@
 
     <groupId>com.carvigym</groupId>
     <artifactId>carvigym-api</artifactId>
-    <version>1.0.0</version>
+    <version>3.0.0</version>
     <name>CarviGym API</name>
     <description>CarviGym - Fitness Training &amp; Social Platform</description>
 
@@ -89,6 +89,13 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>2.5.0</version>
+        </dependency>
+
+        <!-- ISO/IEC 18004 QR Code Encoder -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.5.3</version>
         </dependency>
 
         <!-- Lombok -->

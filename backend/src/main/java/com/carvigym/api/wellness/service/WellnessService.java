@@ -118,7 +118,10 @@ public class WellnessService {
             }
         }
         if (req.getSteps() != null) log.setSteps(req.getSteps());
-        if (req.getNotes() != null) log.setNotes(req.getNotes().trim());
+        if (req.getNotes() != null) {
+            String trimmed = req.getNotes().trim();
+            log.setNotes(trimmed.isEmpty() ? null : trimmed);
+        }
         log.setUpdatedAt(LocalDateTime.now());
         logRepository.save(log);
 
@@ -193,9 +196,18 @@ public class WellnessService {
      */
     @Transactional
     public void syncTodayWeightFromMeasurement(User user, Double weightKg) {
-        if (weightKg == null || !Double.isFinite(weightKg)) return;
-        LocalDate today = LocalDate.now();
-        DailyWellnessLog log = getOrCreateLog(user, today);
+        syncWeightFromMeasurement(user, LocalDate.now(), weightKg);
+    }
+
+    /**
+     * Syncs body weight from a body measurement entry into the matching DailyWellnessLog date
+     * (supporting cross-midnight timezone drift across today +/- 1 day) without fabricating
+     * fake sleep, wellbeing check-ins, or meals.
+     */
+    @Transactional
+    public void syncWeightFromMeasurement(User user, LocalDate date, Double weightKg) {
+        if (date == null || weightKg == null || !Double.isFinite(weightKg)) return;
+        DailyWellnessLog log = getOrCreateLog(user, date);
         Double prev = log.getBodyWeightKg();
         log.setBodyWeightKg(weightKg);
         if (prev == null || Math.abs(prev - weightKg) >= 0.05) {

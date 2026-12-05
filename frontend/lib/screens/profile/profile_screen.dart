@@ -34,68 +34,96 @@ class ProfileScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(myProfileProvider);
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
       body: profile.when(
-        loading: () => const SkeletonList(),
-        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myProfileProvider)),
-        data: (user) => RefreshIndicator(
-          onRefresh: () async {
-            await Future.wait([
-              ref.refresh(myProfileProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(personalRecordsProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(progressProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(streakProvider.future).then<void>((_) {}, onError: (_) {}),
-              ref.refresh(myOrganizationsProvider.future).then<void>((_) {}, onError: (_) {}),
-            ]);
-          },
-          child: ResponsiveContainer(
-            maxWidth: 960,
-            child: ListView(padding: EdgeInsets.zero, children: [
-              _ProfileHeader(user: user),
-              Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 120), child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const _BestRankCard(),
-                  const _Group('Experiencias CarviGym'),
-                  _item(context, brand, Icons.business_center_rounded, 'CarviGym Clubs & Empresas B2B', '/club'),
-                  _item(context, brand, Icons.restaurant_rounded, 'Nutrición, Agua y Bienestar', '/wellness'),
-                  _item(context, brand, Icons.auto_awesome_rounded, 'Mi Carta Holográfica 3D', '/card'),
-                  _item(context, brand, Icons.videocam_rounded, 'Spotter IA por Cámara y Voz', '/form-scanner'),
-                  _item(context, brand, Icons.whatshot_rounded, 'Boss Fight Semanal', '/boss'),
-                  const _Group('Actividad'),
-                  _item(context, brand, Icons.history_rounded, 'Historial de entrenos', '/history'),
-                  _item(context, brand, Icons.insights_rounded, 'Estadísticas', '/stats'),
-                  _item(context, brand, Icons.workspace_premium_rounded, 'Logros e insignias', '/badges'),
-                  _item(context, brand, Icons.flag_rounded, 'Desafíos', '/challenges'),
-                  _item(context, brand, Icons.list_alt_rounded, 'Mis rutinas', '/routines'),
-                  _item(context, brand, Icons.menu_book_rounded, 'Ejercicios y progresión', '/exercises'),
-                  const _Group('Social'),
-                  _item(context, brand, Icons.people_alt_rounded, 'Amigos', '/friends'),
-                  _item(context, brand, Icons.chat_bubble_rounded, 'Mensajes', '/conversations'),
-                  const _Group('Ajustes'),
-                  _item(context, brand, Icons.edit_rounded, 'Editar perfil', '/profile/edit'),
-                  _item(context, brand, Icons.tune_rounded, 'Cambiar objetivos', '/setup'),
-                  _action(brand, Icons.school_rounded, 'Ver tutorial', () => context.push('/tutorial')),
-                  LocalServer.isSupported
-                    ? _action(brand, Icons.phone_android_rounded, 'Conectar el móvil',
-                        () => showServerSettingsDialog(context))
-                    : _action(brand, Icons.dns_rounded, 'Servidor', () => showServerSettingsDialog(context)),
-                  _action(brand, Icons.logout_rounded, 'Cerrar sesión', () async {
-                    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-                      title: const Text('¿Cerrar sesión?'),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-                        ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cerrar sesión')),
-                      ],
-                    ));
-                    if (ok == true && context.mounted) await ref.read(authStateProvider.notifier).logout();
-                  }, danger: true),
-                ].animate(interval: 30.ms).fadeIn(duration: 250.ms),
-              )),
-            ]),
-          ),
+        loading: () => const ResponsiveContainer(
+          maxWidth: 960,
+          child: _ProfileSkeleton(),
         ),
+        error: (e, _) => ErrorState(apiErrorMessage(e), onRetry: () => ref.invalidate(myProfileProvider)),
+        data: (user) {
+          final menuItems = <Widget>[
+            const _BestRankCard(),
+            const _Group('Experiencias CarviGym'),
+            _item(context, brand, Icons.view_in_ar_rounded, 'Estudio 3D', '/anatomy'),
+            _item(context, brand, Icons.calendar_month_rounded, 'Mesociclo IA', '/programs'),
+            _item(context, brand, Icons.auto_awesome_rounded, 'Coach IA', '/coach'),
+            _item(context, brand, Icons.business_center_rounded, 'CarviGym Clubs & Empresas B2B', '/club'),
+            _item(context, brand, Icons.restaurant_rounded, 'Nutrición, Agua y Bienestar', '/wellness'),
+            _item(context, brand, Icons.style_rounded, 'Mi Carta Holográfica 3D', '/card'),
+            _item(context, brand, Icons.videocam_rounded, 'Spotter IA por Cámara y Voz', '/form-scanner'),
+            _item(context, brand, Icons.whatshot_rounded, 'Boss Fight Semanal', '/boss'),
+            const _Group('Actividad'),
+            _item(context, brand, Icons.history_rounded, 'Historial de entrenos', '/history'),
+            _item(context, brand, Icons.insights_rounded, 'Estadísticas', '/stats'),
+            _item(context, brand, Icons.workspace_premium_rounded, 'Logros e insignias', '/badges'),
+            _item(context, brand, Icons.flag_rounded, 'Desafíos', '/challenges'),
+            _item(context, brand, Icons.list_alt_rounded, 'Mis rutinas', '/routines'),
+            _item(context, brand, Icons.menu_book_rounded, 'Ejercicios y progresión', '/exercises'),
+            const _Group('Social'),
+            _item(context, brand, Icons.people_alt_rounded, 'Amigos', '/friends'),
+            _item(context, brand, Icons.chat_bubble_rounded, 'Mensajes', '/conversations'),
+            const _Group('Ajustes'),
+            _item(context, brand, Icons.edit_rounded, 'Editar perfil', '/profile/edit'),
+            _item(context, brand, Icons.tune_rounded, 'Cambiar objetivos', '/setup'),
+            _action(brand, Icons.school_rounded, 'Ver tutorial', () => context.push('/tutorial')),
+            LocalServer.isSupported
+                ? _action(brand, Icons.phone_android_rounded, 'Conectar el móvil',
+                    () => showServerSettingsDialog(context))
+                : _action(brand, Icons.dns_rounded, 'Servidor', () => showServerSettingsDialog(context)),
+            _action(brand, Icons.logout_rounded, 'Cerrar sesión', () async {
+              final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+                title: const Text('¿Cerrar sesión?'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.error,
+                      foregroundColor: pickOnColor(AppTheme.error),
+                    ),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Cerrar sesión'),
+                  ),
+                ],
+              ));
+              if (ok == true && context.mounted) await ref.read(authStateProvider.notifier).logout();
+            }, danger: true),
+          ];
+
+          return RefreshIndicator(
+            color: brand.primary,
+            backgroundColor: AppTheme.card,
+            onRefresh: () async {
+              await Future.wait([
+                ref.refresh(myProfileProvider.future).then<void>((_) {}, onError: (_) {}),
+                ref.refresh(myRanksProvider.future).then<void>((_) {}, onError: (_) {}),
+                ref.refresh(personalRecordsProvider.future).then<void>((_) {}, onError: (_) {}),
+                ref.refresh(progressProvider.future).then<void>((_) {}, onError: (_) {}),
+                ref.refresh(streakProvider.future).then<void>((_) {}, onError: (_) {}),
+                ref.refresh(myOrganizationsProvider.future).then<void>((_) {}, onError: (_) {}),
+              ]);
+            },
+            child: ResponsiveContainer(
+              maxWidth: 960,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.zero,
+                children: [
+                _ProfileHeader(user: user),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 120),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: disableAnimations
+                        ? menuItems
+                        : menuItems.animate(interval: 30.ms).fadeIn(duration: 250.ms),
+                  ),
+                ),
+              ]),
+            ),
+          );
+        },
       ),
     );
   }
@@ -109,11 +137,89 @@ class ProfileScreen extends ConsumerWidget {
     child: Row(children: [
       Icon(icon, color: danger ? AppTheme.error : brand.primary, size: 22),
       const SizedBox(width: 14),
-      Expanded(child: Text(title, style: TextStyle(fontWeight: FontWeight.w600,
-        color: danger ? AppTheme.error : AppTheme.textPrimary))),
+      Expanded(
+        child: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: danger ? AppTheme.error : AppTheme.textPrimary,
+          ),
+        ),
+      ),
       if (!danger) const Icon(Icons.chevron_right_rounded, color: AppTheme.textMuted),
     ]),
   );
+}
+
+class _ProfileSkeleton extends StatelessWidget {
+  const _ProfileSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final topPad = MediaQuery.of(context).padding.top;
+    return Semantics(
+      label: 'Cargando perfil',
+      child: ExcludeSemantics(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(20, topPad + 20, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Center(child: ShimmerBox.circle(size: 98)),
+              const SizedBox(height: 14),
+              const Center(child: ShimmerBox(width: 170, height: 26, radius: 8)),
+              const SizedBox(height: 8),
+              const Center(child: ShimmerBox(width: 110, height: 14, radius: 6)),
+              const SizedBox(height: 12),
+              const Center(child: ShimmerBox(width: 156, height: 32, radius: 18)),
+              const SizedBox(height: 18),
+              const Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      children: [
+                        ShimmerBox(width: 48, height: 24, radius: 7),
+                        SizedBox(height: 6),
+                        ShimmerBox(width: 64, height: 10, radius: 5),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        ShimmerBox(width: 48, height: 24, radius: 7),
+                        SizedBox(height: 6),
+                        ShimmerBox(width: 64, height: 10, radius: 5),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        ShimmerBox(width: 48, height: 24, radius: 7),
+                        SizedBox(height: 6),
+                        ShimmerBox(width: 64, height: 10, radius: 5),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              const ShimmerBox(height: 84, radius: 22),
+              const SizedBox(height: 16),
+              for (var i = 0; i < 4; i++) ...[
+                const ShimmerBox(height: 52, radius: 18),
+                const SizedBox(height: 10),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Group extends StatelessWidget {
@@ -148,6 +254,16 @@ class _ProfileHeader extends ConsumerWidget {
       recovery: recovery,
     );
     final clubName = activeOrg?.name ?? (brand.isWhiteLabeled ? brand.clubName : null);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final avatarRing = Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(shape: BoxShape.circle, gradient: brand.brandGradient),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: const BoxDecoration(shape: BoxShape.circle, color: AppTheme.background),
+        child: AvatarWidget(imageUrl: user.profileImageUrl, name: user.name, radius: 46),
+      ),
+    );
 
     return Container(
       padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 16, 20, 20),
@@ -162,15 +278,10 @@ class _ProfileHeader extends ConsumerWidget {
         ),
       ),
       child: Column(children: [
-        Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(shape: BoxShape.circle, gradient: brand.brandGradient),
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: const BoxDecoration(shape: BoxShape.circle, color: AppTheme.background),
-            child: AvatarWidget(imageUrl: user.profileImageUrl, name: user.name, radius: 46),
-          ),
-        ).animate().scale(duration: 500.ms, curve: Curves.easeOutBack),
+        if (disableAnimations)
+          avatarRing
+        else
+          avatarRing.animate().scale(duration: 500.ms, curve: Curves.easeOutBack),
         const SizedBox(height: 12),
         Text(
           user.name,
@@ -184,6 +295,7 @@ class _ProfileHeader extends ConsumerWidget {
           const SizedBox(height: 8),
           Pressable(
             onTap: () => context.push('/club'),
+            borderRadius: BorderRadius.circular(20),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
               decoration: BoxDecoration(
@@ -213,6 +325,7 @@ class _ProfileHeader extends ConsumerWidget {
         const SizedBox(height: 10),
         Pressable(
           onTap: () => context.push('/card'),
+          borderRadius: BorderRadius.circular(22),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
             decoration: BoxDecoration(

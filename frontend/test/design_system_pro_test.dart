@@ -549,6 +549,7 @@ void main() {
         orgType: 'GYM',
         inviteCode: 'IRON42',
         myRole: 'OWNER',
+        myMembershipStatus: 'ACTIVE',
       );
       final routines = [
         Routine(

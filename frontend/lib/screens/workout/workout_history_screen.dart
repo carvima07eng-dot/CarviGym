@@ -24,11 +24,13 @@ class WorkoutHistoryScreen extends ConsumerStatefulWidget {
 class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
   String? _selectedDateKey;
   int _heatmapResetNonce = 0;
+  bool _lastOpWasLoadMore = false;
+  bool _refreshInFlight = false;
 
-  void _clearDateFilter() {
+  void _clearDateFilter({bool resetHeatmap = true}) {
     setState(() {
       _selectedDateKey = null;
-      _heatmapResetNonce++;
+      if (resetHeatmap) _heatmapResetNonce++;
     });
   }
 
@@ -42,13 +44,40 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
   }
 
   Future<void> _refresh() async {
+    if (_refreshInFlight) return;
+    _lastOpWasLoadMore = false;
+    if (mounted) {
+      setState(() => _refreshInFlight = true);
+    } else {
+      _refreshInFlight = true;
+    }
     if (_selectedDateKey != null && mounted) {
       _clearDateFilter();
     }
-    await Future.wait([
-      ref.read(paginatedWorkoutHistoryProvider.notifier).refresh(),
-      ref.refresh(trainingHeatmapProvider.future).then<void>((_) {}, onError: (_) {}),
-    ]);
+    try {
+      await Future.wait([
+        ref.read(paginatedWorkoutHistoryProvider.notifier).refresh(),
+        ref.refresh(trainingHeatmapProvider.future).then<void>((_) {}, onError: (_) {}),
+      ]);
+    } finally {
+      if (mounted) {
+        setState(() => _refreshInFlight = false);
+      } else {
+        _refreshInFlight = false;
+      }
+    }
+  }
+
+  Future<void> _loadMore() {
+    final history = ref.read(paginatedWorkoutHistoryProvider);
+    if (_refreshInFlight ||
+        !history.hasMore ||
+        history.loadingMore ||
+        history.isLoading) {
+      return Future.value();
+    }
+    _lastOpWasLoadMore = true;
+    return ref.read(paginatedWorkoutHistoryProvider.notifier).loadMore();
   }
 
   static DateTime? _parseLocalDateTime(String? raw) {
@@ -87,7 +116,7 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
     } else if (history.hasError && history.items.isEmpty) {
       body = ErrorState(
         apiErrorMessage(history.error!),
-        onRetry: () => ref.read(paginatedWorkoutHistoryProvider.notifier).refresh(),
+        onRetry: _refresh,
       );
     } else if (history.isEmpty) {
       body = EmptyState(
@@ -107,6 +136,7 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
         backgroundColor: AppTheme.card,
         onRefresh: _refresh,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
           children: [
             ResponsiveContainer(
@@ -130,6 +160,7 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
                           _selectedDateKey = _selectedDateKey == key ? null : key;
                         });
                       },
+                      onSelectionCleared: () => _clearDateFilter(resetHeatmap: false),
                     ),
                     const SizedBox(height: 6),
                   ],
@@ -188,21 +219,29 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
                     for (final w in filtered) _buildWorkoutCard(context, w, brand),
 
                   // Pagination footer
-                  if (history.loadingMore)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
+                  if (history.loadingMore || (_refreshInFlight && history.hasError))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: brand.primary,
+                            ),
                           ),
-                          SizedBox(width: 10),
+                          const SizedBox(width: 10),
                           Text(
-                            'Cargando más entrenos…',
-                            style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                            history.loadingMore
+                                ? 'Cargando más entrenos…'
+                                : 'Reintentando…',
+                            style: const TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 13,
+                            ),
                           ),
                         ],
                       ),
@@ -212,8 +251,15 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       child: Center(
                         child: TextButton.icon(
-                          onPressed: () =>
-                              ref.read(paginatedWorkoutHistoryProvider.notifier).loadMore(),
+                          key: const Key('history_retry_btn'),
+                          onPressed: () {
+                            AppTheme.tap();
+                            if (_lastOpWasLoadMore && history.hasMore) {
+                              _loadMore();
+                            } else {
+                              _refresh();
+                            }
+                          },
                           icon: const Icon(Icons.refresh_rounded, size: 18),
                           label: const Text('Error al cargar · Reintentar'),
                         ),
@@ -225,10 +271,12 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
                       child: Center(
                         child: OutlinedButton.icon(
                           key: const Key('history_load_more_btn'),
-                          onPressed: () {
-                            AppTheme.tap();
-                            ref.read(paginatedWorkoutHistoryProvider.notifier).loadMore();
-                          },
+                          onPressed: _refreshInFlight
+                              ? null
+                              : () {
+                                  AppTheme.tap();
+                                  _loadMore();
+                                },
                           icon: const Icon(Icons.expand_more_rounded, size: 20),
                           label: const Text('Cargar más'),
                         ),
@@ -243,7 +291,13 @@ class _WorkoutHistoryScreenState extends ConsumerState<WorkoutHistoryScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Historial')),
+      appBar: AppBar(
+        title: const Text(
+          'Historial',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
       body: body,
     );
   }

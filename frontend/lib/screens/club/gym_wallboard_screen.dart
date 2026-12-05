@@ -49,6 +49,15 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) &&
+        _confetti.state == ConfettiControllerState.playing) {
+      _confetti.stop();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant GymWallboardScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.orgId != widget.orgId) {
@@ -151,6 +160,20 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<WallboardData>>(wallboardProvider(widget.orgId), (prev, next) {
+      if (next is AsyncData<WallboardData> &&
+          mounted &&
+          !identical(prev?.valueOrNull, next.value) &&
+          (_liveBossOverride != null ||
+              _liveOccupancyOverride != null ||
+              _liveOccupancyPctOverride != null)) {
+        setState(() {
+          _liveBossOverride = null;
+          _liveOccupancyOverride = null;
+          _liveOccupancyPctOverride = null;
+        });
+      }
+    });
     final wallboardAsync = ref.watch(wallboardProvider(widget.orgId));
     final wbData = wallboardAsync.valueOrNull;
     final scopedBrand = wbData != null ? brandThemeFromWallboard(wbData) : BrandTheme.of(context);
@@ -185,7 +208,11 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
           title: const FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text('TV Wallboard en Directo'),
+            child: Text(
+              'TV Wallboard en Directo',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           actions: [
             Padding(
@@ -243,7 +270,10 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
         body: Stack(
           children: [
             wallboardAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
+              loading: () => const ResponsiveContainer(
+                maxWidth: 1440,
+                child: ClubSkeleton(key: Key('wallboard_loading_skeleton')),
+              ),
               error: (e, _) {
                 final upgrade = parsePlanUpgradeError(e);
                 if (upgrade != null) {
@@ -541,17 +571,23 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
           if (boss.title.isNotEmpty)
             Text(
               boss.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
             ),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              value: boss.hpFraction,
-              minHeight: 12,
-              backgroundColor: AppTheme.surface,
-              valueColor: AlwaysStoppedAnimation(bossAccent),
+          AnimatedProgressBar(
+            value: boss.hpFraction,
+            height: 12,
+            borderRadius: 10,
+            color: bossAccent,
+            gradient: LinearGradient(
+              colors: (boss.defeated ? AppTheme.successGradient : AppTheme.fireGradient).colors,
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
             ),
+            trackColor: AppTheme.surface,
+            semanticLabel: 'Vida restante del Boss semanal',
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -630,6 +666,8 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
               Expanded(
                 child: Text(
                   windowLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ),
@@ -723,6 +761,8 @@ class _GymWallboardScreenState extends ConsumerState<GymWallboardScreen> {
                 const Expanded(
                   child: Text(
                     'Próximas Clases Dirigidas',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                   ),
                 ),

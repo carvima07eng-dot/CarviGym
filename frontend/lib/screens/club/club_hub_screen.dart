@@ -283,7 +283,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   }
 
   Future<void> _toggleBooking(int orgId, GymClassItem item) async {
-    if (_busy) return;
+    if (_busy || item.isAttendanceFinalized) return;
     setState(() => _busy = true);
     try {
       final repo = ref.read(organizationRepositoryProvider);
@@ -294,11 +294,13 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       ref.invalidate(wallboardProvider(orgId));
       if (!mounted) return;
       AppTheme.impact();
-      final msg = updated.myBookingStatus == 'CONFIRMED'
-          ? 'Plaza confirmada en ${item.title}'
-          : updated.myBookingStatus == 'WAITLISTED'
-              ? 'Añadido a lista de espera en ${item.title}'
-              : 'Reserva cancelada';
+      final msg = switch (updated.myBookingStatus) {
+        'CONFIRMED' => 'Plaza confirmada en ${item.title}',
+        'WAITLISTED' => 'Añadido a lista de espera en ${item.title}',
+        'ATTENDED' => 'Asistencia confirmada en ${item.title}',
+        'NO_SHOW' => 'Falta registrada en ${item.title}',
+        _ => 'Reserva cancelada',
+      };
       showBrandedSnackBar(context, msg);
     } catch (e) {
       if (!mounted) return;
@@ -517,13 +519,18 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   Widget build(BuildContext context) {
     final myOrgsAsync = ref.watch(myOrganizationsProvider);
     final hasOrgs = (myOrgsAsync.valueOrNull ?? const []).isNotEmpty;
+    final brand = BrandTheme.of(context);
 
     return Scaffold(
       appBar: AppBar(
         title: const FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text('CarviGym Clubs & B2B'),
+          child: Text(
+            'CarviGym Clubs & B2B',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         actions: [
           if (hasOrgs)
@@ -593,6 +600,8 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
         ],
       ),
       body: RefreshIndicator(
+        color: brand.primary,
+        backgroundColor: AppTheme.card,
         onRefresh: _refresh,
         child: myOrgsAsync.when(
           loading: () => const ClubSkeleton(),
@@ -615,6 +624,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
   // ------------------------------------------------------------------ ACTIVE MEMBER / CLUB VIEW
 
   Widget _buildMemberAndClubView(List<OrganizationSummary> orgs, int activeId) {
+    final brand = BrandTheme.of(context);
     final detailAsync = ref.watch(organizationDetailProvider(activeId));
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWide = screenWidth >= 960;
@@ -661,7 +671,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                       ),
                     ],
                     ActionChip(
-                      avatar: const Icon(Icons.add_rounded, size: 16, color: AppTheme.accent),
+                      avatar: Icon(Icons.add_rounded, size: 16, color: brand.secondary),
                       label: const Text('Nuevo Club / Empresa'),
                       onPressed: _openCreateOrgSheet,
                     ),
@@ -962,7 +972,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               ],
             ),
           ),
-          if (org.isStaff) ...[
+          if (org.isOperationalStaff) ...[
             const SizedBox(height: 12),
             GradientButton(
               label: 'Abrir Panel B2B Dirección & Coaches',
@@ -992,7 +1002,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.qr_code_2_rounded, size: 16, color: AppTheme.accent),
+                      : Icon(Icons.qr_code_2_rounded, size: 16, color: clubBrand.secondary),
                   label: const Text('Póster QR'),
                   onPressed: _busy ? null : () => _exportQrPoster(org, clubBrand),
                 ),
@@ -1105,12 +1115,15 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               ),
               if (org.myQrPayload != null && org.myQrPayload!.isNotEmpty) ...[
                 const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: openFullPass,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                Tooltip(
+                  message: 'Ampliar Pase QR',
+                  child: OutlinedButton(
+                    onPressed: openFullPass,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    ),
+                    child: const Icon(Icons.open_in_full_rounded, size: 18),
                   ),
-                  child: const Icon(Icons.open_in_full_rounded, size: 18),
                 ),
               ],
             ],
@@ -1253,14 +1266,11 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                             ],
                           ),
                           const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: (r.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
-                              minHeight: 5,
-                              backgroundColor: AppTheme.card,
-                              valueColor: AlwaysStoppedAnimation(clubBrand.primary),
-                            ),
+                          AnimatedProgressBar(
+                            value: (r.weeklyAdherencePct / 100.0).clamp(0.0, 1.0),
+                            height: 6,
+                            color: clubBrand.primary,
+                            trackColor: AppTheme.card,
                           ),
                         ],
                       ),
@@ -1483,23 +1493,44 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                           const Chip(
                             avatar: Icon(Icons.hourglass_top_rounded, size: 15, color: AppTheme.warning),
                             label: Text('En lista de espera'),
+                          )
+                        else if (cls.isAttended)
+                          Chip(
+                            backgroundColor: AppTheme.success.withValues(alpha: 0.16),
+                            side: BorderSide(color: AppTheme.success.withValues(alpha: 0.55)),
+                            avatar: const Icon(Icons.verified_rounded, size: 15, color: AppTheme.success),
+                            label: const Text(
+                              'Asistencia confirmada',
+                              style: TextStyle(color: AppTheme.success, fontWeight: FontWeight.w700),
+                            ),
+                          )
+                        else if (cls.isNoShow)
+                          Chip(
+                            backgroundColor: AppTheme.warning.withValues(alpha: 0.14),
+                            side: BorderSide(color: AppTheme.warning.withValues(alpha: 0.5)),
+                            avatar: const Icon(Icons.event_busy_rounded, size: 15, color: AppTheme.warning),
+                            label: const Text(
+                              'Falta registrada',
+                              style: TextStyle(color: AppTheme.warning, fontWeight: FontWeight.w700),
+                            ),
                           ),
-                        cls.isBooked
-                            ? OutlinedButton(
-                                onPressed: _busy ? null : () => _toggleBooking(org.id, cls),
-                                child: const Text('Cancelar'),
-                              )
-                            : ElevatedButton(
-                                onPressed: _busy ? null : () => _toggleBooking(org.id, cls),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: cls.full ? AppTheme.warning : clubBrand.primary,
-                                  foregroundColor: cls.full
-                                      ? pickOnColor(AppTheme.warning)
-                                      : clubBrand.onPrimary,
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        if (!cls.isAttendanceFinalized)
+                          cls.isBooked
+                              ? OutlinedButton(
+                                  onPressed: _busy ? null : () => _toggleBooking(org.id, cls),
+                                  child: const Text('Cancelar'),
+                                )
+                              : ElevatedButton(
+                                  onPressed: _busy ? null : () => _toggleBooking(org.id, cls),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: cls.full ? AppTheme.warning : clubBrand.primary,
+                                    foregroundColor: cls.full
+                                        ? pickOnColor(AppTheme.warning)
+                                        : clubBrand.onPrimary,
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                  ),
+                                  child: Text(cls.full ? 'Lista de espera' : 'Reservar plaza'),
                                 ),
-                                child: Text(cls.full ? 'Lista de espera' : 'Reservar plaza'),
-                              ),
                       ],
                     ),
                   ),
@@ -1542,7 +1573,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               const Divider(height: 16),
               Row(
                 children: [
-                  const Icon(Icons.groups_rounded, size: 18, color: AppTheme.accent),
+                  Icon(Icons.groups_rounded, size: 18, color: clubBrand.secondary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -1609,14 +1640,11 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                                 ],
                               ),
                               const SizedBox(height: 5),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(5),
-                                child: LinearProgressIndicator(
-                                  value: (depts[i].participationPct / 100.0).clamp(0.0, 1.0),
-                                  minHeight: 6,
-                                  backgroundColor: AppTheme.surface,
-                                  valueColor: AlwaysStoppedAnimation(clubBrand.primary),
-                                ),
+                              AnimatedProgressBar(
+                                value: (depts[i].participationPct / 100.0).clamp(0.0, 1.0),
+                                height: 6,
+                                color: clubBrand.primary,
+                                trackColor: AppTheme.surface,
                               ),
                               const SizedBox(height: 3),
                               Text(
@@ -1978,6 +2006,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       );
 
   Widget _buildDualRoiCard() {
+    final brand = BrandTheme.of(context);
     // Gym Retention math — keep membersSavedPerMonth as double so small studios never collapse to 0!
     final monthlyLostBefore = _roiMembers * (_roiMonthlyChurnPct / 100.0);
     final membersSavedPerMonth = monthlyLostBefore * 0.28;
@@ -1996,7 +2025,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
       children: [
         const SectionHeader('Calculadora ROI para Directores'),
         AppCard(
-          glow: _roiCorporateMode ? AppTheme.accent : AppTheme.success,
+          glow: _roiCorporateMode ? brand.secondary : AppTheme.success,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2019,7 +2048,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
               ),
               const SizedBox(height: 14),
               if (!_roiCorporateMode) ...[
-                _sliderHeader('Socios activos', '${_roiMembers.round()}', AppTheme.accent),
+                _sliderHeader('Socios activos', '${_roiMembers.round()}', brand.secondary),
                 Slider(
                   value: _roiMembers,
                   min: 15,
@@ -2027,7 +2056,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                   divisions: 59,
                   onChanged: (v) => setState(() => _roiMembers = v),
                 ),
-                _sliderHeader('Cuota mensual media (€)', '${_roiMonthlyFee.round()} €', AppTheme.primary),
+                _sliderHeader('Cuota mensual media (€)', '${_roiMonthlyFee.round()} €', brand.primary),
                 Slider(
                   value: _roiMonthlyFee,
                   min: 15,
@@ -2070,14 +2099,14 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                           decimals: 1,
                           suffix: 'x ROI',
                           sub: 'Plan sugerido: $gymTierPrice €/mes',
-                          color: AppTheme.accent,
+                          color: brand.secondary,
                         ),
                       ),
                     ],
                   ),
                 ),
               ] else ...[
-                _sliderHeader('Plantilla cubierta', '${_hrEmployees.round()} emp.', AppTheme.accent),
+                _sliderHeader('Plantilla cubierta', '${_hrEmployees.round()} emp.', brand.secondary),
                 Slider(
                   value: _hrEmployees,
                   min: 20,
@@ -2088,7 +2117,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                 _sliderHeader(
                   'Coste diario absentismo (€)',
                   '${_hrDailyCostEur.round()} €',
-                  AppTheme.primary,
+                  brand.primary,
                 ),
                 Slider(
                   value: _hrDailyCostEur,
@@ -2132,7 +2161,7 @@ class _ClubHubScreenState extends ConsumerState<ClubHubScreen> {
                           decimals: 1,
                           suffix: 'x ROI',
                           sub: 'Licencia est.: $hrTierPrice €/mes',
-                          color: AppTheme.accent,
+                          color: brand.secondary,
                         ),
                       ),
                     ],

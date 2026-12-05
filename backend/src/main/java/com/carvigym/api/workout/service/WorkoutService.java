@@ -16,6 +16,7 @@ import com.carvigym.api.gamification.service.StreakService;
 import com.carvigym.api.live.dto.LiveUpdateDTO;
 import com.carvigym.api.live.service.LiveWorkoutService;
 import com.carvigym.api.organization.repository.OrganizationMemberRepository;
+import com.carvigym.api.program.service.ProgramService;
 import com.carvigym.api.progress.dto.LevelDTO;
 import com.carvigym.api.progress.dto.XpAwardDTO;
 import com.carvigym.api.progress.dto.XpItemDTO;
@@ -58,6 +59,7 @@ public class WorkoutService {
     private final BossFightService bossFightService;
     private final RoutineRepository routineRepository;
     private final OrganizationMemberRepository organizationMemberRepository;
+    private final ProgramService programService;
 
     @Transactional
     public WorkoutDTO startWorkout(User user, WorkoutCreateRequest request) {
@@ -137,10 +139,38 @@ public class WorkoutService {
 
         // After streak and ranks so rank/streak badges see this workout's results
         int newBadges = badgeService.checkAndAwardBadges(user.getId()).size();
+        // Global lock order: Workout -> TrainingProgram -> ChallengeParticipant -> UserProgress -> BossFight
+        ProgramService.AutoCompleteOutcome programMarked = programService.lockAndMarkNextMatchingDayForWorkout(user, workout);
         challengeService.updateProgressForWorkout(user.getId(), workout);
         // After the streak update so this workout already counts towards the multiplier
         int prCount = progressService.countRecords(workout);
         XpAwardDTO xpAward = progressService.awardWorkout(workout, newBadges, prCount);
+
+        if (programMarked.dayCompleted()) {
+            ProgramService.AutoCompleteOutcome programAward = programService.awardProgramMilestoneXp(user, programMarked);
+            int programXp = programAward.totalXp();
+            if (programXp > 0 && xpAward != null) {
+                List<XpItemDTO> updatedItems = new java.util.ArrayList<>(xpAward.getItems());
+                if (programAward.dayXp() > 0) {
+                    updatedItems.add(new XpItemDTO("Sesión de mesociclo completada", programAward.dayXp()));
+                }
+                if (programAward.completionXp() > 0) {
+                    updatedItems.add(new XpItemDTO("Mesociclo completado", programAward.completionXp()));
+                }
+                long updatedTotalXp = xpAward.getLevel().getTotalXp() + programXp;
+                LevelDTO updatedLevel = ProgressService.levelOf(updatedTotalXp);
+                xpAward = XpAwardDTO.builder()
+                        .total(xpAward.getTotal() + programXp)
+                        .multiplier(xpAward.getMultiplier())
+                        .items(updatedItems)
+                        .levelBefore(xpAward.getLevelBefore())
+                        .levelAfter(updatedLevel.getLevel())
+                        .level(updatedLevel)
+                        .league(xpAward.getLeague())
+                        .build();
+            }
+        }
+
         BossHitDTO bossHit = bossFightService.applyWorkoutDamage(workout, prCount);
 
         if (bossHit != null && bossHit.isJustDefeated() && bossHit.getRewardXp() > 0 && xpAward != null) {
@@ -358,6 +388,7 @@ public class WorkoutService {
                 .durationMinutes(workout.getDurationMinutes())
                 .totalVolume(workout.getTotalVolume())
                 .routineId(workout.getRoutine() != null ? workout.getRoutine().getId() : null)
+                .routineName(workout.getRoutine() != null ? workout.getRoutine().getName() : null)
                 .sets(sets)
                 .build();
     }
@@ -396,6 +427,7 @@ public class WorkoutService {
                 .totalSets(workout.getSets().size())
                 .exerciseCount(exerciseCount)
                 .routineId(workout.getRoutine() != null ? workout.getRoutine().getId() : null)
+                .routineName(workout.getRoutine() != null ? workout.getRoutine().getName() : null)
                 .build();
     }
 }

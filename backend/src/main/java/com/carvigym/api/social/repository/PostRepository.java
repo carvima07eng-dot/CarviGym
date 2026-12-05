@@ -17,15 +17,15 @@ public interface PostRepository extends JpaRepository<Post, Long> {
     Page<Post> findByAuthorIdOrderByCreatedAtDesc(Long authorId, Pageable pageable);
 
     @EntityGraph(attributePaths = "author")
-    @Query("SELECT p FROM Post p WHERE p.author.id IN :userIds ORDER BY p.createdAt DESC")
+    @Query("SELECT p FROM Post p WHERE p.author.id IN :userIds ORDER BY p.createdAt DESC, p.id DESC")
     Page<Post> findByAuthorIds(@Param("userIds") List<Long> userIds, Pageable pageable);
 
     @EntityGraph(attributePaths = "author")
-    @Query("SELECT p FROM Post p WHERE p.visibility = 'PUBLIC' ORDER BY p.createdAt DESC")
+    @Query("SELECT p FROM Post p WHERE p.visibility = 'PUBLIC' ORDER BY p.createdAt DESC, p.id DESC")
     Page<Post> findPublicPosts(Pageable pageable);
 
     @EntityGraph(attributePaths = "author")
-    @Query("SELECT p FROM Post p WHERE (p.visibility = 'PUBLIC' OR p.author.id IN :friendAndSelfIds) ORDER BY p.createdAt DESC")
+    @Query("SELECT p FROM Post p WHERE (p.visibility = 'PUBLIC' OR p.author.id IN :friendAndSelfIds) ORDER BY p.createdAt DESC, p.id DESC")
     Page<Post> findFeedPosts(@Param("friendAndSelfIds") List<Long> friendAndSelfIds, Pageable pageable);
 
     @Modifying(flushAutomatically = true)

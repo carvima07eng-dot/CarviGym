@@ -45,11 +45,16 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
       _actionError = null;
     });
     try {
-      await ref.read(socialRepositoryProvider).addComment(widget.postId, text);
+      final created = await ref.read(socialRepositoryProvider).addComment(widget.postId, text);
       if (!mounted) return;
       _ctrl.clear();
-      await ref.read(paginatedCommentsProvider(widget.postId).notifier).refresh();
-      if (!mounted) return;
+      final notifier = ref.read(paginatedCommentsProvider(widget.postId).notifier);
+      if (created.id > 0) {
+        notifier.appendComment(created);
+      } else {
+        await notifier.refresh();
+        if (!mounted) return;
+      }
       ref.invalidate(commentsProvider(widget.postId));
       widget.onCommentAdded();
     } catch (e) {
@@ -140,11 +145,14 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
                               style: const TextStyle(fontSize: 11.5, color: AppTheme.textPrimary),
                             ),
                           ),
-                          InkWell(
-                            onTap: () => setState(() => _actionError = null),
-                            child: const Padding(
-                              padding: EdgeInsets.all(2),
-                              child: Icon(Icons.close_rounded, size: 15, color: AppTheme.textSecondary),
+                          Tooltip(
+                            message: 'Cerrar aviso',
+                            child: InkWell(
+                              onTap: () => setState(() => _actionError = null),
+                              child: const Padding(
+                                padding: EdgeInsets.all(2),
+                                child: Icon(Icons.close_rounded, size: 15, color: AppTheme.textSecondary),
+                              ),
                             ),
                           ),
                         ],

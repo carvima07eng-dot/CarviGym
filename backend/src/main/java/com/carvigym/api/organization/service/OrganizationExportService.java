@@ -7,18 +7,23 @@ import com.carvigym.api.organization.entity.Organization;
 import com.carvigym.api.organization.entity.OrganizationFeature;
 import com.carvigym.api.organization.entity.OrganizationMember;
 import com.carvigym.api.user.entity.User;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.WriterException;
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
+import com.google.zxing.qrcode.encoder.ByteMatrix;
+import com.google.zxing.qrcode.encoder.Encoder;
+import com.google.zxing.qrcode.encoder.QRCode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.HtmlUtils;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Generates OWASP formula-safe KPI CSV exports (with UTF-8 BOM), branded printable
@@ -206,6 +211,7 @@ public class OrganizationExportService {
                 .append(".print-btn{background:linear-gradient(135deg,").append(brand).append(",").append(accent).append(");color:#fff;border:none;padding:12px 22px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35);}")
                 .append(".poster{width:100%;max-width:780px;min-height:1040px;background:#ffffff;border-radius:24px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;justify-content:space-between;}")
                 .append(".hero{background:linear-gradient(135deg,").append(brand).append(" 0%,").append(accent).append(" 100%);color:#fff;padding:42px 44px 36px;text-align:center;}")
+                .append(".hero-monogram{width:54px;height:54px;border-radius:16px;background:rgba(255,255,255,.22);border:2px solid rgba(255,255,255,.45);display:inline-flex;align-items:center;justify-content:center;font-size:20px;font-weight:900;letter-spacing:.04em;margin-bottom:12px;}")
                 .append(".pill{display:inline-block;padding:6px 16px;border-radius:999px;background:rgba(255,255,255,.18);font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;margin-bottom:14px;}")
                 .append(".club-name{font-size:40px;font-weight:900;margin:0 0 8px 0;letter-spacing:-.02em;line-height:1.1;}")
                 .append(".club-tagline{font-size:17px;margin:0;opacity:.94;}")
@@ -230,6 +236,7 @@ public class OrganizationExportService {
 
         html.append("<main class=\"poster\">")
                 .append("<header class=\"hero\">")
+                .append("<div><span class=\"hero-monogram\">").append(HtmlUtils.htmlEscape(monogram)).append("</span></div>")
                 .append("<div class=\"pill\">Club Conectado · CarviGym</div>")
                 .append("<h1 class=\"club-name\">").append(name).append("</h1>")
                 .append("<p class=\"club-tagline\">").append(tagline).append("</p>")
@@ -237,7 +244,7 @@ public class OrganizationExportService {
 
         html.append("<section class=\"body\">")
                 .append("<div class=\"qr-frame\">")
-                .append(buildBrandedQrBadgeSvg(joinPayload, monogram, brand, accent))
+                .append(buildBrandedQrBadgeSvg(joinPayload, brand, monogram))
                 .append("</div>")
                 .append("<div class=\"code-label\">Código de Invitación del Club</div>")
                 .append("<div class=\"code-box\">").append(inviteCode).append("</div>")
@@ -383,87 +390,49 @@ public class OrganizationExportService {
     }
 
     /**
-     * Generates a crisp 21x21 geometric QR-style inline SVG matrix deterministically derived
-     * from the join payload, featuring 3 standard corner finder patterns and a central club badge.
+     * Generates a genuine, scannable ISO/IEC 18004 QR code inline SVG using ZXing
+     * at Error Correction Level H (UTF-8) with a standard 4-module white quiet zone
+     * and crisp, unobstructed dark modules for instant scanning from 3+ meters away.
      */
-    private static String buildBrandedQrBadgeSvg(String payload, String monogram, String brand, String accent) {
-        int grid = 21;
-        int cell = 11;
-        int pad = 16;
-        int size = grid * cell + pad * 2;
-        byte[] hash = sha256(payload);
+    static String buildBrandedQrBadgeSvg(String payload, String primaryHex, String monogram) {
+        if (payload == null || payload.isBlank()) {
+            throw new IllegalArgumentException("El contenido del código QR no puede estar vacío.");
+        }
+        try {
+            Map<EncodeHintType, Object> hints = Map.of(
+                    EncodeHintType.CHARACTER_SET, StandardCharsets.UTF_8.name());
+            QRCode qrCode = Encoder.encode(payload, ErrorCorrectionLevel.H, hints);
+            ByteMatrix matrix = qrCode.getMatrix();
+            if (matrix == null) {
+                throw new IllegalStateException("La matriz QR generada es nula.");
+            }
+            int matrixWidth = matrix.getWidth();
+            int matrixHeight = matrix.getHeight();
+            int quietZone = 4;
+            int totalWidth = matrixWidth + quietZone * 2;
+            int totalHeight = matrixHeight + quietZone * 2;
 
-        StringBuilder svg = new StringBuilder();
-        svg.append("<svg viewBox=\"0 0 ").append(size).append(" ").append(size)
-                .append("\" width=\"256\" height=\"256\" role=\"img\" aria-label=\"Código QR del club\" xmlns=\"http://www.w3.org/2000/svg\">")
-                .append("<defs><linearGradient id=\"qrGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">")
-                .append("<stop offset=\"0%\" stop-color=\"").append(brand).append("\"/>")
-                .append("<stop offset=\"100%\" stop-color=\"").append(accent).append("\"/>")
-                .append("</linearGradient></defs>")
-                .append("<rect width=\"").append(size).append("\" height=\"").append(size).append("\" rx=\"14\" fill=\"#ffffff\"/>");
+            StringBuilder svg = new StringBuilder(matrixWidth * matrixHeight * 18);
+            svg.append("<svg viewBox=\"0 0 ").append(totalWidth).append(" ").append(totalHeight)
+                    .append("\" width=\"256\" height=\"256\" shape-rendering=\"crispEdges\"")
+                    .append(" role=\"img\" aria-label=\"Código QR ISO/IEC 18004 del club\"")
+                    .append(" xmlns=\"http://www.w3.org/2000/svg\">")
+                    .append("<rect x=\"0\" y=\"0\" width=\"").append(totalWidth)
+                    .append("\" height=\"").append(totalHeight).append("\" fill=\"#ffffff\"/>");
 
-        for (int r = 0; r < grid; r++) {
-            for (int c = 0; c < grid; c++) {
-                // Skip central badge area (7x7 center)
-                if (r >= 7 && r <= 13 && c >= 7 && c <= 13) continue;
-                // Skip corner finder zones (drawn crisply below)
-                if ((r < 8 && c < 8) || (r < 8 && c >= grid - 8) || (r >= grid - 8 && c < 8)) continue;
-
-                boolean dark;
-                if (r == 6 || c == 6) {
-                    dark = (r + c) % 2 == 0; // timing track
-                } else {
-                    int bitIndex = (r * grid + c) % (hash.length * 8);
-                    dark = ((hash[bitIndex / 8] >> (bitIndex % 8)) & 1) == 1;
-                }
-                if (dark) {
-                    int x = pad + c * cell;
-                    int y = pad + r * cell;
-                    svg.append("<rect x=\"").append(x).append("\" y=\"").append(y)
-                            .append("\" width=\"").append(cell - 1).append("\" height=\"").append(cell - 1)
-                            .append("\" rx=\"2\" fill=\"#0f172a\"/>");
+            for (int y = 0; y < matrixHeight; y++) {
+                for (int x = 0; x < matrixWidth; x++) {
+                    if (matrix.get(x, y) == 1) {
+                        svg.append("<rect x=\"").append(x + quietZone)
+                                .append("\" y=\"").append(y + quietZone)
+                                .append("\" width=\"1\" height=\"1\" fill=\"#0f172a\"/>");
+                    }
                 }
             }
-        }
-
-        // Three corner finder patterns
-        appendFinderPattern(svg, pad, pad, cell, brand);
-        appendFinderPattern(svg, pad + (grid - 7) * cell, pad, cell, brand);
-        appendFinderPattern(svg, pad, pad + (grid - 7) * cell, cell, brand);
-
-        // Central branded club monogram badge
-        int badgeX = pad + 7 * cell;
-        int badgeY = pad + 7 * cell;
-        int badgeSize = 7 * cell;
-        svg.append("<rect x=\"").append(badgeX).append("\" y=\"").append(badgeY)
-                .append("\" width=\"").append(badgeSize).append("\" height=\"").append(badgeSize)
-                .append("\" rx=\"14\" fill=\"url(#qrGrad)\"/>")
-                .append("<text x=\"").append(badgeX + badgeSize / 2).append("\" y=\"").append(badgeY + badgeSize / 2 + 9)
-                .append("\" text-anchor=\"middle\" font-size=\"26\" font-weight=\"900\" fill=\"#ffffff\">")
-                .append(HtmlUtils.htmlEscape(monogram)).append("</text>");
-
-        svg.append("</svg>");
-        return svg.toString();
-    }
-
-    private static void appendFinderPattern(StringBuilder svg, int x, int y, int cell, String brand) {
-        svg.append("<rect x=\"").append(x).append("\" y=\"").append(y)
-                .append("\" width=\"").append(7 * cell).append("\" height=\"").append(7 * cell)
-                .append("\" rx=\"8\" fill=\"#0f172a\"/>")
-                .append("<rect x=\"").append(x + cell).append("\" y=\"").append(y + cell)
-                .append("\" width=\"").append(5 * cell).append("\" height=\"").append(5 * cell)
-                .append("\" rx=\"5\" fill=\"#ffffff\"/>")
-                .append("<rect x=\"").append(x + 2 * cell).append("\" y=\"").append(y + 2 * cell)
-                .append("\" width=\"").append(3 * cell).append("\" height=\"").append(3 * cell)
-                .append("\" rx=\"4\" fill=\"").append(brand).append("\"/>");
-    }
-
-    private static byte[] sha256(String input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return md.digest(input.getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException e) {
-            return input.getBytes(StandardCharsets.UTF_8);
+            svg.append("</svg>");
+            return svg.toString();
+        } catch (WriterException e) {
+            throw new IllegalStateException("No se pudo codificar el código QR ISO/IEC 18004.", e);
         }
     }
 

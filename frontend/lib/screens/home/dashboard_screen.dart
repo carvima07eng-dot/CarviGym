@@ -147,6 +147,7 @@ class DashboardScreen extends ConsumerWidget {
     }
 
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       body: SafeArea(
@@ -179,6 +180,37 @@ class DashboardScreen extends ConsumerWidget {
                 final hPad = constraints.maxWidth < 400 ? 16.0 : 20.0;
 
                 if (isDesktop) {
+                  final desktopTopRaw = <Widget>[
+                    _Header(user: user),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 14),
+                      child: _ProgressStrip(),
+                    ),
+                  ];
+                  final desktopTop = disableAnimations
+                      ? desktopTopRaw
+                      : desktopTopRaw
+                          .animate(interval: 35.ms)
+                          .fadeIn(duration: 280.ms)
+                          .slideY(begin: 0.04, curve: Curves.easeOut);
+                  final desktopLeftRaw = <Widget>[
+                    _WeeklyHero(user: user),
+                    const Padding(
+                      padding: EdgeInsets.only(top: 14),
+                      child: _QuickStats(),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: _LiveBentoGrid(user: user),
+                    ),
+                  ];
+                  final desktopLeft = disableAnimations
+                      ? desktopLeftRaw
+                      : desktopLeftRaw
+                          .animate(interval: 35.ms)
+                          .fadeIn(duration: 280.ms)
+                          .slideY(begin: 0.04, curve: Curves.easeOut);
+
                   return ListView(
                     padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 80),
                     children: [
@@ -187,16 +219,7 @@ class DashboardScreen extends ConsumerWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            ...<Widget>[
-                              _Header(user: user),
-                              const Padding(
-                                padding: EdgeInsets.only(top: 14),
-                                child: _ProgressStrip(),
-                              ),
-                            ]
-                                .animate(interval: 35.ms)
-                                .fadeIn(duration: 280.ms)
-                                .slideY(begin: 0.04, curve: Curves.easeOut),
+                            ...desktopTop,
                             const SizedBox(height: 18),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,20 +229,7 @@ class DashboardScreen extends ConsumerWidget {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
-                                      ...<Widget>[
-                                        _WeeklyHero(user: user),
-                                        const Padding(
-                                          padding: EdgeInsets.only(top: 14),
-                                          child: _QuickStats(),
-                                        ),
-                                        Padding(
-                                          padding: const EdgeInsets.only(top: 12),
-                                          child: _LiveBentoGrid(user: user),
-                                        ),
-                                      ]
-                                          .animate(interval: 35.ms)
-                                          .fadeIn(duration: 280.ms)
-                                          .slideY(begin: 0.04, curve: Curves.easeOut),
+                                      ...desktopLeft,
                                       const Padding(
                                         padding: EdgeInsets.only(top: 10),
                                         child: _ActiveMesocycleCard(),
@@ -255,7 +265,7 @@ class DashboardScreen extends ConsumerWidget {
                 }
 
                 // Mobile & Tablet single-column flow: animate ONLY the top 5 above-the-fold sections at 35ms!
-                final aboveFold = <Widget>[
+                final aboveFoldRaw = <Widget>[
                   _Header(user: user),
                   const Padding(
                     padding: EdgeInsets.only(top: 14),
@@ -273,10 +283,13 @@ class DashboardScreen extends ConsumerWidget {
                     padding: const EdgeInsets.only(top: 12),
                     child: _LiveBentoGrid(user: user),
                   ),
-                ]
-                    .animate(interval: 35.ms)
-                    .fadeIn(duration: 280.ms)
-                    .slideY(begin: 0.05, curve: Curves.easeOut);
+                ];
+                final aboveFold = disableAnimations
+                    ? aboveFoldRaw
+                    : aboveFoldRaw
+                        .animate(interval: 35.ms)
+                        .fadeIn(duration: 280.ms)
+                        .slideY(begin: 0.05, curve: Curves.easeOut);
 
                 return ListView(
                   padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 120),
@@ -339,6 +352,8 @@ class _Header extends ConsumerWidget {
         Row(
           children: [
             Pressable(
+              tooltip: 'Mi perfil',
+              semanticLabel: 'Mi perfil',
               onTap: () => context.go('/profile'),
               child: AvatarWidget(imageUrl: user.profileImageUrl, name: user.name, radius: 23),
             ),
@@ -363,37 +378,34 @@ class _Header extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 6),
-            Semantics(
-              button: true,
-              label: 'Búsqueda rápida',
-              child: Tooltip(
-                message: 'Búsqueda rápida (Ctrl+K)',
-                child: Pressable(
-                  key: const Key('dashboard_command_search_btn'),
-                  onTap: () {
-                    AppTheme.tap();
-                    showCommandPalette(context, ref);
-                  },
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: AppTheme.card,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: brand.primary.withValues(alpha: 0.35)),
-                    ),
-                    child: Icon(Icons.search_rounded, size: 19, color: brand.secondary),
-                  ),
+            Pressable(
+              key: const Key('dashboard_command_search_btn'),
+              tooltip: 'Búsqueda rápida (Ctrl+K)',
+              semanticLabel: 'Búsqueda rápida',
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => showCommandPalette(context, ref),
+              child: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppTheme.card,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: brand.primary.withValues(alpha: 0.35)),
                 ),
+                child: Icon(Icons.search_rounded, size: 19, color: brand.secondary),
               ),
             ),
             const SizedBox(width: 6),
             Pressable(
+              tooltip: 'Coach IA',
+              semanticLabel: 'Coach IA',
               onTap: () => context.push('/coach'),
               child: const CoachAvatar(size: 38),
             ),
             const SizedBox(width: 6),
             Pressable(
+              tooltip: 'Racha y logros',
+              semanticLabel: 'Racha y logros',
               onTap: () => context.push('/badges'),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
@@ -600,6 +612,15 @@ class LeagueResultDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final promoted = progress.lastResult == 'PROMOTED';
     final style = leagueStyle(progress.league);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    Widget emblem = LeagueEmblem(progress.league, size: 104);
+    if (!disableAnimations) {
+      emblem = emblem
+          .animate()
+          .scale(duration: 900.ms, curve: Curves.elasticOut)
+          .then()
+          .shimmer(duration: 1200.ms, color: Colors.white.withValues(alpha: 0.6));
+    }
     return Dialog(
       backgroundColor: AppTheme.card,
       shape: RoundedRectangleBorder(
@@ -616,11 +637,7 @@ class LeagueResultDialog extends StatelessWidget {
               style: AppTheme.label.copyWith(color: promoted ? AppTheme.success : AppTheme.warning),
             ),
             const SizedBox(height: 18),
-            LeagueEmblem(progress.league, size: 104)
-                .animate()
-                .scale(duration: 900.ms, curve: Curves.elasticOut)
-                .then()
-                .shimmer(duration: 1200.ms, color: Colors.white.withValues(alpha: 0.6)),
+            emblem,
             const SizedBox(height: 18),
             Text(
               promoted ? 'Subes a Liga ${style.label}' : 'Bajas a Liga ${style.label}',
@@ -667,60 +684,87 @@ class _WeeklyHero extends ConsumerWidget {
             ? 'Tu semana empieza con el primer entreno. ¿Hoy?'
             : 'Te ${goal - done == 1 ? 'falta 1 entreno' : 'faltan ${goal - done} entrenos'} para tu objetivo.';
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
-        gradient: brand.heroGradient,
-        border: Border.all(color: brand.primary.withValues(alpha: 0.38)),
-        boxShadow: [BoxShadow(color: brand.primary.withValues(alpha: 0.18), blurRadius: 30)],
+    return AppCard(
+      variant: AppCardVariant.hero,
+      radius: 28,
+      padding: EdgeInsets.zero,
+      margin: EdgeInsets.zero,
+      glow: completed ? AppTheme.success : brand.primary,
+      child: Stack(
+        children: [
+          Positioned(
+            top: 0,
+            left: 24,
+            right: 24,
+            height: 1.2,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.transparent,
+                      Colors.white.withValues(alpha: 0.42),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(children: [
+              Row(children: [
+                ProgressRing(
+                  value: goal == 0 ? 0 : done / goal,
+                  size: 102,
+                  stroke: 10,
+                  gradient: completed ? AppTheme.successGradient : brand.brandGradient,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: AnimatedCounter(
+                          value: done.toDouble(),
+                          suffix: '/$goal',
+                          style: AppTheme.display(28),
+                        ),
+                      ),
+                      Text('SEMANA', style: AppTheme.label.copyWith(fontSize: 9)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        completed ? 'SEMANA COMPLETADA' : 'OBJETIVO SEMANAL',
+                        style: AppTheme.label.copyWith(
+                          color: completed ? AppTheme.success : brand.secondary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        message,
+                        style: const TextStyle(fontSize: 14.5, height: 1.35, fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 18),
+              GradientButton(
+                label: active != null ? 'Continuar entrenamiento' : 'Empezar entrenamiento',
+                icon: active != null ? Icons.timer_rounded : Icons.play_arrow_rounded,
+                onPressed: () => context.go('/workout'),
+              ),
+            ]),
+          ),
+        ],
       ),
-      child: Column(children: [
-        Row(children: [
-          ProgressRing(
-            value: goal == 0 ? 0 : done / goal,
-            size: 102,
-            stroke: 10,
-            gradient: completed ? AppTheme.successGradient : brand.brandGradient,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: AnimatedCounter(
-                    value: done.toDouble(),
-                    suffix: '/$goal',
-                    style: AppTheme.display(28),
-                  ),
-                ),
-                Text('SEMANA', style: AppTheme.label.copyWith(fontSize: 9)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  completed ? 'SEMANA COMPLETADA' : 'OBJETIVO SEMANAL',
-                  style: AppTheme.label.copyWith(
-                    color: completed ? AppTheme.success : brand.secondary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(message, style: const TextStyle(fontSize: 14.5, height: 1.35, fontWeight: FontWeight.w500)),
-              ],
-            ),
-          ),
-        ]),
-        const SizedBox(height: 18),
-        GradientButton(
-          label: active != null ? 'Continuar entrenamiento' : 'Empezar entrenamiento',
-          icon: active != null ? Icons.timer_rounded : Icons.play_arrow_rounded,
-          onPressed: () => context.go('/workout'),
-        ),
-      ]),
     );
   }
 }
@@ -860,9 +904,11 @@ class _LiveBentoGrid extends ConsumerWidget {
   }
 
   Widget _buildWellnessTile(BuildContext context, DailyWellness? w) {
+    final brand = BrandTheme.of(context);
     final int? score = w?.readinessScore;
     final Color tierColor = score != null ? readinessTierColor(score) : AppTheme.accent;
-    final Gradient tierGrad = score != null ? readinessTierGradient(score) : AppTheme.successGradient;
+    final Gradient tierGrad =
+        score != null ? readinessTierGradient(score, brand: brand) : AppTheme.successGradient;
 
     return AppCard(
       margin: EdgeInsets.zero,
@@ -1245,10 +1291,7 @@ class _ActiveMesocycleCard extends ConsumerWidget {
     if (program == null) {
       return Pressable(
         key: const Key('dashboard_programs_shortcut'),
-        onTap: () {
-          AppTheme.tap();
-          context.push('/programs');
-        },
+        onTap: () => context.push('/programs'),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
@@ -1295,10 +1338,7 @@ class _ActiveMesocycleCard extends ConsumerWidget {
       glow: brand.primary,
       margin: EdgeInsets.zero,
       padding: const EdgeInsets.all(14),
-      onTap: () {
-        AppTheme.tap();
-        context.push('/programs');
-      },
+      onTap: () => context.push('/programs'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1392,10 +1432,7 @@ class _BossBanner extends ConsumerWidget {
       child: AppCard(
         margin: EdgeInsets.zero,
         glow: accent,
-        onTap: () {
-          AppTheme.tap();
-          context.push('/boss');
-        },
+        onTap: () => context.push('/boss'),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             IconBadge(
@@ -1428,14 +1465,11 @@ class _BossBanner extends ConsumerWidget {
             const Icon(Icons.chevron_right_rounded, color: AppTheme.textSecondary),
           ]),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: boss.hpFraction,
-              minHeight: 7,
-              backgroundColor: AppTheme.surface,
-              valueColor: AlwaysStoppedAnimation(accent),
-            ),
+          AnimatedProgressBar(
+            value: boss.hpFraction,
+            height: 7,
+            gradient: boss.defeated ? AppTheme.successGradient : AppTheme.fireGradient,
+            trackColor: AppTheme.surface,
           ),
         ]),
       ),
@@ -1683,47 +1717,49 @@ class _WrappedBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = wrappedPeriod();
     final name = monthNamesEs[p.month - 1];
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    Widget card = Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: const LinearGradient(
+          colors: [Color(0xFF3B1E9E), Color(0xFFFF4D8D), Color(0xFFFF8A00)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        boxShadow: [BoxShadow(color: AppTheme.hot.withValues(alpha: 0.3), blurRadius: 24)],
+      ),
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('CARVIGYM WRAPPED', style: AppTheme.label.copyWith(color: Colors.white70)),
+            const SizedBox(height: 2),
+            Text('Tu $name en historias', style: AppTheme.display(28)),
+            const Text(
+              'Tus números, tu ejercicio estrella y tu perfil del mes',
+              style: TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          width: 46,
+          height: 46,
+          decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+          child: const Icon(Icons.play_arrow_rounded, color: Color(0xFF3B1E9E), size: 30),
+        ),
+      ]),
+    );
+    if (!disableAnimations) {
+      card = card
+          .animate(onPlay: (c) => c.repeat())
+          .shimmer(delay: 2500.ms, duration: 1800.ms, color: Colors.white.withValues(alpha: 0.25));
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Pressable(
-        onTap: () {
-          AppTheme.tap();
-          context.push('/wrapped?y=${p.year}&m=${p.month}');
-        },
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            gradient: const LinearGradient(
-              colors: [Color(0xFF3B1E9E), Color(0xFFFF4D8D), Color(0xFFFF8A00)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            boxShadow: [BoxShadow(color: AppTheme.hot.withValues(alpha: 0.3), blurRadius: 24)],
-          ),
-          child: Row(children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('CARVIGYM WRAPPED', style: AppTheme.label.copyWith(color: Colors.white70)),
-                const SizedBox(height: 2),
-                Text('Tu $name en historias', style: AppTheme.display(28)),
-                const Text(
-                  'Tus números, tu ejercicio estrella y tu perfil del mes',
-                  style: TextStyle(fontSize: 12, color: Colors.white70),
-                ),
-              ]),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              width: 46,
-              height: 46,
-              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-              child: const Icon(Icons.play_arrow_rounded, color: Color(0xFF3B1E9E), size: 30),
-            ),
-          ]),
-        )
-            .animate(onPlay: (c) => c.repeat())
-            .shimmer(delay: 2500.ms, duration: 1800.ms, color: Colors.white.withValues(alpha: 0.25)),
+        onTap: () => context.push('/wrapped?y=${p.year}&m=${p.month}'),
+        child: card,
       ),
     );
   }
@@ -1850,6 +1886,7 @@ class _BodySectionState extends ConsumerState<_BodySection> {
     final recovery = ref.watch(recoveryProvider).valueOrNull;
     final byRecovery = recovery?.byMuscle ?? const <String, MuscleRecovery>{};
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     final recoveryMap = <String, double>{
       for (final m in muscleNames.keys) m: (byRecovery[m]?.recovery ?? 100).toDouble(),
@@ -1907,10 +1944,7 @@ class _BodySectionState extends ConsumerState<_BodySection> {
               ),
               Pressable(
                 key: const Key('dashboard_anatomy_studio_btn'),
-                onTap: () {
-                  AppTheme.tap();
-                  context.push('/anatomy');
-                },
+                onTap: () => context.push('/anatomy'),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                   decoration: BoxDecoration(
@@ -1939,19 +1973,21 @@ class _BodySectionState extends ConsumerState<_BodySection> {
           ),
           const SizedBox(height: 12),
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
+            duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 300),
             child: _use3d
                 ? (_recoveryMode
                     ? AnatomyViewer3D.recovery(
                         recoveryMap,
                         key: const ValueKey('anatomy3d-recovery'),
                         height: 300,
+                        accentColor: brand.primary,
                         onMuscleTap: handle3dTap,
                       )
                     : AnatomyViewer3D.ranks(
                         rankTierMap,
                         key: const ValueKey('anatomy3d-ranks'),
                         height: 300,
+                        accentColor: brand.primary,
                         onMuscleTap: handle3dTap,
                       ))
                 : BodyMap(
@@ -2016,6 +2052,7 @@ class _ModeTogglePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -2026,8 +2063,20 @@ class _ModeTogglePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _seg(label: '3D', active: is3d, key: const Key('body_toggle_3d'), onTap: () => onChanged(true)),
-          _seg(label: '2D', active: !is3d, key: const Key('body_toggle_2d'), onTap: () => onChanged(false)),
+          _seg(
+            label: '3D',
+            active: is3d,
+            key: const Key('body_toggle_3d'),
+            disableAnimations: disableAnimations,
+            onTap: () => onChanged(true),
+          ),
+          _seg(
+            label: '2D',
+            active: !is3d,
+            key: const Key('body_toggle_2d'),
+            disableAnimations: disableAnimations,
+            onTap: () => onChanged(false),
+          ),
         ],
       ),
     );
@@ -2037,6 +2086,7 @@ class _ModeTogglePill extends StatelessWidget {
     required String label,
     required bool active,
     required Key key,
+    required bool disableAnimations,
     required VoidCallback onTap,
   }) {
     return GestureDetector(
@@ -2044,7 +2094,7 @@ class _ModeTogglePill extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
           gradient: active ? brand.brandGradient : null,

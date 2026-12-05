@@ -37,7 +37,7 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Ranking'),
+      title: const Text('Ranking', maxLines: 1, overflow: TextOverflow.ellipsis),
       actions: [
         IconButton(
           tooltip: 'Boss Fight Semanal',
@@ -89,7 +89,10 @@ class _RankingScreenState extends ConsumerState<RankingScreen> with SingleTicker
               color: BrandTheme.of(context).primary,
               backgroundColor: AppTheme.card,
               onRefresh: () => ref.refresh(leaderboardProvider(_muscle).future),
-              child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 120), children: [
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+                children: [
                 _Podium(entries: podium, myId: myId),
                 const SizedBox(height: 12),
                 for (final (i, e) in rest.indexed)
@@ -147,7 +150,10 @@ class _MyRanksState extends ConsumerState<_MyRanks> {
           },
           child: ResponsiveContainer(
             maxWidth: 1080,
-            child: ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 120), children: [
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
+              children: [
               _BossRaidBanner(boss: boss),
               AppCard(
                 padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
@@ -184,20 +190,14 @@ class _MyRanksState extends ConsumerState<_MyRanks> {
                                 label: '3D',
                                 active: _use3d,
                                 brand: brand,
-                                onTap: () {
-                                  AppTheme.tap();
-                                  setState(() => _use3d = true);
-                                },
+                                onTap: () => setState(() => _use3d = true),
                               ),
                               const SizedBox(width: 2),
                               _MapModePill(
                                 label: '2D',
                                 active: !_use3d,
                                 brand: brand,
-                                onTap: () {
-                                  AppTheme.tap();
-                                  setState(() => _use3d = false);
-                                },
+                                onTap: () => setState(() => _use3d = false),
                               ),
                             ],
                           ),
@@ -292,6 +292,7 @@ class _MapModePill extends StatelessWidget {
     return Pressable(
       onTap: onTap,
       pressedScale: 0.95,
+      borderRadius: BorderRadius.circular(9),
       child: AnimatedContainer(
         duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -321,6 +322,8 @@ class _BossRaidBanner extends StatelessWidget {
     final b = boss;
     final defeated = b?.defeated ?? false;
     final accent = defeated ? AppTheme.success : AppTheme.fire;
+    final badgeGradient = defeated ? AppTheme.successGradient : AppTheme.fireGradient;
+    final onBadge = pickOnGradient(badgeGradient.colors);
 
     return AppCard(
       onTap: () => context.push('/boss'),
@@ -344,14 +347,14 @@ class _BossRaidBanner extends StatelessWidget {
               height: 44,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: defeated ? AppTheme.successGradient : AppTheme.fireGradient,
+                gradient: badgeGradient,
                 boxShadow: [
                   BoxShadow(color: accent.withValues(alpha: 0.45), blurRadius: 16),
                 ],
               ),
               child: Icon(
                 defeated ? Icons.emoji_events_rounded : Icons.whatshot_rounded,
-                color: Colors.white,
+                color: onBadge,
                 size: 24,
               ),
             ),
@@ -399,11 +402,15 @@ class _BossRaidBanner extends StatelessWidget {
                     b != null
                         ? (defeated
                             ? '¡Comunidad victoriosa! ${b.totalContributors} atacantes'
-                            : '${b.hpPercent.toStringAsFixed(0)}% HP restante · ${b.totalContributors} atacantes')
+                            : '${(b.hpPercent.isFinite ? b.hpPercent.clamp(0.0, 100.0) : 0.0).toStringAsFixed(0)}% HP restante · ${b.totalContributors} atacantes')
                         : 'Raid cooperativo · Golpea al Boss con tus entrenos',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                    style: const TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 12,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ],
               ),
@@ -413,14 +420,12 @@ class _BossRaidBanner extends StatelessWidget {
           ]),
           if (b != null) ...[
             const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: b.hpFraction,
-                minHeight: 7,
-                backgroundColor: AppTheme.surface,
-                valueColor: AlwaysStoppedAnimation(accent),
-              ),
+            AnimatedProgressBar(
+              value: b.hpFraction,
+              height: 7,
+              gradient: badgeGradient,
+              showGlowDot: false,
+              semanticLabel: 'Vida restante del Boss ${b.name}',
             ),
           ],
         ],
@@ -520,7 +525,7 @@ class _PodiumSpot extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         gradient: LinearGradient(
-          colors: [colors.first.withValues(alpha: 0.55), colors.last.withValues(alpha: 0.15)],
+          colors: [colors.first.withValues(alpha: 0.36), colors.last.withValues(alpha: 0.12)],
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
         ),
@@ -583,7 +588,12 @@ class _LeaderRow extends StatelessWidget {
       const SizedBox(width: 8),
       RankEmblem(entry.currentRank, size: 30, glow: false),
       const SizedBox(width: 10),
-      Text('${entry.rankPoints}', style: AppTheme.display(20)),
+      Text(
+        '${entry.rankPoints}',
+        style: AppTheme.display(20).copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     ]),
   );
 }

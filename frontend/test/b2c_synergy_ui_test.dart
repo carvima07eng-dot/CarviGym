@@ -924,6 +924,7 @@ void main() {
         size: const Size(360, 640),
         textScale: 1.25,
         overrides: [
+          currentUserIdProvider.overrideWithValue(1),
           wellnessOverviewProvider.overrideWith((ref) async => overview),
           wellnessRepositoryProvider.overrideWithValue(spyRepo),
           myOrganizationsProvider.overrideWith((ref) async => const []),
@@ -973,7 +974,7 @@ void main() {
       await tester.tap(find.text('Actualizar estado diario'));
       await tester.pumpAndSettle();
       // Inline error appears and sheet stays open
-      expect(find.text('Entre 30 y 250 kg'), findsOneWidget);
+      expect(find.text('Entre 25 y 350 kg'), findsOneWidget);
       expect(spyRepo.updateMetricsCalls, 2);
 
       // Fix weight, pick soreness 4, enter notes, submit without touching sleep slider
@@ -1050,6 +1051,7 @@ void main() {
         const WellnessScreen(),
         size: const Size(390, 844),
         overrides: [
+          currentUserIdProvider.overrideWithValue(1),
           wellnessOverviewProvider.overrideWith((ref) async => overview),
           wellnessRepositoryProvider.overrideWithValue(spyRepo),
           myOrganizationsProvider.overrideWith((ref) async => const []),

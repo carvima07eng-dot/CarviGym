@@ -8,7 +8,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface CommentRepository extends JpaRepository<Comment, Long> {
     @EntityGraph(attributePaths = "author")
-    Page<Comment> findByPostIdOrderByCreatedAtAsc(Long postId, Pageable pageable);
+    Page<Comment> findByPostIdOrderByCreatedAtAscIdAsc(Long postId, Pageable pageable);
 
     void deleteByPostId(Long postId);
 }

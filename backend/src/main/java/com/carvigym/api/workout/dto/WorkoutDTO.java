@@ -24,6 +24,7 @@ public class WorkoutDTO {
     private Integer durationMinutes;
     private Double totalVolume;
     private Long routineId;
+    private String routineName;
     private List<WorkoutSetDTO> sets;
     /** Only filled in the response to finishing the workout. */
     private XpAwardDTO xpAward;

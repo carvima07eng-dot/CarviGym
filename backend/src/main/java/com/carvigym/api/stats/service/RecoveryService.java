@@ -118,7 +118,12 @@ public class RecoveryService {
 
     @Transactional(readOnly = true)
     public RecoveryDTO getRecovery(Long userId) {
-        return computeRecovery(userId, LocalDateTime.now());
+        return computeRecovery(userId, LocalDateTime.now(), true);
+    }
+
+    @Transactional(readOnly = true)
+    public RecoveryDTO getRecovery(Long userId, boolean includeWellness) {
+        return computeRecovery(userId, LocalDateTime.now(), includeWellness);
     }
 
     @Transactional
@@ -143,6 +148,10 @@ public class RecoveryService {
     }
 
     RecoveryDTO computeRecovery(Long userId, LocalDateTime now) {
+        return computeRecovery(userId, now, true);
+    }
+
+    RecoveryDTO computeRecovery(Long userId, LocalDateTime now, boolean includeWellness) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
 
@@ -195,10 +204,12 @@ public class RecoveryService {
         BiomechanicsDTO biomechanics = buildBiomechanics(
                 user, now.toLocalDate(), overall, pushSets, pullSets, upperSets, lowerSets, setsLast7Days);
 
-        Integer todayReadiness = wellnessLogRepository.findByUserIdAndLogDate(userId, now.toLocalDate())
-                .filter(l -> Boolean.TRUE.equals(l.getWellbeingCheckInLogged()))
-                .map(WellnessService::computeReadinessScore)
-                .orElse(null);
+        Integer todayReadiness = includeWellness
+                ? wellnessLogRepository.findByUserIdAndLogDate(userId, now.toLocalDate())
+                        .filter(l -> Boolean.TRUE.equals(l.getWellbeingCheckInLogged()))
+                        .map(WellnessService::computeReadinessScore)
+                        .orElse(null)
+                : null;
 
         return RecoveryDTO.builder()
                 .overall(overall)

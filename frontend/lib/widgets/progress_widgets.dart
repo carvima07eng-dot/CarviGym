@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../config/leagues.dart';
@@ -102,7 +103,7 @@ class _ShieldPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ShieldPainter old) => old.colors != colors;
+  bool shouldRepaint(_ShieldPainter old) => !listEquals(old.colors, colors);
 }
 
 /// Circular level badge with a gradient rim.
@@ -135,7 +136,7 @@ class LevelBadge extends StatelessWidget {
   }
 }
 
-/// Animated XP bar with a moving sheen.
+/// Animated XP bar with a moving sheen (honors reduced motion).
 class XpBar extends StatelessWidget {
   final double fraction;
   final double from;
@@ -145,32 +146,48 @@ class XpBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final safeFrom = from.isFinite ? from.clamp(0.0, 1.0) : 0.0;
+    final safeFraction = fraction.isFinite ? fraction.clamp(0.0, 1.0) : 0.0;
+    final safeHeight = height.isFinite ? height.clamp(0.0, 64.0) : 10.0;
+
+    Widget fill = Container(
+      decoration: BoxDecoration(
+        gradient: brand.brandGradient,
+        borderRadius: BorderRadius.circular(safeHeight),
+      ),
+    );
+    if (!disableAnimations && safeFraction > 0.0) {
+      fill = fill
+          .animate(onPlay: (c) => c.repeat())
+          .shimmer(
+            duration: 2200.ms,
+            delay: 800.ms,
+            color: Colors.white.withValues(alpha: 0.45),
+          );
+    }
+
     return ClipRRect(
-      borderRadius: BorderRadius.circular(height),
+      borderRadius: BorderRadius.circular(safeHeight),
       child: SizedBox(
         width: double.infinity,
-        height: height,
+        height: safeHeight,
         child: Stack(fit: StackFit.expand, children: [
           const ColoredBox(color: AppTheme.cardHigh),
           TweenAnimationBuilder<double>(
-            tween: Tween(begin: from.clamp(0.0, 1.0), end: fraction.clamp(0.0, 1.0)),
-            duration: const Duration(milliseconds: 1200),
+            tween: Tween(
+              begin: disableAnimations ? safeFraction : safeFrom,
+              end: safeFraction,
+            ),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 1200),
             curve: Curves.easeOutCubic,
-            builder: (_, v, __) => FractionallySizedBox(
+            child: fill,
+            builder: (_, v, child) => FractionallySizedBox(
               alignment: Alignment.centerLeft,
               widthFactor: v,
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: brand.brandGradient,
-                  borderRadius: BorderRadius.circular(height),
-                ),
-              )
-                  .animate(onPlay: (c) => c.repeat())
-                  .shimmer(
-                    duration: 2200.ms,
-                    delay: 800.ms,
-                    color: Colors.white.withValues(alpha: 0.45),
-                  ),
+              child: child,
             ),
           ),
         ]),

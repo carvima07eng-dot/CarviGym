@@ -518,7 +518,7 @@ BodyMeasurementOverview _measurementOverview() {
     ),
     bicepSymmetryPct: 98.75,
     thighSymmetryPct: 97.5,
-    history: [latest, older],
+    history: [older, latest],
   );
 }
 
@@ -978,7 +978,7 @@ void main() {
       await tester.enterText(find.widgetWithText(TextField, '% Grasa'), '95');
       await tester.tap(find.byKey(const Key('save_body_measurement_btn')));
       await tester.pump();
-      expect(find.text('Entre 2 y 65 %'), findsOneWidget);
+      expect(find.text('Entre 2 y 70 %'), findsOneWidget);
       expect(spyRepo.upsertCalls, 0);
 
       // Enter valid comma decimals & submit -> calls upsert + invalidates all 3 providers!
@@ -999,7 +999,7 @@ void main() {
       expect(wellnessReads, greaterThanOrEqualTo(2));
       expect(standardsReads, greaterThanOrEqualTo(2));
 
-      // Delete measurement from timeline
+      // Delete measurement from timeline (newest-first ordering puts latest id 21 first)
       await _scrollAndTap(tester, find.byTooltip('Eliminar medición').first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));

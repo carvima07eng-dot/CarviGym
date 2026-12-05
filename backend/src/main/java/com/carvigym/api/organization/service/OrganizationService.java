@@ -384,7 +384,7 @@ public class OrganizationService {
         int occupancyPct = computeOccupancyPct(occupancy, org.getMaxCapacity());
 
         List<GymClass> classes = classRepository
-                .findByOrganizationIdAndCancelledFalseAndStartTimeAfterOrderByStartTimeAsc(orgId, now.minusMinutes(30));
+                .findByOrganizationIdAndCancelledFalseAndStartTimeAfterOrderByStartTimeAsc(orgId, now.minusHours(4));
         List<GymClassDTO> classDTOs = mapClasses(classes, user.getId());
 
         List<ClubAnnouncementDTO> announcements = announcementRepository
@@ -1732,7 +1732,10 @@ public class OrganizationService {
 
     private void cancelFutureBookingsForMember(Long orgId, Long userId) {
         LocalDateTime now = LocalDateTime.now();
-        List<GymClassBooking> userBookings = bookingRepository.findByOrganizationIdAndUserId(orgId, userId);
+        // Acquire GymClass locks strictly in gymClass.id ASC order to prevent AB-BA deadlocks on concurrent leaves
+        List<GymClassBooking> userBookings = bookingRepository.findByOrganizationIdAndUserId(orgId, userId).stream()
+                .sorted(Comparator.comparing(b -> b.getGymClass().getId()))
+                .toList();
         for (GymClassBooking booking : userBookings) {
             if (booking.getStatus() != BookingStatus.CONFIRMED && booking.getStatus() != BookingStatus.WAITLISTED) {
                 continue;
@@ -1743,12 +1746,11 @@ public class OrganizationService {
             GymClass lockedClass = classRepository.findByIdAndOrganizationIdForUpdate(
                     booking.getGymClass().getId(), orgId).orElse(null);
             if (lockedClass == null) continue;
-            boolean wasConfirmed = booking.getStatus() == BookingStatus.CONFIRMED;
             booking.setStatus(BookingStatus.CANCELLED);
-            bookingRepository.save(booking);
-            if (wasConfirmed) {
-                promoteNextEligibleWaitlist(orgId, lockedClass);
-            }
+            bookingRepository.saveAndFlush(booking);
+            // Always evaluate waitlist promotion under the GymClass lock (handles concurrent
+            // WAITLISTED -> CONFIRMED promotions without stale pre-lock status reads)
+            promoteNextEligibleWaitlist(orgId, lockedClass);
         }
     }
 

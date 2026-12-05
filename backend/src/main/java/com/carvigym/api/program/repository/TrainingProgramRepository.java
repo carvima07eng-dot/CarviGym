@@ -19,6 +19,9 @@ public interface TrainingProgramRepository extends JpaRepository<TrainingProgram
 
     Optional<TrainingProgram> findFirstByUserIdAndActiveTrueOrderByCreatedAtDesc(Long userId);
 
+    @Query("SELECT p.id FROM TrainingProgram p WHERE p.user.id = :userId AND p.active = true ORDER BY p.createdAt DESC, p.id DESC")
+    List<Long> findActiveProgramIdsByUserId(@Param("userId") Long userId);
+
     @EntityGraph(attributePaths = {"user", "organization", "assignedBy", "days", "days.routine", "days.completedWorkout"})
     Optional<TrainingProgram> findWithDetailsById(Long id);
 

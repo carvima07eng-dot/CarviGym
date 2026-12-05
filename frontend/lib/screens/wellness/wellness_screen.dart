@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
@@ -7,7 +8,10 @@ import '../../config/theme.dart';
 import '../../models/body_measurement.dart';
 import '../../models/organization.dart';
 import '../../models/wellness.dart';
+import '../../providers/auth_provider.dart';
+import '../../providers/gamification_provider.dart';
 import '../../providers/organization_provider.dart';
+import '../../providers/progress_provider.dart';
 import '../../providers/stats_provider.dart';
 import '../../providers/wellness_provider.dart';
 import '../../repositories/api_client.dart';
@@ -23,11 +27,11 @@ Color readinessTierColor(int score) {
   return AppTheme.error;
 }
 
-LinearGradient readinessTierGradient(int score) {
+LinearGradient readinessTierGradient(int score, {BrandTheme? brand}) {
   final primary = readinessTierColor(score);
   final secondary = switch (score) {
     >= 80 => AppTheme.accent,
-    >= 60 => AppTheme.primary,
+    >= 60 => brand?.primary ?? AppTheme.primary,
     >= 45 => AppTheme.fire,
     _ => AppTheme.hot,
   };
@@ -60,19 +64,27 @@ String _shortDateEs(String raw) {
 
 final _wellnessByDateProvider =
     FutureProvider.autoDispose.family<WellnessOverview, String>((ref, date) async {
+  final uid = ref.watch(currentUserIdProvider);
+  if (uid == null) return Completer<WellnessOverview>().future;
   return ref.read(wellnessRepositoryProvider).getToday(date: date);
 });
 
 enum _TrendMetric {
-  readiness('Recuperación', '', AppTheme.success),
-  weight('Peso (kg)', ' kg', AppTheme.accent),
-  calories('Calorías', ' kcal', AppTheme.fire),
-  sleep('Sueño (h)', ' h', AppTheme.primary);
+  readiness('Recuperación', ''),
+  weight('Peso (kg)', ' kg'),
+  calories('Calorías', ' kcal'),
+  sleep('Sueño (h)', ' h');
 
   final String label;
   final String unit;
-  final Color color;
-  const _TrendMetric(this.label, this.unit, this.color);
+  const _TrendMetric(this.label, this.unit);
+
+  Color colorFor(BrandTheme brand) => switch (this) {
+        _TrendMetric.readiness => AppTheme.success,
+        _TrendMetric.weight => brand.secondary,
+        _TrendMetric.calories => AppTheme.fire,
+        _TrendMetric.sleep => brand.primary,
+      };
 }
 
 class _QuickMealPreset {
@@ -164,6 +176,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
     try {
       await action();
       ref.invalidate(wellnessOverviewProvider);
+      ref.invalidate(strengthStandardsProvider);
+      ref.invalidate(trainingHeatmapProvider);
+      ref.invalidate(progressProvider);
+      ref.invalidate(leagueProvider);
+      ref.invalidate(streakProvider);
       if (!_isToday) {
         ref.invalidate(_wellnessByDateProvider(_selectedDateStr));
       }
@@ -269,6 +286,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
       ref.invalidate(bodyMeasurementsProvider);
       ref.invalidate(wellnessOverviewProvider);
       ref.invalidate(strengthStandardsProvider);
+      ref.invalidate(trainingHeatmapProvider);
       if (!_isToday) {
         ref.invalidate(_wellnessByDateProvider(_selectedDateStr));
       }
@@ -317,7 +335,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
         }) async {
           await _mutateMeasurement(
             () => ref.read(wellnessRepositoryProvider).upsertMeasurement(
-                  measuredOn: _mutationDateParam,
+                  measuredOn: _selectedDateStr,
                   weightKg: weightKg,
                   bodyFatPct: bodyFatPct,
                   neckCm: neckCm,
@@ -369,7 +387,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                 icon: const Icon(Icons.arrow_back_rounded),
                 onPressed: () => context.go('/'),
               ),
-        title: const Text('Nutrición & Bienestar'),
+        title: const Text(
+          'Nutrición & Bienestar',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           if (_saving)
             const Padding(
@@ -403,8 +425,8 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
               final d = overview.today;
 
               final daySwitcher = _buildDaySwitcher(brand);
-              final readinessCard = _buildReadinessHero(overview, d);
-              final hydrationCard = _buildHydrationCard(d);
+              final readinessCard = _buildReadinessHero(overview, d, brand);
+              final hydrationCard = _buildHydrationCard(d, brand);
               final macrosCard = _buildMacrosSection(d);
               final trendCard = _buildSevenDayTrendSection(overview);
               final quickMeals = _buildQuickMealsSection();
@@ -579,9 +601,9 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
     );
   }
 
-  Widget _buildReadinessHero(WellnessOverview overview, DailyWellness d) {
+  Widget _buildReadinessHero(WellnessOverview overview, DailyWellness d, BrandTheme brand) {
     final readinessColor = readinessTierColor(d.readinessScore);
-    final readinessGrad = readinessTierGradient(d.readinessScore);
+    final readinessGrad = readinessTierGradient(d.readinessScore, brand: brand);
     final stepsFraction = (d.steps / _stepsDailyGoal).clamp(0.0, 1.0);
     final stressColor = _stressTierColor(d.stressLevel);
 
@@ -677,7 +699,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                 Icons.bedtime_rounded,
                 d.sleepHours > 0 ? '${d.sleepHours.toStringAsFixed(1)} h' : '--',
                 'Sueño',
-                AppTheme.primary,
+                brand.primary,
               ),
               const SizedBox(width: 6),
               _miniMetric(Icons.bolt_rounded, '${d.energyLevel}/5', 'Energía', AppTheme.success),
@@ -726,16 +748,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: LinearProgressIndicator(
-                    value: stepsFraction,
-                    minHeight: 6,
-                    backgroundColor: AppTheme.card,
-                    valueColor: AlwaysStoppedAnimation(
-                      stepsFraction >= 1 ? AppTheme.success : AppTheme.accent,
-                    ),
-                  ),
+                AnimatedProgressBar(
+                  value: stepsFraction,
+                  height: 6,
+                  color: stepsFraction >= 1 ? AppTheme.success : AppTheme.accent,
+                  trackColor: AppTheme.card,
                 ),
                 if (d.sorenessLevel != null || (d.notes != null && d.notes!.trim().isNotEmpty)) ...[
                   const SizedBox(height: 8),
@@ -790,7 +807,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
     );
   }
 
-  Widget _buildHydrationCard(DailyWellness d) {
+  Widget _buildHydrationCard(DailyWellness d, BrandTheme brand) {
     return AppCard(
       glow: AppTheme.accent,
       child: Column(
@@ -798,7 +815,7 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
         children: [
           Row(
             children: [
-              const IconBadge(Icons.water_drop_rounded, size: 40, gradient: AppTheme.brandGradient),
+              IconBadge(Icons.water_drop_rounded, size: 40, gradient: brand.brandGradient),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -821,14 +838,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(
-              value: d.waterProgress,
-              minHeight: 9,
-              backgroundColor: AppTheme.surface,
-              valueColor: const AlwaysStoppedAnimation(AppTheme.accent),
-            ),
+          AnimatedProgressBar(
+            value: d.waterProgress,
+            height: 9,
+            color: AppTheme.accent,
+            trackColor: AppTheme.surface,
           ),
           const SizedBox(height: 12),
           Row(
@@ -1214,14 +1228,11 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
             ],
           ),
           const SizedBox(height: 5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: fraction,
-              minHeight: 7,
-              backgroundColor: AppTheme.surface,
-              valueColor: AlwaysStoppedAnimation(color),
-            ),
+          AnimatedProgressBar(
+            value: fraction,
+            height: 7,
+            color: color,
+            trackColor: AppTheme.surface,
           ),
         ],
       );
@@ -1270,9 +1281,10 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
     final calfSym = overview.calfSymmetryPct ??
         _computeSymmetryPct(latest?.leftCalfCm, latest?.rightCalfCm);
     final hasSymmetry = bicepSym != null || thighSym != null || calfSym != null;
+    final newestFirst = overview.history.reversed.toList();
     final visibleHistory = _showAllMeasurements
-        ? overview.history
-        : overview.history.take(5).toList();
+        ? newestFirst
+        : newestFirst.take(5).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1466,7 +1478,18 @@ class _WellnessScreenState extends ConsumerState<WellnessScreen> {
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   key: const Key('wellness_add_measurement_btn'),
-                  onPressed: _saving ? null : () => _openBodyMeasurementSheet(latest),
+                  onPressed: _saving
+                      ? null
+                      : () {
+                          BodyMeasurement? forSelectedDate;
+                          for (final m in overview.history) {
+                            if (m.measuredOn == _selectedDateStr) {
+                              forSelectedDate = m;
+                              break;
+                            }
+                          }
+                          _openBodyMeasurementSheet(forSelectedDate ?? latest);
+                        },
                   icon: const Icon(Icons.straighten_rounded, size: 18),
                   label: const Text('+ Registrar medidas'),
                 ),
@@ -1781,8 +1804,10 @@ class _WellnessTrendChart extends StatelessWidget {
       maxY = (rawMax + pad).ceilToDouble();
     }
 
-    final accent = metric.color;
-    final secondary = metric == _TrendMetric.readiness ? AppTheme.accent : AppTheme.primary;
+    final brand = BrandTheme.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final accent = metric.colorFor(brand);
+    final secondary = metric == _TrendMetric.readiness ? brand.secondary : brand.primary;
 
     return SizedBox(
       height: 185,
@@ -1913,7 +1938,7 @@ class _WellnessTrendChart extends StatelessWidget {
             ),
           ),
         ),
-        duration: const Duration(milliseconds: 220),
+        duration: disableAnimations ? Duration.zero : const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
       ),
     );
@@ -2191,10 +2216,13 @@ class _BiometricsSheetState extends State<_BiometricsSheet> {
   void _submit() {
     final rawWeight = _weightCtrl.text.trim().replaceAll(',', '.');
     final parsedWeight = rawWeight.isEmpty ? null : double.tryParse(rawWeight);
-    final String? weightErr =
-        rawWeight.isNotEmpty && (parsedWeight == null || parsedWeight < 30.0 || parsedWeight > 250.0)
-            ? 'Entre 30 y 250 kg'
-            : null;
+    final String? weightErr = rawWeight.isNotEmpty &&
+            (parsedWeight == null ||
+                !parsedWeight.isFinite ||
+                parsedWeight < 25.0 ||
+                parsedWeight > 350.0)
+        ? 'Entre 25 y 350 kg'
+        : null;
 
     final rawSteps = _stepsCtrl.text.trim();
     final parsedStepsRaw = rawSteps.isEmpty ? null : int.tryParse(rawSteps);
@@ -2496,19 +2524,19 @@ class _BodyMeasurementSheetState extends State<_BodyMeasurementSheet> {
   Future<void> _submit() async {
     if (_submitting) return;
     final nextErrors = <String, String>{};
-    final weight = _parseField('weight', _weightCtrl, min: 30, max: 250, unit: 'kg', nextErrors: nextErrors);
-    final bodyFat = _parseField('bodyFat', _bodyFatCtrl, min: 2, max: 65, unit: '%', nextErrors: nextErrors);
-    final shoulders = _parseField('shoulders', _shouldersCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
+    final weight = _parseField('weight', _weightCtrl, min: 25, max: 350, unit: 'kg', nextErrors: nextErrors);
+    final bodyFat = _parseField('bodyFat', _bodyFatCtrl, min: 2, max: 70, unit: '%', nextErrors: nextErrors);
+    final shoulders = _parseField('shoulders', _shouldersCtrl, min: 60, max: 200, unit: 'cm', nextErrors: nextErrors);
     final chest = _parseField('chest', _chestCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
     final waist = _parseField('waist', _waistCtrl, min: 40, max: 200, unit: 'cm', nextErrors: nextErrors);
     final hips = _parseField('hips', _hipsCtrl, min: 50, max: 200, unit: 'cm', nextErrors: nextErrors);
     final leftBicep = _parseField('leftBicep', _leftBicepCtrl, min: 15, max: 80, unit: 'cm', nextErrors: nextErrors);
     final rightBicep = _parseField('rightBicep', _rightBicepCtrl, min: 15, max: 80, unit: 'cm', nextErrors: nextErrors);
-    final leftThigh = _parseField('leftThigh', _leftThighCtrl, min: 25, max: 110, unit: 'cm', nextErrors: nextErrors);
-    final rightThigh = _parseField('rightThigh', _rightThighCtrl, min: 25, max: 110, unit: 'cm', nextErrors: nextErrors);
-    final neck = _parseField('neck', _neckCtrl, min: 20, max: 70, unit: 'cm', nextErrors: nextErrors);
-    final leftCalf = _parseField('leftCalf', _leftCalfCtrl, min: 15, max: 75, unit: 'cm', nextErrors: nextErrors);
-    final rightCalf = _parseField('rightCalf', _rightCalfCtrl, min: 15, max: 75, unit: 'cm', nextErrors: nextErrors);
+    final leftThigh = _parseField('leftThigh', _leftThighCtrl, min: 30, max: 120, unit: 'cm', nextErrors: nextErrors);
+    final rightThigh = _parseField('rightThigh', _rightThighCtrl, min: 30, max: 120, unit: 'cm', nextErrors: nextErrors);
+    final neck = _parseField('neck', _neckCtrl, min: 20, max: 80, unit: 'cm', nextErrors: nextErrors);
+    final leftCalf = _parseField('leftCalf', _leftCalfCtrl, min: 20, max: 80, unit: 'cm', nextErrors: nextErrors);
+    final rightCalf = _parseField('rightCalf', _rightCalfCtrl, min: 20, max: 80, unit: 'cm', nextErrors: nextErrors);
 
     final hasAny = [
       weight,
@@ -2539,6 +2567,11 @@ class _BodyMeasurementSheetState extends State<_BodyMeasurementSheet> {
     }
 
     final notes = _notesCtrl.text.trim();
+    final hadInitialNotes =
+        widget.initial?.notes != null && widget.initial!.notes!.trim().isNotEmpty;
+    final String? notesPayload = notes.isNotEmpty
+        ? notes
+        : (hadInitialNotes ? '' : null);
     setState(() {
       _submitting = true;
       _formError = null;
@@ -2558,7 +2591,7 @@ class _BodyMeasurementSheetState extends State<_BodyMeasurementSheet> {
         rightThighCm: rightThigh,
         leftCalfCm: leftCalf,
         rightCalfCm: rightCalf,
-        notes: notes.isEmpty ? null : notes,
+        notes: notesPayload,
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import '../../models/routine.dart';
 import '../../providers/exercise_provider.dart';
 import '../../providers/organization_provider.dart';
 import '../../providers/routine_provider.dart';
+import '../technique_sheet.dart';
 import '../workout/plate_calculator_sheet.dart';
 import '../workout/warmup_calculator_sheet.dart';
 
@@ -39,6 +41,7 @@ class CommandPaletteItem {
   final String? route;
   final bool pushRoute;
   final void Function(BuildContext context)? customAction;
+  final Exercise? exercise;
 
   const CommandPaletteItem({
     required this.id,
@@ -52,6 +55,7 @@ class CommandPaletteItem {
     this.route,
     this.pushRoute = false,
     this.customAction,
+    this.exercise,
   });
 }
 
@@ -199,14 +203,34 @@ Future<void> showCommandPalette(
     return;
   }
 
-  if (selected.id.startsWith('exercise:') && onSelectExercise != null) {
-    final id = int.tryParse(selected.id.substring('exercise:'.length));
-    final exercises = ref.read(allExercisesProvider).valueOrNull ?? const [];
-    for (final e in exercises) {
-      if (e.id == id) {
-        onSelectExercise(e);
-        return;
+  if (selected.id.startsWith('exercise:')) {
+    Exercise? matched = selected.exercise;
+    if (matched == null) {
+      final id = int.tryParse(selected.id.substring('exercise:'.length));
+      final exercises = ref.read(allExercisesProvider).valueOrNull ?? const [];
+      for (final e in exercises) {
+        if (e.id == id) {
+          matched = e;
+          break;
+        }
       }
+    }
+    if (matched != null) {
+      if (onSelectExercise != null) {
+        onSelectExercise(matched);
+      } else {
+        unawaited(
+          showTechniqueSheet(
+            context,
+            exerciseId: matched.id,
+            name: matched.name,
+            muscleGroup: matched.muscleGroup,
+            category: matched.category,
+            description: matched.description,
+          ),
+        );
+      }
+      return;
     }
   }
 
@@ -389,7 +413,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         accentColor: brand.primary,
         keywords: const ['workout', 'entrenar', 'sesion', 'gym', 'training', 'series'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:spotter',
         title: 'Spotter IA (Cámara + Voz)',
         subtitle: 'Análisis biomecánico en vivo, VBT y comandos por voz',
@@ -397,8 +421,8 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         section: CommandPaletteSection.navigation,
         route: '/form-scanner',
         pushRoute: true,
-        accentColor: AppTheme.accent,
-        keywords: [
+        accentColor: brand.secondary,
+        keywords: const [
           'spotter',
           'ia',
           'ai',
@@ -433,15 +457,15 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
           'fatiga',
         ],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:programs',
         title: 'Planificador de Mesociclos IA',
         subtitle: 'Periodización inteligente por bloques y progresión',
         icon: Icons.calendar_month_rounded,
         section: CommandPaletteSection.navigation,
         route: '/programs',
-        accentColor: AppTheme.primary,
-        keywords: [
+        accentColor: brand.primary,
+        keywords: const [
           'planificador',
           'mesociclos',
           'ia',
@@ -492,7 +516,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         accentColor: AppTheme.fire,
         keywords: ['boss', 'fight', 'jefe', 'raid', 'batalla', 'cooperativo'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:card',
         title: 'Carta 3D',
         subtitle: 'Tu tarjeta holográfica de atleta compartible',
@@ -500,18 +524,18 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         section: CommandPaletteSection.navigation,
         route: '/card',
         pushRoute: true,
-        accentColor: AppTheme.accent,
-        keywords: ['carta', '3d', 'card', 'athlete', 'tarjeta', 'holografica'],
+        accentColor: brand.secondary,
+        keywords: const ['carta', '3d', 'card', 'athlete', 'tarjeta', 'holografica'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:stats',
         title: 'Estadísticas',
         subtitle: 'Volumen semanal, PRs, 1RM y consistencia',
         icon: Icons.bar_chart_rounded,
         section: CommandPaletteSection.navigation,
         route: '/stats',
-        accentColor: AppTheme.accent,
-        keywords: ['estadisticas', 'stats', 'analytics', 'volumen', 'progreso', '1rm', 'pr', 'heatmap'],
+        accentColor: brand.secondary,
+        keywords: const ['estadisticas', 'stats', 'analytics', 'volumen', 'progreso', '1rm', 'pr', 'heatmap'],
       ),
       const CommandPaletteItem(
         id: 'nav:ranking',
@@ -533,7 +557,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         accentColor: AppTheme.warning,
         keywords: ['ligas', 'league', 'division', 'temporada', 'ascenso'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:coach',
         title: 'Coach IA',
         subtitle: 'Asistente inteligente de entrenamiento y técnica',
@@ -541,28 +565,28 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         section: CommandPaletteSection.navigation,
         route: '/coach',
         pushRoute: true,
-        accentColor: AppTheme.primary,
-        keywords: ['coach', 'ia', 'ai', 'entrenador', 'asistente', 'consejo'],
+        accentColor: brand.primary,
+        keywords: const ['coach', 'ia', 'ai', 'entrenador', 'asistente', 'consejo'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:routines',
         title: 'Rutinas',
         subtitle: 'Tus plantillas, divisiones y rutinas del coach',
         icon: Icons.list_alt_rounded,
         section: CommandPaletteSection.navigation,
         route: '/routines',
-        accentColor: AppTheme.primary,
-        keywords: ['rutinas', 'routines', 'plantillas', 'split', 'templates'],
+        accentColor: brand.primary,
+        keywords: const ['rutinas', 'routines', 'plantillas', 'split', 'templates'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:exercises',
         title: 'Ejercicios',
         subtitle: 'Catálogo completo con técnica y músculos',
         icon: Icons.menu_book_rounded,
         section: CommandPaletteSection.navigation,
         route: '/exercises',
-        accentColor: AppTheme.accent,
-        keywords: ['ejercicios', 'exercises', 'biblioteca', 'catalogo', 'tecnica'],
+        accentColor: brand.secondary,
+        keywords: const ['ejercicios', 'exercises', 'biblioteca', 'catalogo', 'tecnica'],
       ),
       const CommandPaletteItem(
         id: 'nav:friends',
@@ -574,7 +598,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         accentColor: AppTheme.success,
         keywords: ['amigos', 'friends', 'social', 'comunidad', 'seguidores'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:chat',
         title: 'Mensajes',
         subtitle: 'Conversaciones directas con amigos y coaches',
@@ -582,22 +606,24 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         section: CommandPaletteSection.navigation,
         // Router maps the inbox view to /conversations (/chat/:userId requires a userId).
         route: '/conversations',
-        accentColor: AppTheme.accent,
-        keywords: ['mensajes', 'chat', 'conversaciones', 'conversations', 'messages', 'dm', 'inbox'],
+        accentColor: brand.secondary,
+        keywords: const ['mensajes', 'chat', 'conversaciones', 'conversations', 'messages', 'dm', 'inbox'],
       ),
-      const CommandPaletteItem(
+      CommandPaletteItem(
         id: 'nav:profile',
         title: 'Perfil',
         subtitle: 'Tu cuenta, insignias, metas y configuración',
         icon: Icons.person_rounded,
         section: CommandPaletteSection.navigation,
         route: '/profile',
-        accentColor: AppTheme.primary,
-        keywords: ['perfil', 'profile', 'cuenta', 'ajustes', 'settings', 'usuario'],
+        accentColor: brand.primary,
+        keywords: const ['perfil', 'profile', 'cuenta', 'ajustes', 'settings', 'usuario'],
       ),
 
-      // 2. Acciones Rápidas B2B (only when activeOrganization != null && isStaff)
-      if (activeOrg != null && activeOrg.isStaff) ...[
+      // 2. Acciones Rápidas B2B (only when activeOrganization != null && operational staff).
+      // Backend MembershipStatus.isStaffOperational() requires ACTIVE ONLY (TRIAL, PAUSED,
+      // EXPIRED, PENDING, LEFT all fail with 403).
+      if (activeOrg != null && activeOrg.isOperationalStaff) ...[
         CommandPaletteItem(
           id: 'b2b:dashboard',
           title: 'Abrir Panel B2B',
@@ -639,7 +665,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         subtitle: 'Calcula los discos olímpicos por lado al instante',
         icon: Icons.calculate_rounded,
         section: CommandPaletteSection.tools,
-        accentColor: AppTheme.accent,
+        accentColor: brand.secondary,
         shortcutHint: 'Herramienta',
         keywords: const [
           'calculadora',
@@ -706,7 +732,8 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
           icon: Icons.sports_gymnastics_rounded,
           section: CommandPaletteSection.exercises,
           route: '/exercises',
-          accentColor: AppTheme.primary,
+          accentColor: brand.primary,
+          exercise: exercise,
           keywords: [
             'ejercicio',
             'exercise',
@@ -893,8 +920,9 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          Colors.white.withValues(alpha: 0.18),
-                          brand.primary.withValues(alpha: 0.24),
+                          (Color.lerp(Colors.white, brand.primary, 0.35) ?? brand.primary)
+                              .withValues(alpha: 0.42),
+                          brand.primary.withValues(alpha: 0.32),
                         ],
                       ),
                       borderRadius: BorderRadius.circular(24),
@@ -942,6 +970,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                                     controller: _queryController,
                                     focusNode: _searchFocusNode,
                                     autofocus: true,
+                                    cursorColor: brand.primary,
                                     style: const TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w500,
@@ -998,28 +1027,35 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                                       _searchFocusNode.requestFocus();
                                     },
                                   ),
-                                InkWell(
-                                  onTap: _close,
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.surface,
+                                Semantics(
+                                  button: true,
+                                  label: 'Cerrar paleta',
+                                  child: Tooltip(
+                                    message: 'Cerrar paleta',
+                                    child: InkWell(
+                                      onTap: _close,
                                       borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(alpha: 0.10),
-                                      ),
-                                    ),
-                                    child: const Text(
-                                      'ESC',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.textSecondary,
-                                        letterSpacing: 0.6,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.surface,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: brand.primary.withValues(alpha: 0.26),
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          'ESC',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.textSecondary,
+                                            letterSpacing: 0.6,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1074,6 +1110,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                                     selectedIndex: safeSelected,
                                     showSectionHeaders: _query.trim().isEmpty,
                                     brand: brand,
+                                    disableAnimations: disableAnimations,
                                   ),
                           ),
 
@@ -1091,17 +1128,32 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                               color: AppTheme.surface.withValues(alpha: 0.72),
                               child: Row(
                                 children: [
-                                  const _KbdHint(keys: '↑↓', label: 'Navegar'),
-                                  const SizedBox(width: 14),
-                                  const _KbdHint(keys: '↵', label: 'Ejecutar'),
-                                  const SizedBox(width: 14),
-                                  const _KbdHint(keys: 'ESC', label: 'Cerrar'),
-                                  const Spacer(),
+                                  const Expanded(
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerLeft,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _KbdHint(keys: '↑↓', label: 'Navegar'),
+                                            SizedBox(width: 14),
+                                            _KbdHint(keys: '↵', label: 'Ejecutar'),
+                                            SizedBox(width: 14),
+                                            _KbdHint(keys: 'ESC', label: 'Cerrar'),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
                                   Text(
                                     '${filtered.length} ${filtered.length == 1 ? 'resultado' : 'resultados'}',
+                                    maxLines: 1,
                                     style: const TextStyle(
                                       fontSize: 11,
-                                      color: AppTheme.textMuted,
+                                      color: AppTheme.textSecondary,
                                     ),
                                   ),
                                 ],
@@ -1126,6 +1178,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
     required int selectedIndex,
     required bool showSectionHeaders,
     required BrandTheme brand,
+    required bool disableAnimations,
   }) {
     final activeIds = <String>{for (final item in items) item.id};
     _itemKeys.removeWhere((id, _) => !activeIds.contains(id));
@@ -1140,14 +1193,31 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
         rows.add(
           Padding(
             padding: EdgeInsets.fromLTRB(16, rows.isEmpty ? 10 : 14, 16, 6),
-            child: Text(
-              currentSection.title.toUpperCase(),
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.1,
-                color: AppTheme.textMuted,
-              ),
+            child: Row(
+              children: [
+                Container(
+                  width: 3,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    gradient: brand.brandGradient,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    currentSection.title.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.1,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -1155,6 +1225,7 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
 
       final isSelected = i == selectedIndex;
       final accent = item.accentColor ?? brand.primary;
+      final isBrandPrimary = accent == brand.primary;
       final itemGlobalKey = _itemKeys.putIfAbsent(item.id, GlobalKey.new);
 
       rows.add(
@@ -1172,8 +1243,10 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
               onTap: () => _submitItem(item),
               borderRadius: BorderRadius.circular(14),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 110),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                duration: disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 110),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                 decoration: BoxDecoration(
                   color: isSelected
                       ? accent.withValues(alpha: 0.14)
@@ -1181,20 +1254,50 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: isSelected
-                        ? accent.withValues(alpha: 0.40)
+                        ? accent.withValues(alpha: 0.45)
                         : Colors.transparent,
                   ),
                 ),
                 child: Row(
                   children: [
+                    AnimatedContainer(
+                      duration: disableAnimations
+                          ? Duration.zero
+                          : const Duration(milliseconds: 110),
+                      width: 3,
+                      height: isSelected ? 22 : 0,
+                      decoration: BoxDecoration(
+                        gradient: isBrandPrimary ? brand.brandGradient : null,
+                        color: isBrandPrimary ? null : accent,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Container(
                       width: 34,
                       height: 34,
                       decoration: BoxDecoration(
-                        color: accent.withValues(alpha: isSelected ? 0.24 : 0.12),
+                        gradient: isSelected && isBrandPrimary
+                            ? brand.brandGradient
+                            : null,
+                        color: isSelected && isBrandPrimary
+                            ? null
+                            : accent.withValues(alpha: isSelected ? 0.24 : 0.12),
                         borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isSelected && isBrandPrimary
+                              ? Colors.white.withValues(alpha: 0.18)
+                              : accent.withValues(alpha: isSelected ? 0.42 : 0.14),
+                          width: 0.8,
+                        ),
                       ),
-                      child: Icon(item.icon, size: 18, color: accent),
+                      child: Icon(
+                        item.icon,
+                        size: 18,
+                        color: isSelected && isBrandPrimary
+                            ? brand.onBrandGradient
+                            : accent,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -1235,23 +1338,45 @@ class _CommandPaletteDialogState extends ConsumerState<CommandPaletteDialog> {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: AppTheme.cardHigh,
+                          color: isSelected
+                              ? accent.withValues(alpha: 0.18)
+                              : AppTheme.cardHigh,
                           borderRadius: BorderRadius.circular(7),
+                          border: Border.all(
+                            color: isSelected
+                                ? accent.withValues(alpha: 0.45)
+                                : Colors.white.withValues(alpha: 0.08),
+                          ),
                         ),
                         child: Text(
                           item.shortcutHint!,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
-                            color: AppTheme.textSecondary,
+                            color: isSelected
+                                ? AppTheme.textPrimary
+                                : AppTheme.textSecondary,
                           ),
                         ),
                       )
                     else if (isSelected)
-                      Icon(
-                        Icons.keyboard_return_rounded,
-                        size: 16,
-                        color: accent,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.keyboard_return_rounded,
+                          size: 14,
+                          color: accent,
+                        ),
                       ),
                   ],
                 ),
@@ -1279,6 +1404,7 @@ class _KbdHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brand = BrandTheme.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1287,7 +1413,7 @@ class _KbdHint extends StatelessWidget {
           decoration: BoxDecoration(
             color: AppTheme.cardHigh,
             borderRadius: BorderRadius.circular(5),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+            border: Border.all(color: brand.primary.withValues(alpha: 0.24)),
           ),
           child: Text(
             keys,

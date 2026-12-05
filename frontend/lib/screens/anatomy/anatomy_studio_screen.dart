@@ -181,7 +181,6 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
   }
 
   void _openBiomechanicsForAnimation(ExerciseAnimationType type) {
-    AppTheme.tap();
     setState(() {
       _selectedAnimation = type;
       _selectedCatalogExercise = null;
@@ -194,6 +193,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
     final brand = BrandTheme.of(context);
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 960;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -227,10 +227,30 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
               },
             ),
             const SizedBox(height: 16),
-            if (_activeTab == _StudioTab.body3d)
-              _buildBody3dTab(context, brand, isDesktop)
-            else
-              _buildBiomechanicsTab(context, brand, isDesktop),
+            AnimatedSwitcher(
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 240),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                alignment: Alignment.topCenter,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: child,
+              ),
+              child: KeyedSubtree(
+                key: ValueKey(_activeTab),
+                child: _activeTab == _StudioTab.body3d
+                    ? _buildBody3dTab(context, brand, isDesktop, disableAnimations)
+                    : _buildBiomechanicsTab(context, brand, isDesktop),
+              ),
+            ),
           ],
         ),
       ),
@@ -244,6 +264,7 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
     BuildContext context,
     BrandTheme brand,
     bool isDesktop,
+    bool disableAnimations,
   ) {
     final recoveryAsync = ref.watch(recoveryProvider);
     final ranksAsync = ref.watch(myRanksProvider);
@@ -356,15 +377,30 @@ class _AnatomyStudioScreenState extends ConsumerState<AnatomyStudioScreen> {
           ],
         ),
         const SizedBox(height: 12),
-        viewer,
+        AnimatedSwitcher(
+          duration: disableAnimations
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          child: KeyedSubtree(
+            key: ValueKey(_mode),
+            child: viewer,
+          ),
+        ),
         const SizedBox(height: 10),
         AppCard(
           variant: AppCardVariant.subtle,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           margin: EdgeInsets.zero,
-          child: _mode == _AnatomyLayerMode.ranks
-              ? const _RankTierLegend()
-              : const RecoveryLegend(),
+          child: AnimatedSwitcher(
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
+            child: _mode == _AnatomyLayerMode.ranks
+                ? const _RankTierLegend(key: ValueKey('rank-legend'))
+                : const RecoveryLegend(key: ValueKey('recovery-legend')),
+          ),
         ),
       ],
     );
@@ -1351,7 +1387,7 @@ class _StatusBadge extends StatelessWidget {
 }
 
 class _RankTierLegend extends StatelessWidget {
-  const _RankTierLegend();
+  const _RankTierLegend({super.key});
 
   static const _tiers = [
     ('Bronce', 'BRONZE_1'),

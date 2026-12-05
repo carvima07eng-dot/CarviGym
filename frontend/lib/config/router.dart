@@ -125,7 +125,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       ShellRoute(
         builder: (_, __, child) => HomeScreen(child: child),
         routes: [
-          GoRoute(path: '/', builder: (_, __) => const DashboardScreen()),
+          GoRoute(
+            path: '/',
+            pageBuilder: (context, state) => _tabFade(context, state, const DashboardScreen()),
+          ),
           GoRoute(path: '/workout', builder: (_, __) => const ActiveWorkoutScreen()),
           GoRoute(
             path: '/compare/:userId',
@@ -136,7 +139,10 @@ final routerProvider = Provider<GoRouter>((ref) {
           ),
           GoRoute(path: '/history', builder: (_, __) => const WorkoutHistoryScreen()),
           GoRoute(path: '/exercises', builder: (_, __) => const ExerciseListScreen()),
-          GoRoute(path: '/ranking', builder: (_, __) => const RankingScreen()),
+          GoRoute(
+            path: '/ranking',
+            pageBuilder: (context, state) => _tabFade(context, state, const RankingScreen()),
+          ),
           GoRoute(path: '/boss', pageBuilder: (_, state) => _fadeUp(state, const BossFightScreen())),
           GoRoute(path: '/league', pageBuilder: (_, state) => _fadeUp(state, const LeagueScreen())),
           GoRoute(path: '/club', pageBuilder: (_, state) => _fadeUp(state, const ClubHubScreen())),
@@ -176,9 +182,15 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(path: '/stats', builder: (_, __) => const StatsScreen()),
           GoRoute(path: '/badges', builder: (_, __) => const BadgesScreen()),
           GoRoute(path: '/challenges', builder: (_, __) => const ChallengesScreen()),
-          GoRoute(path: '/feed', builder: (_, __) => const FeedScreen()),
+          GoRoute(
+            path: '/feed',
+            pageBuilder: (context, state) => _tabFade(context, state, const FeedScreen()),
+          ),
           GoRoute(path: '/post/create', builder: (_, __) => const CreatePostScreen()),
-          GoRoute(path: '/profile', builder: (_, __) => const ProfileScreen()),
+          GoRoute(
+            path: '/profile',
+            pageBuilder: (context, state) => _tabFade(context, state, const ProfileScreen()),
+          ),
           GoRoute(path: '/profile/edit', builder: (_, __) => const EditProfileScreen()),
           GoRoute(
             path: '/user/:id',
@@ -233,3 +245,29 @@ CustomTransitionPage<void> _fadeUp(GoRouterState state, Widget child) => CustomT
         );
       },
     );
+
+/// Sleek 180ms peer-tab cross-fade for top-level shell tabs, honoring reduced motion.
+CustomTransitionPage<void> _tabFade(
+  BuildContext context,
+  GoRouterState state,
+  Widget child,
+) {
+  final disableAnimations = MediaQuery.disableAnimationsOf(context);
+  final duration =
+      disableAnimations ? Duration.zero : const Duration(milliseconds: 180);
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    child: child,
+    transitionDuration: duration,
+    reverseTransitionDuration: duration,
+    transitionsBuilder: (ctx, animation, _, child) {
+      if (disableAnimations || MediaQuery.disableAnimationsOf(ctx)) {
+        return child;
+      }
+      return FadeTransition(
+        opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
+        child: child,
+      );
+    },
+  );
+}

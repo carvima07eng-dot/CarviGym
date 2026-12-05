@@ -370,6 +370,8 @@ class PaginatedCommentsNotifier extends StateNotifier<PaginatedCommentsState> {
   final bool _loggedIn;
   int _generation = 0;
   bool _refreshing = false;
+  final Set<int> _locallyAppendedIds = {};
+  final List<Comment> _appendedDuringReset = [];
 
   PaginatedCommentsNotifier(
     this._ref,
@@ -391,27 +393,62 @@ class PaginatedCommentsNotifier extends StateNotifier<PaginatedCommentsState> {
 
   Future<void> _loadPage(int page, {required bool reset}) async {
     final gen = reset ? ++_generation : _generation;
-    if (reset) _refreshing = true;
+    if (reset) {
+      _refreshing = true;
+      _appendedDuringReset.clear();
+    }
     try {
       final res = await _ref
           .read(socialRepositoryProvider)
           .getCommentsPaged(_postId, page: page, size: _pageSize);
       if (!mounted || gen != _generation) return;
       if (reset) {
+        _locallyAppendedIds.clear();
+        final seen = {for (final c in res.content) c.id};
+        final merged = <Comment>[...res.content];
+        for (final c in _appendedDuringReset) {
+          if (seen.add(c.id)) {
+            merged.add(c);
+            if (!res.last) {
+              _locallyAppendedIds.add(c.id);
+            }
+          }
+        }
+        _appendedDuringReset.clear();
         state = PaginatedCommentsState(
-          items: List<Comment>.unmodifiable(res.content),
+          items: List<Comment>.unmodifiable(merged),
           page: res.page,
           hasMore: !res.last,
           isLoading: false,
           loadingMore: false,
         );
       } else {
-        final seen = {for (final c in state.items) c.id};
+        final baseItems = <Comment>[];
+        final pendingTail = <Comment>[];
+        for (final c in state.items) {
+          if (_locallyAppendedIds.contains(c.id)) {
+            pendingTail.add(c);
+          } else {
+            baseItems.add(c);
+          }
+        }
+        final seen = {for (final c in baseItems) c.id};
         final merged = <Comment>[
-          ...state.items,
+          ...baseItems,
           for (final c in res.content)
             if (seen.add(c.id)) c,
         ];
+        for (final c in res.content) {
+          _locallyAppendedIds.remove(c.id);
+        }
+        for (final c in pendingTail) {
+          if (seen.add(c.id)) {
+            merged.add(c);
+          }
+        }
+        if (res.last) {
+          _locallyAppendedIds.clear();
+        }
         state = state.copyWith(
           items: List<Comment>.unmodifiable(merged),
           page: res.page,
@@ -427,8 +464,29 @@ class PaginatedCommentsNotifier extends StateNotifier<PaginatedCommentsState> {
     } finally {
       if (reset && gen == _generation) {
         _refreshing = false;
+        _appendedDuringReset.clear();
       }
     }
+  }
+
+  /// Appends a newly created comment cleanly without collapsing already-loaded
+  /// pages back to page 0. Deduplicates by `id` and preserves chronological
+  /// order across in-flight refreshes and subsequent [loadMore] fetches.
+  void appendComment(Comment created) {
+    if (!mounted) return;
+    if (state.items.any((c) => c.id == created.id)) return;
+    if (_refreshing) {
+      if (!_appendedDuringReset.any((c) => c.id == created.id)) {
+        _appendedDuringReset.add(created);
+      }
+    } else if (state.hasMore) {
+      _locallyAppendedIds.add(created.id);
+    }
+    state = state.copyWith(
+      items: List<Comment>.unmodifiable([...state.items, created]),
+      isLoading: false,
+      clearError: true,
+    );
   }
 
   Future<void> refresh() async {
@@ -452,6 +510,8 @@ class PaginatedCommentsNotifier extends StateNotifier<PaginatedCommentsState> {
     if (!_loggedIn || !mounted) return;
     await _ref.read(socialRepositoryProvider).deleteComment(commentId);
     if (!mounted) return;
+    _locallyAppendedIds.remove(commentId);
+    _appendedDuringReset.removeWhere((c) => c.id == commentId);
     state = state.copyWith(
       items: List<Comment>.unmodifiable(
         state.items.where((c) => c.id != commentId),

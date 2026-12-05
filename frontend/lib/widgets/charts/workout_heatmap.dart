@@ -51,6 +51,7 @@ class WorkoutHeatmapCard extends StatefulWidget {
   final String title;
   final String? subtitle;
   final ValueChanged<HeatmapDayItem>? onDaySelected;
+  final VoidCallback? onSelectionCleared;
 
   const WorkoutHeatmapCard({
     super.key,
@@ -64,6 +65,7 @@ class WorkoutHeatmapCard extends StatefulWidget {
     this.title = 'Mapa de consistencia',
     this.subtitle,
     this.onDaySelected,
+    this.onSelectionCleared,
   });
 
   @override
@@ -219,10 +221,17 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
     final anchorEnd = _resolveAnchorEnd(dayMap);
     final weekCount = widget.weeks.clamp(4, 52);
 
-    // Align grid strictly Monday..Sunday for `weekCount` full columns using
-    // pure calendar arithmetic (never Duration(days:), which drifts across DST).
+    // Preserve the full `weekCount * 7`-day backend window `[windowStart .. anchorEnd]`
+    // while aligning columns Monday..Sunday using pure calendar arithmetic
+    // (never Duration(days:) on local DateTime, which drifts across DST).
+    final windowStart = _addDays(anchorEnd, -(weekCount * 7 - 1));
+    final gridStart = _addDays(windowStart, -(windowStart.weekday - 1));
     final endSunday = _addDays(anchorEnd, 7 - anchorEnd.weekday);
-    final gridStart = _addDays(endSunday, -(weekCount * 7 - 1));
+    final spanDays = DateTime.utc(endSunday.year, endSunday.month, endSunday.day)
+            .difference(DateTime.utc(gridStart.year, gridStart.month, gridStart.day))
+            .inDays +
+        1;
+    final columnCount = spanDays ~/ 7;
 
     var maxVolume = 0.0;
     for (final item in dayMap.values) {
@@ -230,13 +239,16 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
     }
 
     // Build month labels above columns where a new month begins (min 2-col gap).
-    final monthLabels = List<String?>.filled(weekCount, null);
+    final monthLabels = List<String?>.filled(columnCount, null);
     int? lastLabeledMonth;
     int lastLabeledCol = -10;
-    for (var col = 0; col < weekCount; col++) {
+    for (var col = 0; col < columnCount; col++) {
       final colStart = _addDays(gridStart, col * 7);
-      // Pick the month of the Monday (or Thursday for first column clarity).
-      final sampleDate = col == 0 ? _addDays(colStart, 3) : colStart;
+      // Pick the month of the Monday (or Thursday / windowStart for first column clarity).
+      final colMid = _addDays(colStart, 3);
+      final sampleDate = col == 0
+          ? (windowStart.isAfter(colMid) ? windowStart : colMid)
+          : colStart;
       if (sampleDate.month != lastLabeledMonth && (col - lastLabeledCol) >= 2) {
         monthLabels[col] = _monthShortEs[sampleDate.month - 1];
         lastLabeledMonth = sampleDate.month;
@@ -274,12 +286,13 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
               math.max(120.0, constraints.maxWidth - weekdayColWidth - 6);
           final gap = isWide ? 5.0 : 3.5;
           final idealCell =
-              (availableGridWidth - (weekCount - 1) * gap) / weekCount;
+              (availableGridWidth - (columnCount - 1) * gap) / columnCount;
           final cellSize = isWide
               ? idealCell.clamp(14.0, 26.0)
               : idealCell.clamp(13.5, 16.5);
           final colStride = cellSize + gap;
-          final gridContentWidth = weekCount * cellSize + (weekCount - 1) * gap;
+          final gridContentWidth =
+              columnCount * cellSize + (columnCount - 1) * gap;
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -418,7 +431,7 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
                               child: Stack(
                                 clipBehavior: Clip.none,
                                 children: [
-                                  for (var col = 0; col < weekCount; col++)
+                                  for (var col = 0; col < columnCount; col++)
                                     if (monthLabels[col] != null)
                                       Positioned(
                                         left: col * colStride,
@@ -441,7 +454,7 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                for (var col = 0; col < weekCount; col++) ...[
+                                for (var col = 0; col < columnCount; col++) ...[
                                   if (col > 0) SizedBox(width: gap),
                                   Column(
                                     children: [
@@ -452,6 +465,7 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
                                             gridStart,
                                             col * 7 + row,
                                           ),
+                                          windowStart: windowStart,
                                           anchorEnd: anchorEnd,
                                           dayMap: dayMap,
                                           maxVolume: maxVolume,
@@ -528,15 +542,23 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      InkWell(
-                        onTap: () => setState(() => _selectedKey = null),
-                        borderRadius: BorderRadius.circular(8),
-                        child: const Padding(
-                          padding: EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: 16,
-                            color: AppTheme.textSecondary,
+                      Tooltip(
+                        message: 'Cerrar detalle',
+                        child: InkWell(
+                          key: const Key('heatmap_detail_close'),
+                          onTap: () {
+                            AppTheme.tap();
+                            setState(() => _selectedKey = null);
+                            widget.onSelectionCleared?.call();
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Padding(
+                            padding: EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: AppTheme.textSecondary,
+                            ),
                           ),
                         ),
                       ),
@@ -617,14 +639,15 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
 
   Widget _buildDayCell({
     required DateTime date,
+    required DateTime windowStart,
     required DateTime anchorEnd,
     required Map<String, HeatmapDayItem> dayMap,
     required double maxVolume,
     required double cellSize,
     required Color primary,
   }) {
-    final isFuture = date.isAfter(anchorEnd);
-    if (isFuture) {
+    final isOutOfWindow = date.isBefore(windowStart) || date.isAfter(anchorEnd);
+    if (isOutOfWindow) {
       return Container(
         width: cellSize,
         height: cellSize,
@@ -650,10 +673,13 @@ class _WorkoutHeatmapCardState extends State<WorkoutHeatmapCard> {
         behavior: HitTestBehavior.opaque,
         onTap: () {
           AppTheme.tap();
-          setState(() {
-            _selectedKey = isSelected ? null : key;
-          });
-          widget.onDaySelected?.call(item);
+          if (isSelected) {
+            setState(() => _selectedKey = null);
+            widget.onSelectionCleared?.call();
+          } else {
+            setState(() => _selectedKey = key);
+            widget.onDaySelected?.call(item);
+          }
         },
         child: Container(
           width: cellSize,

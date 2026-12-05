@@ -18,7 +18,7 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("CarviGym API")
                         .description("API REST para la plataforma de entrenamiento fitness CarviGym")
-                        .version("1.0.0")
+                        .version("3.0.0")
                         .contact(new Contact()
                                 .name("CarviGym")
                                 .email("carlosvima7@gmail.com")))

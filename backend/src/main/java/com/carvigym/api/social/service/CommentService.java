@@ -50,7 +50,7 @@ public class CommentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Publicación no encontrada"));
         postService.assertCanView(post, viewerId);
 
-        Page<Comment> comments = commentRepository.findByPostIdOrderByCreatedAtAsc(
+        Page<Comment> comments = commentRepository.findByPostIdOrderByCreatedAtAscIdAsc(
                 postId, PaginationUtils.of(page, size));
         return new PagedResponse<>(
                 comments.getContent().stream().map(this::toDTO).collect(Collectors.toList()),
