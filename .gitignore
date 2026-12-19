@@ -18,6 +18,7 @@ Thumbs.db
 # Env
 .env
 *.env.local
+docker-compose.override.yml
 
 # Uploads
 uploads/
@@ -28,7 +29,6 @@ frontend/.packages
 frontend/build/
 frontend/.flutter-plugins
 frontend/.flutter-plugins-dependencies
-frontend/pubspec.lock
 
 # Maven
 backend/.mvn/wrapper/maven-wrapper.jar
@@ -47,6 +47,11 @@ frontend/android/key.properties
 
 # Release builds
 dist/
+.dist-stage-*/
+.dist-history/
 
 # Local Claude Code settings and test credentials
 .claude/
+
+# Local orchestrator state
+/.team/

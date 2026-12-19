@@ -1,0 +1,70 @@
+﻿name: Windows and Android builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.47.7'
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test installer and distribution recovery
+        shell: powershell
+        run: ./scripts/test-release.ps1
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+        working-directory: frontend
+      - run: flutter build windows --no-pub --release
+        working-directory: frontend
+      - name: Check Windows output
+        run: |
+          . ./scripts/CarviGym.Package.ps1
+          Assert-CarviFile 'frontend/build/windows/x64/runner/Release/CarviGym.exe'
+          Assert-CarviFile 'frontend/build/windows/x64/runner/Release/data/app.so'
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Compile Android release with a disposable debug signature
+        env:
+          ORG_GRADLE_PROJECT_allowDebugSigning: 'true'
+        run: |
+          flutter build apk --no-pub --release --target-platform android-arm64,android-arm \
+            --obfuscate --split-debug-info="$RUNNER_TEMP/symbols"
+          test -s build/app/outputs/flutter-apk/app-release.apk
+          test -s build/app/outputs/mapping/release/mapping.txt
+          test -s "$RUNNER_TEMP/symbols/app.android-arm.symbols"
+          test -s "$RUNNER_TEMP/symbols/app.android-arm64.symbols"
