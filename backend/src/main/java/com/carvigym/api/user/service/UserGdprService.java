@@ -85,6 +85,34 @@ public class UserGdprService {
         archive.put("progress", exportProgress(userId));
         archive.put("gamification", exportGamification(userId));
         archive.put("social", exportSocial(userId));
+        archive.put("favoriteExercises", queryAsMaps(
+                "SELECT f.exercise_id, e.name, f.created_at " +
+                        "FROM user_favorite_exercises f JOIN exercises e ON e.id = f.exercise_id " +
+                        "WHERE f.user_id = :uid ORDER BY f.created_at DESC",
+                userId,
+                "exerciseId", "exerciseName", "createdAt"));
+        archive.put("reminders", queryAsMaps(
+                "SELECT r.id, CASE WHEN r.sender_id = :uid THEN 'SENT' ELSE 'RECEIVED' END AS direction, " +
+                        "CASE WHEN r.sender_id = :uid THEN r.receiver_id ELSE r.sender_id END AS counterpart_user_id, " +
+                        "r.message, r.created_at " +
+                        "FROM reminders r WHERE r.sender_id = :uid OR r.receiver_id = :uid ORDER BY r.created_at DESC",
+                userId,
+                "id", "direction", "counterpartUserId", "message", "createdAt"));
+        archive.put("friendRequests", queryAsMaps(
+                "SELECT fr.id, fr.sender_id, fr.receiver_id, fr.status, fr.created_at " +
+                        "FROM friend_requests fr WHERE fr.sender_id = :uid OR fr.receiver_id = :uid ORDER BY fr.created_at DESC",
+                userId,
+                "id", "senderId", "receiverId", "status", "createdAt"));
+        archive.put("blocks", queryAsMaps(
+                "SELECT ub.id, ub.blocker_id, ub.blocked_id, ub.created_at " +
+                        "FROM user_blocks ub WHERE ub.blocker_id = :uid OR ub.blocked_id = :uid ORDER BY ub.created_at DESC",
+                userId,
+                "id", "blockerId", "blockedId", "createdAt"));
+        archive.put("contentReports", queryAsMaps(
+                "SELECT id, target_type, target_id, reason, details, status, created_at " +
+                        "FROM content_reports WHERE reporter_id = :uid ORDER BY created_at DESC",
+                userId,
+                "id", "targetType", "targetId", "reason", "details", "status", "createdAt"));
         archive.put("organizations", queryAsMaps(
                 "SELECT om.organization_id, o.name, om.role, om.membership_status, om.plan_name, " +
                         "om.department, om.joined_at, om.renewal_date, om.share_wellness_aggregate, om.share_wellness_with_coach " +
@@ -199,7 +227,13 @@ public class UserGdprService {
         exec("DELETE FROM club_announcements WHERE author_id = :uid", userId);
 
         exec("DELETE FROM meal_presets WHERE user_id = :uid", userId);
+        exec("DELETE FROM user_favorite_exercises WHERE user_id = :uid", userId);
+        // Remove reports created by the user and reports targeting the user or their content.
         exec("DELETE FROM content_reports WHERE reporter_id = :uid", userId);
+        exec("DELETE FROM content_reports WHERE target_type = 'USER' AND target_id = :uid", userId);
+        exec("DELETE FROM content_reports WHERE target_type = 'POST' AND target_id IN (SELECT id FROM posts WHERE author_id = :uid)", userId);
+        exec("DELETE FROM content_reports WHERE target_type = 'COMMENT' AND target_id IN (SELECT id FROM comments WHERE author_id = :uid)", userId);
+        exec("DELETE FROM content_reports WHERE target_type = 'CHAT_MESSAGE' AND target_id IN (SELECT id FROM chat_messages WHERE sender_id = :uid OR receiver_id = :uid)", userId);
         exec("DELETE FROM user_blocks WHERE blocker_id = :uid OR blocked_id = :uid", userId);
 
         // 2. V10 Programs, Measurements & Attendance
@@ -429,13 +463,15 @@ public class UserGdprService {
         Map<Long, List<Map<String, Object>>> setsByWorkout = new HashMap<>();
         List<Map<String, Object>> allSets = queryAsMaps(
                 "SELECT ws.workout_id, ws.id, ws.exercise_id, e.name, ws.set_number, ws.weight, ws.reps, " +
-                        "ws.rpe, ws.estimated1rm, ws.completed_at " +
+                        "ws.rpe, ws.estimated1rm, ws.completed_at, ws.set_type, ws.superset_group, ws.notes, " +
+                        "ws.form_score, ws.verified, ws.avg_velocity, ws.form_feedback " +
                         "FROM workout_sets ws JOIN workouts w ON w.id = ws.workout_id " +
                         "JOIN exercises e ON e.id = ws.exercise_id " +
                         "WHERE w.user_id = :uid ORDER BY ws.workout_id, ws.set_number ASC, ws.id ASC",
                 userId,
                 "workoutId", "id", "exerciseId", "exerciseName", "setNumber", "weight", "reps",
-                "rpe", "estimated1RM", "completedAt");
+                "rpe", "estimated1RM", "completedAt", "setType", "supersetGroup", "notes",
+                "formScore", "verified", "avgVelocity", "formFeedback");
         for (Map<String, Object> s : allSets) {
             Long wId = ((Number) s.remove("workoutId")).longValue();
             setsByWorkout.computeIfAbsent(wId, k -> new ArrayList<>()).add(s);
@@ -449,20 +485,24 @@ public class UserGdprService {
 
     private List<Map<String, Object>> exportRoutines(Long userId) {
         List<Map<String, Object>> routines = queryAsMaps(
-                "SELECT id, name, description, is_public, times_imported, created_at " +
+                "SELECT id, name, description, is_public, times_imported, created_at, " +
+                        "source_routine_id, coach_note, target_days_per_week, assigned_at, " +
+                        "assigned_by_user_id, assigned_by_org_id, organization_id, is_club_template " +
                         "FROM routines WHERE creator_id = :uid ORDER BY created_at DESC",
                 userId,
-                "id", "name", "description", "isPublic", "timesImported", "createdAt");
+                "id", "name", "description", "isPublic", "timesImported", "createdAt",
+                "sourceRoutineId", "coachNote", "targetDaysPerWeek", "assignedAt",
+                "assignedByUserId", "assignedByOrgId", "organizationId", "isClubTemplate");
         Map<Long, List<Map<String, Object>>> exByRoutine = new HashMap<>();
         List<Map<String, Object>> allEx = queryAsMaps(
                 "SELECT re.routine_id, re.exercise_id, e.name, re.order_index, re.target_sets, " +
-                        "re.target_reps, re.target_weight, re.rest_seconds, re.notes " +
+                        "re.target_reps, re.target_weight, re.rest_seconds, re.notes, re.superset_group " +
                         "FROM routine_exercises re JOIN routines r ON r.id = re.routine_id " +
                         "JOIN exercises e ON e.id = re.exercise_id " +
                         "WHERE r.creator_id = :uid ORDER BY re.routine_id, re.order_index ASC",
                 userId,
                 "routineId", "exerciseId", "exerciseName", "orderIndex", "targetSets",
-                "targetReps", "targetWeight", "restSeconds", "notes");
+                "targetReps", "targetWeight", "restSeconds", "notes", "supersetGroup");
         for (Map<String, Object> ex : allEx) {
             Long rId = ((Number) ex.remove("routineId")).longValue();
             exByRoutine.computeIfAbsent(rId, k -> new ArrayList<>()).add(ex);
@@ -562,6 +602,8 @@ public class UserGdprService {
         out.put("friendIds", queryLongList(
                 "SELECT CASE WHEN user1_id = :uid THEN user2_id ELSE user1_id END FROM friendships " +
                         "WHERE user1_id = :uid OR user2_id = :uid", userId));
+        out.put("likedPostIds", queryLongList(
+                "SELECT post_id FROM post_likes WHERE user_id = :uid ORDER BY post_id DESC", userId));
         return out;
     }
 

@@ -6,6 +6,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -35,12 +37,19 @@ public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
     private final RateLimitFilter rateLimitFilter;
+    private final Environment environment;
 
     @Value("${carvigym.security.bcrypt-strength:12}")
     private int bcryptStrength;
 
     @Value("${carvigym.openapi.public-enabled:false}")
     private boolean openApiPublicEnabled;
+
+    @Value("${carvigym.security.hsts.enabled:false}")
+    private boolean hstsEnabled;
+
+    @Value("${carvigym.security.hsts.max-age-seconds:31536000}")
+    private long hstsMaxAgeSeconds;
 
     @Bean
     public FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(RateLimitFilter filter) {
@@ -68,10 +77,13 @@ public class SecurityConfig {
                     headers.contentTypeOptions(Customizer.withDefaults());
                     headers.referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER));
                     headers.permissionsPolicy(p -> p.policy("camera=(), microphone=(), geolocation=(), payment=(), usb=()"));
-                    headers.httpStrictTransportSecurity(hsts -> hsts
-                            .includeSubDomains(true)
-                            .preload(true)
-                            .maxAgeInSeconds(31536000));
+                    if (hstsEnabled) {
+                        headers.httpStrictTransportSecurity(hsts -> hsts
+                                .includeSubDomains(true)
+                                .maxAgeInSeconds(hstsMaxAgeSeconds));
+                    } else {
+                        headers.httpStrictTransportSecurity(HeadersConfigurer.HstsConfig::disable);
+                    }
                     headers.crossOriginOpenerPolicy(coop -> coop
                             .policy(CrossOriginOpenerPolicyHeaderWriter.CrossOriginOpenerPolicy.SAME_ORIGIN));
                     headers.addHeaderWriter((request, response) -> {
@@ -97,9 +109,13 @@ public class SecurityConfig {
                                     "/api/auth/logout")
                             .permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
-                            .requestMatchers(HttpMethod.HEAD, "/api/health", "/uploads/**", "/download/**").permitAll()
-                            .requestMatchers(HttpMethod.POST, "/internal/shutdown").permitAll()
-                            .requestMatchers("/ws/**").permitAll()
+                            .requestMatchers(HttpMethod.HEAD, "/api/health", "/uploads/**", "/download/**").permitAll();
+                    // Defense-in-depth: only expose shutdown permitAll when local profile is active
+                    // (controller is @Profile("local") and has its own loopback+token checks).
+                    if (environment.acceptsProfiles(Profiles.of("local"))) {
+                        auth.requestMatchers(HttpMethod.POST, "/internal/shutdown").permitAll();
+                    }
+                    auth.requestMatchers("/ws/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/uploads/**", "/download/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/exercises/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/api/routines/public").permitAll();
@@ -111,8 +127,18 @@ public class SecurityConfig {
 
                     auth.anyRequest().authenticated();
                 })
-                // 401 (not the default 403) so clients know to refresh or re-login
-                .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                // 401/403 JSON (consistent with API error shape) so clients can react reliably.
+                .exceptionHandling(e -> e
+                        .authenticationEntryPoint((request, response, ex) -> {
+                            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                            response.setContentType("application/json;charset=UTF-8");
+                            response.getWriter().write("{\"status\":401,\"error\":\"No autenticado\"}");
+                        })
+                        .accessDeniedHandler((request, response, ex) -> {
+                            response.setStatus(HttpStatus.FORBIDDEN.value());
+                            response.setContentType("application/json;charset=UTF-8");
+                            response.getWriter().write("{\"status\":403,\"error\":\"Acceso denegado\"}");
+                        }))
                 .addFilterAfter(rateLimitFilter, CorsFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
 

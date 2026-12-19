@@ -34,16 +34,25 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     long countByIsDemoFalse();
 
-    @Query("SELECT u FROM User u WHERE u.isDemo = false AND (" +
-            "LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\' " +
+    @Query("SELECT u FROM User u WHERE u.isDemo = false " +
+            "AND (u.id = :viewerId OR u.profileVisibility = 'PUBLIC' " +
+            "OR (u.profileVisibility = 'FRIENDS_ONLY' AND :viewerId IS NOT NULL AND EXISTS (" +
+            "SELECT 1 FROM Friendship f WHERE (f.user1.id = :viewerId AND f.user2.id = u.id) " +
+            "OR (f.user2.id = :viewerId AND f.user1.id = u.id)))) " +
+            "AND (LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\' " +
             "OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\')")
-    Page<User> searchUsers(@Param("query") String query, Pageable pageable);
+    Page<User> searchUsers(@Param("query") String query, @Param("viewerId") Long viewerId, Pageable pageable);
 
-    @Query("SELECT u FROM User u WHERE u.isDemo = false AND u.id NOT IN :excludedIds AND (" +
-            "LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\' " +
+    @Query("SELECT u FROM User u WHERE u.isDemo = false AND u.id NOT IN :excludedIds " +
+            "AND (u.id = :viewerId OR u.profileVisibility = 'PUBLIC' " +
+            "OR (u.profileVisibility = 'FRIENDS_ONLY' AND :viewerId IS NOT NULL AND EXISTS (" +
+            "SELECT 1 FROM Friendship f WHERE (f.user1.id = :viewerId AND f.user2.id = u.id) " +
+            "OR (f.user2.id = :viewerId AND f.user1.id = u.id)))) " +
+            "AND (LOWER(u.username) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\' " +
             "OR LOWER(u.displayName) LIKE LOWER(CONCAT('%', :query, '%')) ESCAPE '\\')")
     Page<User> searchUsersExcluding(@Param("query") String query,
                                     @Param("excludedIds") Collection<Long> excludedIds,
+                                    @Param("viewerId") Long viewerId,
                                     Pageable pageable);
 
     @Modifying

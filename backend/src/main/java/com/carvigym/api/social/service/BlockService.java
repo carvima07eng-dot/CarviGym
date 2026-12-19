@@ -33,6 +33,8 @@ import java.util.Set;
 public class BlockService {
 
     private static final Set<String> VALID_REPORT_TARGET_TYPES = Set.of("POST", "COMMENT", "USER", "CHAT_MESSAGE");
+    private static final Set<String> VALID_REPORT_REASONS = Set.of(
+            "SPAM", "HARASSMENT", "INAPPROPRIATE", "HATE_SPEECH", "MISINFORMATION", "OTHER");
 
     private final UserBlockRepository blockRepository;
     private final ContentReportRepository reportRepository;
@@ -108,6 +110,10 @@ public class BlockService {
         if (!VALID_REPORT_TARGET_TYPES.contains(targetType)) {
             throw new BadRequestException("Tipo de contenido no válido. Usa: POST, COMMENT, USER o CHAT_MESSAGE");
         }
+        String reason = req.getReason().trim().toUpperCase(Locale.ROOT);
+        if (!VALID_REPORT_REASONS.contains(reason)) {
+            throw new BadRequestException("Motivo de reporte no válido. Usa: SPAM, HARASSMENT, INAPPROPRIATE, HATE_SPEECH, MISINFORMATION u OTHER");
+        }
         Long targetId = req.getTargetId();
         validateReportTargetExists(reporter.getId(), targetType, targetId);
 
@@ -119,15 +125,21 @@ public class BlockService {
         String details = req.getDetails() != null && !req.getDetails().trim().isEmpty()
                 ? req.getDetails().trim()
                 : null;
-        ContentReport saved = reportRepository.save(ContentReport.builder()
-                .reporter(reporter)
-                .targetType(targetType)
-                .targetId(targetId)
-                .reason(req.getReason().trim().toUpperCase(Locale.ROOT))
-                .details(details)
-                .status("OPEN")
-                .createdAt(LocalDateTime.now())
-                .build());
+        final ContentReport saved;
+        try {
+            saved = reportRepository.saveAndFlush(ContentReport.builder()
+                    .reporter(reporter)
+                    .targetType(targetType)
+                    .targetId(targetId)
+                    .reason(reason)
+                    .details(details)
+                    .status("OPEN")
+                    .createdAt(LocalDateTime.now())
+                    .build());
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            // Unique constraint race: transaction may be rollback-only; surface deterministic 409.
+            throw new ConflictException("Ya has enviado un reporte abierto sobre este contenido");
+        }
 
         return ContentReportDTO.builder()
                 .id(saved.getId())

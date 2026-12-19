@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -61,6 +62,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNoResourceFound(NoResourceFoundException ex) {
+        return buildResponse(HttpStatus.NOT_FOUND, "Recurso no encontrado");
+    }
+
+    @ExceptionHandler(jakarta.persistence.EntityNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleEntityNotFound(jakarta.persistence.EntityNotFoundException ex) {
+        log.debug("Entidad no encontrada: {}", ex.getClass().getSimpleName());
         return buildResponse(HttpStatus.NOT_FOUND, "Recurso no encontrado");
     }
 
@@ -115,6 +122,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<Map<String, Object>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
         return buildResponse(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Tipo de contenido no soportado");
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<Map<String, Object>> handleAuthentication(AuthenticationException ex) {
+        log.debug("Autenticación rechazada: {}", ex.getClass().getSimpleName());
+        return buildResponse(HttpStatus.UNAUTHORIZED, "No autenticado");
     }
 
     @ExceptionHandler(UnauthorizedException.class)
@@ -173,7 +186,9 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
-        log.warn("Conflicto de integridad en base de datos: {}", ex.getMostSpecificCause().getMessage());
+        Throwable root = ex.getMostSpecificCause();
+        log.warn("Conflicto de integridad en base de datos (causa: {})", root != null ? root.getClass().getName() : ex.getClass().getName());
+        log.debug("Detalle de integridad (solo diagnóstico)", ex);
         return buildResponse(HttpStatus.CONFLICT, "Conflicto de datos: el recurso ya existe o está en uso");
     }
 

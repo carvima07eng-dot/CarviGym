@@ -25,20 +25,32 @@ public class CorsConfig {
     }
 
     private void validateOrigins() {
-        if (environment.acceptsProfiles(Profiles.of("local", "h2", "test"))) {
+        validateAllowedOrigins(allowedOrigins, environment);
+    }
+
+    static void validateAllowedOrigins(List<String> allowedOrigins, Environment environment) {
+        if (environment != null && environment.acceptsProfiles(Profiles.of("local", "h2", "test"))) {
             return;
         }
-        if (allowedOrigins != null) {
-            for (String origin : allowedOrigins) {
-                if (origin == null) continue;
-                String trimmed = origin.trim();
-                if ("*".equals(trimmed)
-                        || trimmed.endsWith("://*")
-                        || trimmed.endsWith("://*:*")
-                        || "*://*".equals(trimmed)) {
-                    throw new IllegalStateException(
-                            "CORS wildcard '" + trimmed + "' no está permitido fuera de los perfiles local/h2/test.");
-                }
+        if (allowedOrigins == null || allowedOrigins.isEmpty()) {
+            throw new IllegalStateException("CORS allowed-origins debe estar configurado expl\u00edcitamente en producci\u00f3n.");
+        }
+        for (String origin : allowedOrigins) {
+            if (origin == null) continue;
+            String trimmed = origin.trim();
+            if (trimmed.isEmpty()) continue;
+            // Public/prod deployments must declare explicit origins. Wildcards like
+            // http://localhost:* are convenient for dev but weaken origin boundaries when
+            // a real deployment forgets to override them.
+            if ("*".equals(trimmed)
+                    || "*://*".equals(trimmed)
+                    || trimmed.contains("*")) {
+                throw new IllegalStateException(
+                        "CORS wildcard '" + trimmed + "' no est\u00e1 permitido fuera de los perfiles local/h2/test. "
+                                + "Configura CORS_ALLOWED_ORIGINS con or\u00edgenes expl\u00edcitos.");
+            }
+            if (!(trimmed.startsWith("https://") || trimmed.startsWith("http://"))) {
+                throw new IllegalStateException("Origen CORS inv\u00e1lido: " + trimmed);
             }
         }
     }

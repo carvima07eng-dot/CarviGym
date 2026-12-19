@@ -13,6 +13,7 @@ import com.carvigym.api.user.entity.User;
 import com.carvigym.api.user.repository.UserRepository;
 import io.jsonwebtoken.Claims;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -98,7 +99,13 @@ public class AuthService {
                 .lastSeen(LocalDateTime.now())
                 .build();
 
-        user = userRepository.save(user);
+        try {
+            user = userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException ex) {
+            // Race: a concurrent insert won the pre-check; preserve anti-enumeration response.
+            log.debug("Registro rechazado por conflicto de unicidad (posible carrera): {}", ex.getMostSpecificCause().getMessage());
+            throw new BadRequestException("No se pudo completar el registro con los datos proporcionados");
+        }
 
         String refreshId = createNewRefreshFamily(user, ipAddress, userAgent);
         return buildAuthResponse(user, refreshId);
@@ -238,7 +245,7 @@ public class AuthService {
     public void logout(String refreshToken, String authHeader) {
         String revokedJti = extractAccessJti(authHeader);
 
-        if (refreshToken != null && refreshToken.length() <= MAX_REFRESH_TOKEN_LENGTH) {
+        if (refreshToken != null && !refreshToken.isBlank() && refreshToken.length() <= MAX_REFRESH_TOKEN_LENGTH) {
             Claims claims = jwtProvider.parseClaims(refreshToken).orElse(null);
             if (claims != null && "refresh".equals(claims.get("type", String.class))) {
                 String tokenId = claims.getId();

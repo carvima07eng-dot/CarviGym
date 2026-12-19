@@ -3,6 +3,7 @@ package com.carvigym.api.user.service;
 import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.common.util.PaginationUtils;
+import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.social.repository.FollowRepository;
 import com.carvigym.api.social.service.BlockService;
 import com.carvigym.api.upload.service.FileStorageService;
@@ -31,6 +32,7 @@ public class UserService {
     private final FollowRepository followRepository;
     private final WellnessService wellnessService;
     private final BlockService blockService;
+    private final FriendshipRepository friendshipRepository;
 
     @Transactional(readOnly = true)
     public UserProfileDTO getProfile(Long userId) {
@@ -44,6 +46,7 @@ public class UserService {
         }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        assertProfileVisible(user, viewerId);
         return toProfileDTO(user, viewerId);
     }
 
@@ -163,8 +166,8 @@ public class UserService {
                 .replace("_", "\\_");
         java.util.Set<Long> blockedIds = viewerId != null ? blockService.getAllBlockedPeerIds(viewerId) : java.util.Set.of();
         Page<User> users = blockedIds.isEmpty()
-                ? userRepository.searchUsers(escaped, pageable)
-                : userRepository.searchUsersExcluding(escaped, blockedIds, pageable);
+                ? userRepository.searchUsers(escaped, viewerId, pageable)
+                : userRepository.searchUsersExcluding(escaped, blockedIds, viewerId, pageable);
         return new PagedResponse<>(
                 users.map(this::toSummaryDTO).getContent(),
                 users.getNumber(),
@@ -173,6 +176,25 @@ public class UserService {
                 users.getTotalPages(),
                 users.isLast()
         );
+    }
+
+    private void assertProfileVisible(User target, Long viewerId) {
+        String visibility = target.getProfileVisibility();
+        if (visibility == null || "PUBLIC".equals(visibility)) {
+            return;
+        }
+        Long targetId = target.getId();
+        if (viewerId != null && viewerId.equals(targetId)) {
+            return;
+        }
+        if ("FRIENDS_ONLY".equals(visibility)) {
+            if (viewerId != null && friendshipRepository.areFriends(viewerId, targetId)) {
+                return;
+            }
+            throw new ResourceNotFoundException("Usuario no encontrado");
+        }
+        // PRIVATE or unknown value: fail closed, indistinguishable from missing.
+        throw new ResourceNotFoundException("Usuario no encontrado");
     }
 
     public UserProfileDTO toProfileDTO(User user, Long viewerId) {

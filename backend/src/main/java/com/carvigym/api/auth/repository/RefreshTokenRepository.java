@@ -34,9 +34,15 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Stri
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("DELETE FROM RefreshToken t " +
-            "WHERE t.expiresAt < :now OR t.maxExpiresAt < :now " +
-            "OR (t.revokedAt IS NOT NULL AND t.revokedAt < :retentionCutoff) " +
-            "OR (t.usedAt IS NOT NULL AND t.usedAt < :retentionCutoff)")
+            "WHERE (" +
+            "t.revokedAt IS NULL AND t.usedAt IS NULL " +
+            "AND (t.expiresAt < :now OR t.maxExpiresAt < :now)" +
+            ") OR (" +
+            "(t.revokedAt IS NOT NULL OR t.usedAt IS NOT NULL) " +
+            "AND t.maxExpiresAt < :now " +
+            "AND (t.revokedAt IS NULL OR t.revokedAt < :retentionCutoff) " +
+            "AND (t.usedAt IS NULL OR t.usedAt < :retentionCutoff)" +
+            ")")
     void deleteExpiredAndStale(@Param("now") LocalDateTime now,
                                @Param("retentionCutoff") LocalDateTime retentionCutoff);
 

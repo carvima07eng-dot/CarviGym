@@ -438,11 +438,16 @@ class Wave8SecurityHardeningIntegrationTest {
                 .get(0).get("id").asLong();
         long routineId = call(post("/api/routines"), ownerToken, Map.of(
                 "name", "Rutina GDPR", "description", "Test", "isPublic", false,
-                "exercises", List.of(Map.of("exerciseId", benchId, "targetSets", 3, "targetReps", "8", "restSeconds", 90))), 201)
+                "exercises", List.of(Map.of("exerciseId", benchId, "targetSets", 3, "targetReps", "8",
+                        "restSeconds", 90, "supersetGroup", "A"))), 201)
                 .get("id").asLong();
         long workoutId = call(post("/api/workouts"), ownerToken, Map.of("routineId", routineId), 201).get("id").asLong();
         call(post("/api/workouts/" + workoutId + "/sets"), ownerToken,
-                Map.of("exerciseId", benchId, "weight", 100.0, "reps", 5), 201);
+                Map.of("exerciseId", benchId, "weight", 40.0, "reps", 8, "setType", "WARMUP"), 201);
+        call(post("/api/workouts/" + workoutId + "/sets"), ownerToken,
+                Map.of("exerciseId", benchId, "weight", 100.0, "reps", 5, "rpe", 8.5,
+                        "supersetGroup", "A", "notes", "Con pausa", "formScore", 90,
+                        "avgVelocity", 0.6, "formFeedback", "Estable"), 201);
         call(put("/api/workouts/" + workoutId + "/finish"), ownerToken, Map.of("notes", "Hecho"), 200);
 
         call(put("/api/wellness/metrics"), ownerToken, Map.of("sleepHours", 8.0, "bodyWeightKg", 79.5), 200);
@@ -497,8 +502,24 @@ class Wave8SecurityHardeningIntegrationTest {
         assertThat(exportJson.get("profile").has("passwordHash")).isFalse();
         assertThat(exportRaw).doesNotContain("gdprpeer@sec.test");
         assertThat(exportJson.get("workouts").size()).isEqualTo(1);
-        assertThat(exportJson.get("workouts").get(0).get("sets").size()).isEqualTo(1);
+        JsonNode sets = exportJson.at("/workouts/0/sets");
+        assertThat(sets.size()).isEqualTo(2);
+        assertThat(sets.get(0).get("setType").asText()).isEqualTo("WARMUP");
+        JsonNode working = sets.get(1);
+        assertThat(working.get("rpe").asDouble()).isEqualTo(8.5);
+        assertThat(working.get("supersetGroup").asText()).isEqualTo("A");
+        assertThat(working.get("notes").asText()).isEqualTo("Con pausa");
+        assertThat(working.get("formScore").asInt()).isEqualTo(90);
+        assertThat(working.get("verified").asBoolean()).isTrue();
+        assertThat(working.get("avgVelocity").asDouble()).isEqualTo(0.6);
+        assertThat(working.get("formFeedback").asText()).isEqualTo("Estable");
         assertThat(exportJson.get("routines").size()).isGreaterThanOrEqualTo(1);
+        JsonNode exportedRoutine = null;
+        for (JsonNode r : exportJson.get("routines")) {
+            if ("Rutina GDPR".equals(r.path("name").asText())) { exportedRoutine = r; break; }
+        }
+        assertThat(exportedRoutine).as("Rutina GDPR exportada").isNotNull();
+        assertThat(exportedRoutine.at("/exercises/0/supersetGroup").asText()).isEqualTo("A");
         assertThat(exportJson.get("wellnessLogs").size()).isEqualTo(1);
         assertThat(exportJson.get("bodyMeasurements").size()).isEqualTo(1);
         assertThat(exportJson.get("trainingPrograms").size()).isEqualTo(1);
@@ -820,5 +841,243 @@ class Wave8SecurityHardeningIntegrationTest {
             int closeCode = closeCodeFuture.get(5, java.util.concurrent.TimeUnit.SECONDS);
             assertThat(closeCode).isEqualTo(4401);
         }
+    }
+
+    @Test
+    void gdprExportIncludesFavoritesBlocksLikesRemindersReportsAndFriendRequests() throws Exception {
+        JsonNode owner = register("gdprextra");
+        JsonNode friend = register("gdprfriend");
+        JsonNode likerTargetAuthor = register("gdprposter");
+        JsonNode blockedUser = register("gdprblocked");
+        JsonNode reportedUser = register("gdprreported");
+        JsonNode pendingRequester = register("gdprpending");
+
+        String ownerToken = owner.get("accessToken").asText();
+        String friendToken = friend.get("accessToken").asText();
+        String posterToken = likerTargetAuthor.get("accessToken").asText();
+        String pendingToken = pendingRequester.get("accessToken").asText();
+        long ownerId = owner.get("userId").asLong();
+        long friendId = friend.get("userId").asLong();
+        long blockedId = blockedUser.get("userId").asLong();
+        long reportedId = reportedUser.get("userId").asLong();
+        long pendingId = pendingRequester.get("userId").asLong();
+
+        call(post("/api/friends/request/" + ownerId), friendToken, null, 201);
+        long friendReqId = call(get("/api/friends/requests"), ownerToken, null, 200).get(0).get("id").asLong();
+        call(post("/api/friends/requests/" + friendReqId + "/accept"), ownerToken, null, 204);
+
+        long benchId = call(get("/api/exercises").param("muscleGroup", "CHEST"), ownerToken, null, 200)
+                .get(0).get("id").asLong();
+        call(post("/api/exercises/" + benchId + "/favorite"), ownerToken, null, 200);
+
+        MockMultipartFile postData = new MockMultipartFile("data", "", MediaType.APPLICATION_JSON_VALUE,
+                json.writeValueAsBytes(Map.of(
+                        "content", "Post para like GDPR",
+                        "postType", "GENERAL",
+                        "visibility", "PUBLIC")));
+        JsonNode createdPost = json.readTree(mvc.perform(multipart("/api/social/posts").file(postData)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + posterToken))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        long postId = createdPost.get("id").asLong();
+        call(post("/api/social/posts/" + postId + "/like"), ownerToken, null, 204);
+
+        call(post("/api/friends/reminders"), ownerToken,
+                Map.of("receiverId", friendId, "message", "Vamos a entrenar"), 201);
+        call(post("/api/friends/reminders"), friendToken,
+                Map.of("receiverId", ownerId, "message", "No te saltes pierna"), 201);
+
+        call(post("/api/safety/blocks/" + blockedId), ownerToken, null, 201);
+        call(post("/api/safety/reports"), ownerToken,
+                Map.of("targetType", "USER", "targetId", reportedId, "reason", "SPAM"), 201);
+        call(post("/api/friends/request/" + ownerId), pendingToken, null, 201);
+
+        JsonNode export = call(get("/api/users/me/export"), ownerToken, null, 200);
+
+        assertThat(export.get("favoriteExercises").isArray()).isTrue();
+        assertThat(export.get("favoriteExercises").size()).isGreaterThanOrEqualTo(1);
+        JsonNode fav = export.get("favoriteExercises").get(0);
+        assertThat(fav.get("createdAt").asText()).isNotBlank();
+        assertThat(fav.get("exerciseId").asLong()).isEqualTo(benchId);
+
+        JsonNode reminders = export.get("reminders");
+        assertThat(reminders.isArray()).isTrue();
+        assertThat(reminders.size()).isGreaterThanOrEqualTo(2);
+        boolean sawSent = false;
+        boolean sawReceived = false;
+        for (JsonNode r : reminders) {
+            assertThat(r.get("createdAt").asText()).isNotBlank();
+            assertThat(r.get("message").asText()).isNotBlank();
+            String direction = r.get("direction").asText();
+            if ("SENT".equals(direction)) sawSent = true;
+            if ("RECEIVED".equals(direction)) sawReceived = true;
+        }
+        assertThat(sawSent).isTrue();
+        assertThat(sawReceived).isTrue();
+
+        JsonNode likedPostIds = export.get("social").get("likedPostIds");
+        assertThat(likedPostIds.isArray()).isTrue();
+        boolean containsPost = false;
+        for (JsonNode idNode : likedPostIds) {
+            if (idNode.asLong() == postId) containsPost = true;
+        }
+        assertThat(containsPost).isTrue();
+
+        JsonNode blocks = export.get("blocks");
+        assertThat(blocks.isArray()).isTrue();
+        assertThat(blocks.size()).isGreaterThanOrEqualTo(1);
+        JsonNode block = blocks.get(0);
+        assertThat(block.get("createdAt").asText()).isNotBlank();
+        assertThat(block.get("blockedId").asLong()).isEqualTo(blockedId);
+
+        JsonNode contentReports = export.get("contentReports");
+        assertThat(contentReports.isArray()).isTrue();
+        assertThat(contentReports.size()).isGreaterThanOrEqualTo(1);
+        JsonNode report = contentReports.get(0);
+        assertThat(report.get("createdAt").asText()).isNotBlank();
+        assertThat(report.get("reason").asText()).isEqualTo("SPAM");
+        assertThat(report.get("status").asText()).isEqualTo("OPEN");
+
+        JsonNode friendRequests = export.get("friendRequests");
+        assertThat(friendRequests.isArray()).isTrue();
+        assertThat(friendRequests.size()).isGreaterThanOrEqualTo(1);
+        boolean foundPending = false;
+        for (JsonNode fr : friendRequests) {
+            assertThat(fr.get("createdAt").asText()).isNotBlank();
+            if (fr.get("status").asText().equals("PENDING")) foundPending = true;
+        }
+        assertThat(foundPending).isTrue();
+    }
+
+    @Test
+    void safetyReportRejectsInvalidReason() throws Exception {
+        JsonNode reporter = register("reportbad");
+        JsonNode target = register("reporttarget");
+        String reporterToken = reporter.get("accessToken").asText();
+        long targetId = target.get("userId").asLong();
+
+        call(post("/api/safety/reports"), reporterToken,
+                Map.of("targetType", "USER", "targetId", targetId, "reason", "BAD_REASON"), 400);
+    }
+
+    @Test
+    void safetyReportEndpointIsRateLimited() throws Exception {
+        JsonNode reporter = register("reportrl");
+        String reporterToken = reporter.get("accessToken").asText();
+
+        // register() resets the rate limiter; create targets first, then reset once before counting report requests.
+        long[] targetIds = new long[11];
+        for (int i = 1; i <= 11; i++) {
+            targetIds[i - 1] = register("rltarget" + i).get("userId").asLong();
+        }
+        rateLimitFilter.reset();
+
+        for (int i = 0; i < 10; i++) {
+            call(post("/api/safety/reports"), reporterToken,
+                    Map.of("targetType", "USER", "targetId", targetIds[i], "reason", "SPAM"), 201);
+        }
+
+        mvc.perform(post("/api/safety/reports")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + reporterToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "targetType", "USER",
+                                "targetId", targetIds[10],
+                                "reason", "SPAM"))))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, Matchers.matchesPattern("[1-9]\\d*")));
+    }
+
+    @Test
+    void changePasswordEndpointIsRateLimited() throws Exception {
+        JsonNode user = register("pwrluser");
+        String token = user.get("accessToken").asText();
+
+        for (int i = 0; i < 5; i++) {
+            call(post("/api/auth/change-password"), token,
+                    Map.of("currentPassword", "WrongPass1!", "newPassword", "NewSecret456!"), 401);
+        }
+
+        mvc.perform(post("/api/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of(
+                                "currentPassword", "WrongPass1!",
+                                "newPassword", "NewSecret456!"))))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, Matchers.matchesPattern("[1-9]\\d*")));
+    }
+
+    @Test
+    void logoutAllEndpointIsRateLimited() throws Exception {
+        JsonNode user = register("logoutallrl");
+        String token = user.get("accessToken").asText();
+
+        // First call succeeds and revokes the token; subsequent calls still consume the same IP rate-limit bucket.
+        mvc.perform(post("/api/auth/logout-all")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isNoContent());
+        for (int i = 1; i < 30; i++) {
+            mvc.perform(post("/api/auth/logout-all")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        mvc.perform(post("/api/auth/logout-all")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, Matchers.matchesPattern("[1-9]\\d*")));
+    }
+
+    @Test
+    void deleteMyAccountEndpointIsRateLimited() throws Exception {
+        JsonNode user = register("delrluser");
+        String token = user.get("accessToken").asText();
+
+        for (int i = 0; i < 5; i++) {
+            call(delete("/api/users/me"), token, Map.of("password", "WrongPass1!"), 401);
+        }
+
+        mvc.perform(delete("/api/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("password", "WrongPass1!"))))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, Matchers.matchesPattern("[1-9]\\d*")));
+    }
+
+    @Test
+    void contentReportCanBeRecreatedAfterPreviousReportResolved() throws Exception {
+        JsonNode reporter = register("reportresolve");
+        JsonNode target = register("resolvedtarget");
+        String reporterToken = reporter.get("accessToken").asText();
+        long targetId = target.get("userId").asLong();
+
+        JsonNode first = call(post("/api/safety/reports"), reporterToken,
+                Map.of("targetType", "USER", "targetId", targetId, "reason", "SPAM"), 201);
+        long firstId = first.get("id").asLong();
+        assertThat(first.get("status").asText()).isEqualTo("OPEN");
+
+        int updated = jdbcTemplate.update("UPDATE content_reports SET status='RESOLVED' WHERE id=?", firstId);
+        assertThat(updated).isEqualTo(1);
+
+        JsonNode second = call(post("/api/safety/reports"), reporterToken,
+                Map.of("targetType", "USER", "targetId", targetId, "reason", "SPAM"), 201);
+        long secondId = second.get("id").asLong();
+        assertThat(secondId).isNotEqualTo(firstId);
+        assertThat(second.get("status").asText()).isEqualTo("OPEN");
+
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM content_reports WHERE reporter_id = ? AND target_type = 'USER' AND target_id = ?",
+                Integer.class, reporter.get("userId").asLong(), targetId);
+        assertThat(count).isEqualTo(2);
+
+        List<String> statuses = jdbcTemplate.queryForList(
+                "SELECT status FROM content_reports WHERE reporter_id = ? AND target_type = 'USER' AND target_id = ? ORDER BY id",
+                String.class, reporter.get("userId").asLong(), targetId);
+        assertThat(statuses).contains("RESOLVED", "OPEN");
     }
 }

@@ -13,7 +13,9 @@ RUN groupadd -r carvigym && useradd -r -g carvigym -m -d /home/carvigym -s /sbin
     && mkdir -p /app /uploads /home/carvigym/.carvigym \
     && chown -R carvigym:carvigym /app /uploads /home/carvigym
 WORKDIR /app
-COPY --from=build --chown=carvigym:carvigym /app/target/*.jar app.jar
+# Copy only the Spring Boot boot jar (excludes *.jar.original)
+COPY --from=build --chown=carvigym:carvigym /app/target/carvigym-api-*.jar /app/app.jar
+RUN test -f /app/app.jar
 USER carvigym
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \

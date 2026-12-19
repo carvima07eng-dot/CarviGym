@@ -65,6 +65,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final ConcurrentHashMap<String, SessionRateWindow> sessionRateWindows = new ConcurrentHashMap<>();
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.core.env.Environment environment;
+
     @Value("${cors.allowed-origins}")
     private List<String> allowedOrigins;
 
@@ -87,6 +90,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
+        CorsConfig.validateAllowedOrigins(allowedOrigins, environment);
         String[] origins = allowedOrigins.toArray(String[]::new);
         registry.addEndpoint("/ws").setAllowedOriginPatterns(origins);
     }

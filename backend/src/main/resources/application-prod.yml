@@ -6,7 +6,8 @@ spring:
     baseline-on-migrate: false
 
 server:
-  forward-headers-strategy: framework
+  # Keep default "none" for LAN/HTTP safety. Set to "framework" or "native" only behind a trusted HTTPS proxy.
+  forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:none}
   shutdown: graceful
 
 springdoc:
@@ -25,6 +26,11 @@ carvigym:
   security:
     bcrypt-strength: ${BCRYPT_STRENGTH:12}
     trusted-proxies: ${TRUSTED_PROXIES:}
+    hsts:
+      # Enable only when the whole service is real HTTPS (TLS on trusted proxy + correct forward-headers-strategy
+      # framework/native for the platform + TRUSTED_PROXIES configured). Default off to avoid breaking LAN HTTP.
+      enabled: ${CARVIGYM_SECURITY_HSTS_ENABLED:false}
+      max-age-seconds: ${CARVIGYM_SECURITY_HSTS_MAX_AGE_SECONDS:31536000}
   rate-limit:
     enabled: true
   openapi:

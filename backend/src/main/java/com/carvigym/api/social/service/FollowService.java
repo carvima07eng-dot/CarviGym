@@ -4,6 +4,7 @@ import com.carvigym.api.common.dto.PagedResponse;
 import com.carvigym.api.common.exception.BadRequestException;
 import com.carvigym.api.common.exception.ResourceNotFoundException;
 import com.carvigym.api.common.util.PaginationUtils;
+import com.carvigym.api.friends.repository.FriendshipRepository;
 import com.carvigym.api.social.dto.FollowDTO;
 import com.carvigym.api.social.entity.Follow;
 import com.carvigym.api.social.repository.FollowRepository;
@@ -26,6 +27,7 @@ public class FollowService {
     private final FollowRepository followRepository;
     private final UserRepository userRepository;
     private final BlockService blockService;
+    private final FriendshipRepository friendshipRepository;
 
     @Transactional
     public void follow(Long followerId, Long followedId) {
@@ -36,6 +38,7 @@ public class FollowService {
 
         User followed = userRepository.findById(followedId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        assertProfileVisible(followed, followerId);
 
         if (followRepository.existsByFollowerIdAndFollowedId(followerId, followedId)) {
             throw new BadRequestException("Ya sigues a este usuario");
@@ -57,6 +60,7 @@ public class FollowService {
 
     @Transactional(readOnly = true)
     public PagedResponse<FollowDTO> getFollowers(Long userId, Long currentUserId, int page, int size) {
+        getVisibleTargetUser(userId, currentUserId);
         blockService.assertNotBlocked(currentUserId, userId, "No tienes acceso a esta información");
         Set<Long> blockedIds = blockService.getAllBlockedPeerIds(currentUserId);
         Page<Follow> followers = followRepository.findByFollowedId(userId, PaginationUtils.of(page, size));
@@ -69,6 +73,7 @@ public class FollowService {
 
     @Transactional(readOnly = true)
     public PagedResponse<FollowDTO> getFollowing(Long userId, Long currentUserId, int page, int size) {
+        getVisibleTargetUser(userId, currentUserId);
         blockService.assertNotBlocked(currentUserId, userId, "No tienes acceso a esta información");
         Set<Long> blockedIds = blockService.getAllBlockedPeerIds(currentUserId);
         Page<Follow> following = followRepository.findByFollowerId(userId, PaginationUtils.of(page, size));
@@ -92,6 +97,32 @@ public class FollowService {
     @Transactional(readOnly = true)
     public List<Long> getFollowedIds(Long userId) {
         return followRepository.findFollowedIds(userId);
+    }
+
+    private User getVisibleTargetUser(Long targetUserId, Long viewerId) {
+        User target = userRepository.findById(targetUserId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado"));
+        assertProfileVisible(target, viewerId);
+        return target;
+    }
+
+    private void assertProfileVisible(User target, Long viewerId) {
+        String visibility = target.getProfileVisibility();
+        if (visibility == null || "PUBLIC".equals(visibility)) {
+            return;
+        }
+        Long targetId = target.getId();
+        if (viewerId != null && viewerId.equals(targetId)) {
+            return;
+        }
+        if ("FRIENDS_ONLY".equals(visibility)) {
+            if (viewerId != null && friendshipRepository.areFriends(viewerId, targetId)) {
+                return;
+            }
+            throw new ResourceNotFoundException("Usuario no encontrado");
+        }
+        // PRIVATE or unknown value: fail closed, indistinguishable from missing.
+        throw new ResourceNotFoundException("Usuario no encontrado");
     }
 
     private PagedResponse<FollowDTO> toPagedDTO(List<User> users, Long currentUserId, Page<Follow> page) {

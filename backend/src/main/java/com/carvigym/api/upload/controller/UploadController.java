@@ -94,17 +94,18 @@ public class UploadController {
                         .setParameter("url", imageUrlLower)
                         .setMaxResults(1)
                         .getResultList();
-                if (!rows.isEmpty()) {
-                    PostVisibility visibility = (PostVisibility) rows.get(0)[0];
-                    Long authorId = (Long) rows.get(0)[1];
-                    if (visibility != PostVisibility.PUBLIC) {
-                        privateImage = true;
-                        if (viewer == null || (!viewer.getId().equals(authorId)
-                                && !friendshipRepository.areFriends(viewer.getId(), authorId))) {
-                            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                                    .cacheControl(CacheControl.noStore().cachePrivate())
-                                    .build();
-                        }
+                if (rows.isEmpty()) {
+                    return ResponseEntity.notFound().build();
+                }
+                PostVisibility visibility = (PostVisibility) rows.get(0)[0];
+                Long authorId = (Long) rows.get(0)[1];
+                if (visibility != PostVisibility.PUBLIC) {
+                    privateImage = true;
+                    if (viewer == null || (!viewer.getId().equals(authorId)
+                            && !friendshipRepository.areFriends(viewer.getId(), authorId))) {
+                        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                                .cacheControl(CacheControl.noStore().cachePrivate())
+                                .build();
                     }
                 }
             }

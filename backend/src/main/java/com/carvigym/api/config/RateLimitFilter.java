@@ -164,8 +164,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 if (burst > 0) return burst;
                 return tryConsume("auth:register:hr:" + ip, 5, ONE_HOUR_MS);
             }
-            if ("/api/auth/refresh".equals(path) || "/api/auth/logout".equals(path)) {
+            if ("/api/auth/refresh".equals(path) || "/api/auth/logout".equals(path) || "/api/auth/logout-all".equals(path)) {
                 return tryConsume("auth:session:" + ip, 30, ONE_MINUTE_MS);
+            }
+            if ("/api/auth/change-password".equals(path)) {
+                return tryConsume("auth:change-password:" + ip, 5, ONE_MINUTE_MS);
             }
             if ("/api/organizations/join".equals(path)) {
                 return tryConsume("org:join:" + ip, 10, ONE_MINUTE_MS);
@@ -173,6 +176,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
             if (ORG_CHECKIN_PATTERN.matcher(path).matches()) {
                 return tryConsume("org:checkin:" + ip, 60, ONE_MINUTE_MS);
             }
+            if ("/api/safety/reports".equals(path)) {
+                return tryConsume("safety:report:" + ip, 10, ONE_MINUTE_MS);
+            }
+        }
+
+        if ("DELETE".equalsIgnoreCase(method) && "/api/users/me".equals(path)) {
+            return tryConsume("users:delete-me:" + ip, 5, ONE_MINUTE_MS);
         }
 
         if ("/api/coach/key".equals(path) && ("PUT".equalsIgnoreCase(method)
