@@ -166,10 +166,16 @@ public class WrappedService {
         Map<Long, Exercise> exerciseById = new HashMap<>();
         Map<Long, Double> best = new HashMap<>();
         for (WorkoutSet s : sets) {
-            if (s.isWorkingSet() && s.getEstimated1RM() != null && s.getEstimated1RM() > 0) {
+            if (!s.isWorkingSet()) continue;
+            Double e1rm = s.getEstimated1RM();
+            if ((e1rm == null || e1rm <= 0) && s.getReps() != null && s.getReps() > 0) {
+                double weight = s.getWeight() != null ? s.getWeight() : 0.0;
+                e1rm = com.carvigym.api.common.util.OneRMCalculator.calculate(weight, s.getReps());
+            }
+            if (e1rm != null && e1rm > 0) {
                 Exercise ex = s.getExercise();
                 exerciseById.putIfAbsent(ex.getId(), ex);
-                best.merge(ex.getId(), s.getEstimated1RM(), Math::max);
+                best.merge(ex.getId(), e1rm, Math::max);
             }
         }
         if (best.isEmpty()) return List.of();

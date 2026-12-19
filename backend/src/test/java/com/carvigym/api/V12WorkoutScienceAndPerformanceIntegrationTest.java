@@ -144,6 +144,38 @@ class V12WorkoutScienceAndPerformanceIntegrationTest {
                 "displayName", displayName), 201);
     }
 
+    @Test
+    void setReplayAfterLostResponseIsIdempotentEvenAcrossConcurrentRequestsAndDeletion() throws Exception {
+        String token = register("retry_sets", "Retry").get("accessToken").asText();
+        long ex = exerciseRepository.findByNameIgnoreCase("Press Banca").orElseThrow().getId();
+        long workout = call(post("/api/workouts"), token, null, 201).get("id").asLong();
+        String path = "/api/workouts/" + workout;
+        var payload = Map.of("exerciseId", ex, "reps", 10, "weight", 50,
+                "operationId", "b44bcdfa4ea047e6b615088914f14367");
+        long id;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> call(post(path + "/sets"), token, payload, 201));
+            var replay = pool.submit(() -> call(post(path + "/sets"), token, payload, 201));
+            id = first.get(10, TimeUnit.SECONDS).get("id").asLong();
+            assertThat(replay.get(10, TimeUnit.SECONDS).get("id").asLong()).isEqualTo(id);
+        }
+        JsonNode active = call(get(path), token, null, 200);
+        assertThat(active.get("sets").size()).isEqualTo(1);
+        assertThat(active.get("totalVolume").asDouble()).isEqualTo(500);
+        var changed = new HashMap<String, Object>(payload);
+        changed.put("reps", 5);
+        call(post(path + "/sets"), token, changed, 400);
+        changed.put("operationId", "invalid");
+        call(post(path + "/sets"), token, changed, 400);
+        call(delete(path + "/sets/" + id), token, null, 204);
+        call(post(path + "/sets"), token, payload, 400);
+        changed.put("operationId", "a44bcdfa4ea047e6b615088914f14367");
+        call(post(path + "/sets"), token, changed, 201);
+        call(delete(path), token, null, 204);
+        assertThat(jdbcTemplate.queryForObject("select count(*) from workout_set_operations where workout_id=?",
+                Integer.class, workout)).isZero();
+    }
+
     // ------------------------------------------------------------------ 1. V11 -> V12 Staged Upgrade + PG Parity
 
     @Test
@@ -482,6 +514,47 @@ class V12WorkoutScienceAndPerformanceIntegrationTest {
         JsonNode single = call(get("/api/workouts/exercises/" + bench.getId() + "/history")
                 .param("sessions", "2"), token, null, 200);
         assertThat(single.size()).isEqualTo(2);
+    }
+
+    @Test
+    void historyRanksWorkoutsAcrossMidnightAndKeepsRecordsOutsideTheWindow() throws Exception {
+        JsonNode auth = register("hist_midnight", "Night Athlete");
+        String token = auth.get("accessToken").asText();
+        User user = userRepository.findById(auth.get("userId").asLong()).orElseThrow();
+        Exercise bench = exerciseRepository.findByNameIgnoreCase("Press Banca").orElseThrow();
+        LocalDateTime midnight = LocalDateTime.of(2026, 1, 5, 0, 0);
+        List<Long> workoutIds = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            LocalDateTime end = midnight.plusHours(Math.min(i, 2) * 3L).plusMinutes(10);
+            Workout w = Workout.builder().user(user).startedAt(end.minusMinutes(30))
+                    .finishedAt(end).durationMinutes(30).isLive(false).build();
+            List<WorkoutSet> sets = new ArrayList<>();
+            // Four workouts on the same finish date, with the last two tied on time.
+            // First workout crosses midnight (2 x 400). Later workouts each total 600.
+            for (int n = 1; n <= 2; n++) {
+                boolean warmup = i > 0 && n == 1;
+                sets.add(WorkoutSet.builder().workout(w).exercise(bench).setNumber(n)
+                        .setType(warmup ? SetType.WARMUP : SetType.NORMAL)
+                        .weight(i == 0 ? 80.0 : 120.0).reps(5)
+                        .estimated1RM(warmup ? null : i == 0 ? 93.3 : 140.0)
+                        .completedAt(end.minusMinutes(n == 1 ? 15 : 5)).build());
+            }
+            w.setSets(sets);
+            workoutIds.add(workoutRepository.saveAndFlush(w).getId());
+        }
+        JsonNode sessions = call(get("/api/workouts/exercises/history")
+                .param("exerciseIds", bench.getId().toString()).param("sessions", "3"),
+                token, null, 200).get(bench.getId().toString());
+        assertThat(sessions.size()).isEqualTo(3);
+        assertThat(sessions.get(0).get("workoutId").asLong()).isEqualTo(workoutIds.get(3));
+        assertThat(sessions.get(1).get("workoutId").asLong()).isEqualTo(workoutIds.get(2));
+        assertThat(sessions.get(0).get("workingVolume").asDouble()).isEqualTo(600.0);
+        JsonNode records = sessions.get(0).get("records");
+        assertThat(records.get("ghostWorkoutId").asLong()).isEqualTo(workoutIds.getFirst());
+        assertThat(records.get("ghostVolume").asDouble()).isEqualTo(800.0);
+        assertThat(records.get("ghostBest1RM").asDouble()).isEqualTo(93.3);
+        assertThat(records.get("best1RM").asDouble()).isEqualTo(140.0);
+        assertThat(sessions.get(1).has("records")).isFalse();
     }
 
     // ------------------------------------------------------------------ 4. Custom Exercise CRUD, Soft-Archive, Scoped Uniqueness, Favorites & ETag 304

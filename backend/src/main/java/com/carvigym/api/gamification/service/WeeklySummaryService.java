@@ -96,6 +96,10 @@ public class WeeklySummaryService {
         for (WorkoutSet s : setsThisWeek) {
             if (!s.isWorkingSet()) continue;
             double e1rm = s.getEstimated1RM() != null ? s.getEstimated1RM() : 0.0;
+            if (e1rm <= 0 && s.getReps() != null && s.getReps() > 0) {
+                double weight = s.getWeight() != null ? s.getWeight() : 0.0;
+                e1rm = com.carvigym.api.common.util.OneRMCalculator.calculate(weight, s.getReps());
+            }
             if (e1rm <= 0) continue;
             Long exId = s.getExercise().getId();
             bestThisWeek.merge(exId, e1rm, Math::max);

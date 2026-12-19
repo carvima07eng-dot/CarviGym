@@ -23,8 +23,8 @@ class OneRMCalculatorTest {
     }
 
     @Test
-    void calculate_zeroWeight_returnsZero() {
-        assertEquals(0, OneRMCalculator.calculate(0, 5));
+    void calculate_zeroWeight_returnsRepsAsScore() {
+        assertEquals(8, OneRMCalculator.calculate(0, 8));
     }
 
     @Test

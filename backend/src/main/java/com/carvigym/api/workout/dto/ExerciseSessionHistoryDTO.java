@@ -19,4 +19,7 @@ public class ExerciseSessionHistoryDTO {
     private Double bestWorking1RM;
     private Double workingVolume;
     private List<ExerciseSessionSetDTO> sets;
+    /** Included only on the most recent session of each exercise. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private ExerciseRecordsDTO records;
 }

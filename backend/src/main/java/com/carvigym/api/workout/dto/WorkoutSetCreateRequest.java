@@ -6,11 +6,15 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 @Data
 public class WorkoutSetCreateRequest {
+
+    @Pattern(regexp = "[0-9a-f]{32}", message = "Identificador de operación no válido")
+    private String operationId;
 
     @NotNull(message = "El ID del ejercicio es obligatorio")
     private Long exerciseId;
@@ -20,9 +24,9 @@ public class WorkoutSetCreateRequest {
     @DecimalMax(value = "600.0", message = "El peso máximo permitido es 600 kg")
     private Double weight;
 
-    @NotNull(message = "Las repeticiones son obligatorias")
+    @NotNull(message = "Las repeticiónes son obligatorias")
     @Min(value = 1, message = "Mínimo 1 repetición")
-    @Max(value = 200, message = "Máximo 200 repeticiones")
+    @Max(value = 200, message = "Máximo 200 repeticiónes")
     private Integer reps;
 
     @DecimalMin(value = "1.0", message = "RPE mínimo 1.0")
@@ -37,8 +41,8 @@ public class WorkoutSetCreateRequest {
     @Size(max = 255, message = "Las notas de la serie no pueden superar 255 caracteres")
     private String notes;
 
-    @Min(value = 0, message = "Puntuación técnica mínima 0")
-    @Max(value = 100, message = "Puntuación técnica máxima 100")
+    @Min(value = 0, message = "Puntuación técúnicas? mínima 0")
+    @Max(value = 100, message = "Puntuación técúnicas? máxima 100")
     private Integer formScore;
 
     @DecimalMin(value = "0.0", message = "La velocidad media no puede ser negativa")

@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @Builder
 public class ProgressionDataDTO {
+    private Long workoutId;
     private LocalDateTime date;
     private Double weight;
     private Integer reps;

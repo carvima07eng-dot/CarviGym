@@ -17,25 +17,18 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
     @Query("SELECT ws.workout.id, " +
             "SUM(CASE WHEN ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP THEN 1 ELSE 0 END), " +
             "SUM(CASE WHEN ws.setType = com.carvigym.api.workout.entity.SetType.WARMUP THEN 1 ELSE 0 END), " +
-            "COUNT(DISTINCT ws.exercise.id) " +
+            "COUNT(DISTINCT CASE WHEN ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP THEN ws.exercise.id END) " +
             "FROM WorkoutSet ws WHERE ws.workout.id IN :workoutIds GROUP BY ws.workout.id")
     List<Object[]> summarizeByWorkoutIds(@Param("workoutIds") Collection<Long> workoutIds);
 
-    @Query("SELECT ws FROM WorkoutSet ws JOIN FETCH ws.workout w " +
-            "WHERE w.user.id = :userId AND w.finishedAt IS NOT NULL " +
-            "AND ws.exercise.id IN :exerciseIds " +
-            "ORDER BY w.finishedAt DESC, w.id DESC, ws.setNumber ASC, ws.completedAt ASC, ws.id ASC")
-    List<WorkoutSet> findFinishedSetsByUserAndExercisesOrderByRecent(@Param("userId") Long userId,
-                                                                     @Param("exerciseIds") Collection<Long> exerciseIds);
-
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.muscleGroup = :muscleGroup")
     Double findBest1RMByUserAndMuscleGroup(@Param("userId") Long userId,
                                            @Param("muscleGroup") MuscleGroup muscleGroup);
 
-    @Query("SELECT COALESCE(SUM(ws.weight * ws.reps), 0) FROM WorkoutSet ws " +
+    @Query("SELECT COALESCE(SUM(CASE WHEN ws.weight > 0 THEN ws.weight * ws.reps ELSE ws.reps END), 0) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.muscleGroup = :muscleGroup " +
@@ -45,7 +38,7 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                  @Param("start") LocalDateTime start,
                                                  @Param("end") LocalDateTime end);
 
-    @Query("SELECT ws.exercise.muscleGroup, COALESCE(SUM(ws.weight * ws.reps), 0) FROM WorkoutSet ws " +
+    @Query("SELECT ws.exercise.muscleGroup, COALESCE(SUM(CASE WHEN ws.weight > 0 THEN ws.weight * ws.reps ELSE ws.reps END), 0) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.completedAt >= :start AND ws.completedAt < :end " +
@@ -54,7 +47,7 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                   @Param("start") LocalDateTime start,
                                                   @Param("end") LocalDateTime end);
 
-    @Query("SELECT ws.completedAt, (ws.weight * ws.reps) FROM WorkoutSet ws " +
+    @Query("SELECT ws.completedAt, (CASE WHEN ws.weight > 0 THEN ws.weight * ws.reps ELSE ws.reps END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.completedAt >= :start AND ws.completedAt < :end")
@@ -72,13 +65,13 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                               @Param("start") LocalDateTime start,
                                               @Param("end") LocalDateTime end);
 
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.muscleGroup = :muscleGroup")
     Double findGlobalBest1RMByMuscleGroup(@Param("muscleGroup") MuscleGroup muscleGroup);
 
-    @Query("SELECT MAX(sub.vol) FROM (SELECT SUM(ws.weight * ws.reps) as vol FROM WorkoutSet ws " +
+    @Query("SELECT MAX(sub.vol) FROM (SELECT SUM(CASE WHEN ws.weight > 0 THEN ws.weight * ws.reps ELSE ws.reps END) as vol FROM WorkoutSet ws " +
             "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.muscleGroup = :muscleGroup " +
@@ -88,13 +81,13 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                    @Param("start") LocalDateTime start,
                                                    @Param("end") LocalDateTime end);
 
-    @Query("SELECT ws.workout.user.id, ws.exercise.muscleGroup, MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT ws.workout.user.id, ws.exercise.muscleGroup, MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "GROUP BY ws.workout.user.id, ws.exercise.muscleGroup")
     List<Object[]> findAllBest1RMByUserAndMuscleGroup();
 
-    @Query("SELECT ws.workout.user.id, ws.exercise.muscleGroup, COALESCE(SUM(ws.weight * ws.reps), 0), " +
+    @Query("SELECT ws.workout.user.id, ws.exercise.muscleGroup, COALESCE(SUM(CASE WHEN ws.weight > 0 THEN ws.weight * ws.reps ELSE ws.reps END), 0), " +
             "COUNT(DISTINCT CAST(ws.completedAt AS date)) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.isDemo = false AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
@@ -103,13 +96,13 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
     List<Object[]> findAllMonthlyVolumeAndDaysByUserAndMuscleGroup(@Param("start") LocalDateTime start,
                                                                    @Param("end") LocalDateTime end);
 
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.id = :exerciseId")
     Double findBest1RMByUserAndExercise(@Param("userId") Long userId, @Param("exerciseId") Long exerciseId);
 
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+    @Query("SELECT MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
             "AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.id = :exerciseId AND ws.workout.id <> :workoutId")
@@ -117,7 +110,7 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                         @Param("exerciseId") Long exerciseId,
                                                         @Param("workoutId") Long workoutId);
 
-    @Query("SELECT ws.exercise.id, MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT ws.exercise.id, MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.id IN :exerciseIds AND ws.workout.id <> :workoutId " +
@@ -126,7 +119,7 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                                                  @Param("exerciseIds") Collection<Long> exerciseIds,
                                                                  @Param("workoutId") Long workoutId);
 
-    @Query("SELECT MAX(ws.estimated1RM) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
+    @Query("SELECT MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +
             "AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.id = :exerciseId AND ws.completedAt < :before")
@@ -134,7 +127,7 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
                                               @Param("exerciseId") Long exerciseId,
                                               @Param("before") LocalDateTime before);
 
-    @Query("SELECT ws.exercise.id, MAX(ws.estimated1RM) FROM WorkoutSet ws " +
+    @Query("SELECT ws.exercise.id, MAX(CASE WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) ELSE ws.estimated1RM END) FROM WorkoutSet ws " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
             "AND ws.exercise.id IN :exerciseIds AND ws.completedAt < :before " +
@@ -169,7 +162,10 @@ public interface WorkoutSetRepository extends JpaRepository<WorkoutSet, Long> {
     @Query("SELECT ws FROM WorkoutSet ws JOIN FETCH ws.exercise " +
             "WHERE ws.workout.user.id = :userId AND ws.workout.finishedAt IS NOT NULL " +
             "AND ws.setType <> com.carvigym.api.workout.entity.SetType.WARMUP " +
-            "ORDER BY ws.estimated1RM DESC NULLS LAST, ws.verified DESC, ws.weight DESC, ws.reps DESC")
+            "ORDER BY CASE " +
+            "WHEN ws.estimated1RM IS NOT NULL AND ws.estimated1RM > 0 THEN ws.estimated1RM " +
+            "WHEN ws.weight = 0 AND ws.reps > 0 THEN (ws.reps * 1.0) " +
+            "ELSE ws.estimated1RM END DESC NULLS LAST, ws.verified DESC, ws.weight DESC, ws.reps DESC")
     List<WorkoutSet> findFinishedSetsOrderedByBest1RM(@Param("userId") Long userId);
 
     @Query("SELECT ws FROM WorkoutSet ws WHERE ws.workout.user.id = :userId " +

@@ -265,8 +265,13 @@ public class ProgressService {
     private static int volumeXp(Workout workout, List<WorkoutSet> workingSets) {
         double volume = workout.getSets().isEmpty()
                 ? (workout.getTotalVolume() != null ? workout.getTotalVolume() : 0.0)
-                : workingSets.stream().mapToDouble(s -> Math.max(0.0, s.getWeight() * s.getReps())).sum();
-        return (int) Math.min(volume / 100, MAX_VOLUME_XP);
+                : workingSets.stream().mapToDouble(s -> {
+                    double weight = s.getWeight() != null ? s.getWeight() : 0.0;
+                    int reps = s.getReps() != null ? s.getReps() : 0;
+                    if (reps <= 0) return 0.0;
+                    return weight > 0 ? weight * reps : reps;
+                }).sum();
+        return (int) Math.min(Math.max(0.0, volume) / 100, MAX_VOLUME_XP);
     }
 
     /** Exercises whose best working-set estimated 1RM in this workout beats every earlier workout. */
@@ -275,6 +280,10 @@ public class ProgressService {
         for (WorkoutSet s : workout.getSets()) {
             if (!s.isWorkingSet()) continue;
             double e1rm = s.getEstimated1RM() != null ? s.getEstimated1RM() : 0;
+            if (e1rm <= 0 && s.getReps() != null && s.getReps() > 0) {
+                double weight = s.getWeight() != null ? s.getWeight() : 0.0;
+                e1rm = com.carvigym.api.common.util.OneRMCalculator.calculate(weight, s.getReps());
+            }
             if (e1rm > 0) {
                 bestHere.merge(s.getExercise().getId(), e1rm, Math::max);
             }

@@ -137,6 +137,18 @@ public class RoutineService {
             throw new ForbiddenException("No puedes importar una rutina privada");
         }
 
+        for (RoutineExercise re : original.getExercises()) {
+            if (Boolean.TRUE.equals(re.getExercise().getArchived())) {
+                throw new BadRequestException("La rutina contiene ejercicios archivados y no se puede importar");
+            }
+            boolean isDefault = Boolean.TRUE.equals(re.getExercise().getIsDefault());
+            boolean ownedByUser = re.getExercise().getCreatedBy() != null
+                    && re.getExercise().getCreatedBy().getId().equals(user.getId());
+            if (!isDefault && !ownedByUser) {
+                throw new ForbiddenException("No tienes acceso a uno de los ejercicios de la rutina");
+            }
+        }
+
         Routine copy = Routine.builder()
                 .creator(user).name(original.getName()).description(original.getDescription())
                 .sourceRoutine(original)

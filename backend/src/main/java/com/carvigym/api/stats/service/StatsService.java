@@ -58,12 +58,20 @@ public class StatsService {
         List<WorkoutSet> sets = workoutSetRepository.findByUserAndExerciseOrderByDate(userId, exerciseId);
 
         return sets.stream()
-                .map(s -> ProgressionDataDTO.builder()
-                        .date(s.getCompletedAt())
-                        .weight(s.getWeight())
-                        .reps(s.getReps())
-                        .estimated1RM(s.getEstimated1RM())
-                        .build())
+                .map(s -> {
+                    Double e1rm = s.getEstimated1RM();
+                    if ((e1rm == null || e1rm <= 0) && s.isWorkingSet() && s.getReps() != null && s.getReps() > 0) {
+                        double weight = s.getWeight() != null ? s.getWeight() : 0.0;
+                        e1rm = OneRMCalculator.calculate(weight, s.getReps());
+                    }
+                    return ProgressionDataDTO.builder()
+                            .workoutId(s.getWorkout().getId())
+                            .date(s.getCompletedAt())
+                            .weight(s.getWeight())
+                            .reps(s.getReps())
+                            .estimated1RM(e1rm)
+                            .build();
+                })
                 .collect(Collectors.toList());
     }
 
@@ -149,15 +157,31 @@ public class StatsService {
                 continue;
             }
             Long exerciseId = ws.getExercise().getId();
-            bestByExercise.putIfAbsent(exerciseId, ws);
+            double effective1Rm = ws.getEstimated1RM() != null ? ws.getEstimated1RM() : 0.0;
+            if (effective1Rm <= 0 && ws.getReps() != null && ws.getReps() > 0) {
+                double weight = ws.getWeight() != null ? ws.getWeight() : 0.0;
+                effective1Rm = OneRMCalculator.calculate(weight, ws.getReps());
+            }
+            WorkoutSet bestCandidate = bestByExercise.get(exerciseId);
+            double bestCandidate1Rm = 0.0;
+            if (bestCandidate != null) {
+                bestCandidate1Rm = bestCandidate.getEstimated1RM() != null ? bestCandidate.getEstimated1RM() : 0.0;
+                if (bestCandidate1Rm <= 0 && bestCandidate.getReps() != null && bestCandidate.getReps() > 0) {
+                    double bw = bestCandidate.getWeight() != null ? bestCandidate.getWeight() : 0.0;
+                    bestCandidate1Rm = OneRMCalculator.calculate(bw, bestCandidate.getReps());
+                }
+            }
+            if (bestCandidate == null || effective1Rm > bestCandidate1Rm) {
+                bestByExercise.put(exerciseId, ws);
+            }
             if (ws.getFormScore() != null) {
                 bestFormByExercise.merge(exerciseId, ws.getFormScore(), Math::max);
             }
-            if (ws.getCompletedAt() != null && ws.getEstimated1RM() != null && ws.getEstimated1RM() > 0) {
+            if (ws.getCompletedAt() != null && effective1Rm > 0) {
                 LocalDate day = ws.getCompletedAt().toLocalDate();
                 dailyBestByExercise
                         .computeIfAbsent(exerciseId, k -> new TreeMap<>())
-                        .merge(day, ws.getEstimated1RM(), Math::max);
+                        .merge(day, effective1Rm, Math::max);
             }
         }
 
@@ -199,11 +223,16 @@ public class StatsService {
                         .build());
             }
 
+            double best1Rm = ws.getEstimated1RM() != null ? ws.getEstimated1RM() : 0.0;
+            if (best1Rm <= 0 && ws.getReps() != null && ws.getReps() > 0) {
+                double weight = ws.getWeight() != null ? ws.getWeight() : 0.0;
+                best1Rm = OneRMCalculator.calculate(weight, ws.getReps());
+            }
             result.add(PersonalRecordDTO.builder()
                     .exerciseId(exId)
                     .exerciseName(ws.getExercise().getName())
                     .muscleGroup(ws.getExercise().getMuscleGroup().name())
-                    .best1RM(ws.getEstimated1RM())
+                    .best1RM(best1Rm)
                     .previousBest1RM(previousBest1RM)
                     .delta1RM(delta1RM)
                     .deltaPercent(deltaPercent)

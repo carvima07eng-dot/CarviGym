@@ -1556,8 +1556,11 @@ public class OrganizationService {
             throw new ForbiddenException("No tienes permiso para asignar esta rutina.");
         }
 
-        // Ensure every exercise in the template is accessible to the target member (catalog exercise or target's own)
+        // Ensure every exercise in the template is usable and accessible to the target member (catalog exercise or target's own)
         for (RoutineExercise re : template.getExercises()) {
+            if (Boolean.TRUE.equals(re.getExercise().getArchived())) {
+                throw new BadRequestException("La rutina contiene ejercicios archivados y no se puede asignar.");
+            }
             boolean isDefault = Boolean.TRUE.equals(re.getExercise().getIsDefault());
             boolean ownedByTarget = re.getExercise().getCreatedBy() != null
                     && re.getExercise().getCreatedBy().getId().equals(memberUserId);
