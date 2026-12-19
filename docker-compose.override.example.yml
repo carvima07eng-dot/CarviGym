@@ -1,0 +1,10 @@
+﻿# Optional local override example.
+# Copy to docker-compose.override.yml only for local development.
+# Never commit docker-compose.override.yml with real secrets/paths.
+services:
+  backend:
+    environment:
+      CARVIGYM_COACH_KEY_FILE: /home/carvigym/.carvigym/coach-api-key.txt
+    volumes:
+      # Mount a local key file read-only (alternative to GROQ_API_KEY in .env).
+      - ${USERPROFILE:-${HOME}}/.carvigym/coach-api-key.txt:/home/carvigym/.carvigym/coach-api-key.txt:ro

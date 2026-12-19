@@ -31,21 +31,44 @@ Funciona en **Windows** (app de escritorio nativa con servidor Spring Boot y Jav
 | Parte | Stack |
 |---|---|
 | App | Flutter 3 (`4.0.0+7`) · Riverpod · GoRouter · Dio · Motor 3D v4.0 CustomPainter · fl_chart · flutter_animate · ML Kit Pose Detection · TTS/STT · STOMP 1.2 WebSocket |
-| Servidor | Spring Boot 3.2 (`carvigym-api` `4.0.0`, Java 21) · Spring Security + JWT Rotation · JPA/Hibernate (`ddl-auto: validate`) · Flyway (`V1..V12`) · WebSocket STOMP 1.2 · OpenAPI/Swagger |
+| Servidor | Spring Boot 3.2 (`carvigym-api` `4.0.0`, Java 21) · Spring Security + JWT Rotation · JPA/Hibernate (`ddl-auto: validate`) · Flyway (`V1-V5, V8-V15`, migraciones `h2/` y `postgresql/`) · WebSocket STOMP 1.2 · OpenAPI/Swagger |
 | Base de datos | PostgreSQL 16 (Docker / producción) o H2 en archivo con backups rotativos (app de escritorio Windows) |
 | IA | Motor local integrado (`LocalAthleteCoach`) sin configuración + cualquier API compatible con OpenAI (por defecto Groq con `openai/gpt-oss-120b` y streaming SSE) |
 
 ## Puesta en marcha
 
-### Con Docker (PostgreSQL 16 + servidor)
+### Inicio rápido (desarrollo local / Docker, PostgreSQL 16 + servidor)
 
 ```bash
+cp .env.example .env
+# Edita .env y define JWT_SECRET (mínimo 32 bytes, p. ej. openssl rand -base64 48)
 docker compose up -d
+docker compose ps
+curl http://localhost:8080/api/health
 ```
 
-El API queda en `http://localhost:8080` y la documentación Swagger en `http://localhost:8080/swagger-ui.html`.
+El API queda en `http://localhost:8080`. Comprueba el arranque con `docker compose ps` y `curl http://localhost:8080/api/health`.
 
-> Para mantener las sesiones abiertas entre reinicios en Docker (o antes de desplegar), añade `JWT_SECRET` (mínimo 32 caracteres, p. ej. `openssl rand -base64 48`) en un archivo `.env` junto a `docker-compose.yml`. Si se deja vacío, el contenedor genera una clave temporal en cada arranque.
+> `docker-compose.yml` arranca en perfil `prod` y **requiere** `JWT_SECRET` (mínimo 32 bytes, alta entropía) y `POSTGRES_PASSWORD` definidos en `.env`; si faltan, Compose falla antes de crear el contenedor. Con una clave fija las sesiones JWT sobreviven a reinicios. En `prod` Swagger/OpenAPI está desactivado por seguridad; para explorar la API en desarrollo usa un perfil no `prod` (por ejemplo `h2`/`local`) donde OpenAPI esté habilitado.
+
+> En despliegues compartidos cambia también `POSTGRES_PASSWORD`, revisa `CORS_ALLOWED_ORIGINS` (lista explícita, sin wildcard) y publica detrás de HTTPS/TLS. El contenedor expone `8080`; no lo expongas directamente a Internet sin proxy inverso.
+
+### Despliegue seguro (público/producción)
+
+- **TLS obligatorio en público**. Expón CarviGym detrás de un proxy inverso con HTTPS/TLS; no publiques `8080` directo a Internet.
+- **Secretos requeridos**: `JWT_SECRET` de >= 32 bytes (alta entropía) y `POSTGRES_PASSWORD` sin valor por defecto. Rota credenciales antes de cualquier despliegue compartido.
+- **CORS por allowlist explícita** (`CORS_ALLOWED_ORIGINS`), sin wildcard.
+- **Forwarded headers**: `server.forward-headers-strategy` es `none` por defecto en `application-prod.yml` (seguro para LAN/directo). Activa `framework` o `native` solo detrás de un proxy TLS de confianza que **limpie/reescriba** `X-Forwarded-*`.
+- **`TRUSTED_PROXIES`** lo usa `ClientIpResolver` para resolver la IP real del cliente (rate-limit/auditoría) cuando `remoteAddr` es un proxy de confianza; **no** controla el procesamiento de forwarded headers de Spring.
+- **HSTS configurable** (`carvigym.security.hsts.enabled`, por defecto `false`): actívalo solo cuando todo el servicio sea HTTPS real de extremo a extremo (TLS en proxy de confianza + `forward-headers-strategy` `framework`/`native` correcto para la plataforma + `TRUSTED_PROXIES` configurado).
+- **Swagger/OpenAPI desactivado en `prod`** (`springdoc`/`carvigym.openapi.public-enabled=false`).
+
+### LAN / red local (desarrollo o uso interno)
+
+- **HTTP solo en LAN privada/confiable** (p. ej. app Windows en Wi-Fi local). No uses HTTP en redes públicas.
+- Mantén `server.forward-headers-strategy=none` en exposición directa/LAN. No confíes en `X-Forwarded-*` salvo proxy de confianza explícito.
+- En LAN, deja HSTS desactivado salvo que haya TLS real extremo a extremo; de lo contrario puede romper el acceso HTTP local.
+- Revisa antes del lanzamiento [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) y [SECURITY.md](SECURITY.md).
 
 ### Desarrollo sin Docker
 
@@ -92,7 +115,7 @@ New-NetFirewallRule -DisplayName "CarviGym LAN Discovery (UDP 8089)" -Direction 
 1. Crea una API key gratuita en [console.groq.com/keys](https://console.groq.com/keys) (sin tarjeta).
 2. Abre CarviGym en el PC del servidor, entra en **Coach IA**, pega la clave y pulsa **Activar coach**.
 
-También se puede configurar mediante la variable de entorno `GROQ_API_KEY` o en el archivo `~/.carvigym/coach-api-key.txt`. Con Docker, añade `GROQ_API_KEY=tu_clave` en el archivo `.env` junto a `docker-compose.yml` y ejecuta `docker compose up -d` de nuevo. Para usar otro proveedor compatible con OpenAI, ajusta `carvigym.coach.base-url` y `carvigym.coach.model`.
+También se puede configurar mediante la variable de entorno `GROQ_API_KEY` o en el archivo `~/.carvigym/coach-api-key.txt`. Con Docker, añade `GROQ_API_KEY=tu_clave` en `.env` y ejecuta `docker compose up -d` de nuevo (no montes archivos con secretos dentro de la imagen salvo necesidad local controlada). Para usar otro proveedor compatible con OpenAI, ajusta `carvigym.coach.base-url` y `carvigym.coach.model`.
 
 ## Tests y Análisis Estático
 
@@ -113,16 +136,28 @@ Push-Location backend; .\mvnw.cmd -B test; Pop-Location
 Push-Location frontend; flutter analyze --no-pub --fatal-infos --fatal-warnings; flutter test --no-pub -j 1; Pop-Location
 ```
 
-La integración continua (`.github/workflows/tests.yml`) ejecuta además:
-- Validación de migraciones Flyway `postgresql/` + Hibernate `ddl-auto: validate` contra **PostgreSQL 16** con smoke test de API en vivo.
-- Compilación de producción Web (`flutter build web --release`) para prevenir regresiones de imports condicionales (`dart:io` / stubs).
+La integración continua ejecuta:
+- `.github/workflows/tests.yml`: backend (JUnit), validación de migraciones Flyway `postgresql/` + Hibernate `ddl-auto: validate` contra **PostgreSQL 16** con smoke test de API en vivo, análisis Flutter estricto y build web.
+- `.github/workflows/native-builds.yml`: validación de empaquetado Windows (`scripts/test-release.ps1` + build Windows release) y compilación Android release ofuscada con firma de debug desechable (solo CI).
 
 ## Estructura
 
 ```text
 backend/    API Spring Boot 3.2 (auth, workouts, programs, ranking, progress, stats, boss, wellness, organization B2B, coaching CRM, coach IA, social, chat...)
 frontend/   App Flutter 3 (motor anatómico y animaciones 3D, Spotter IA, B2B Clubs OS, Windows, Android y Web)
-scripts/    Script de empaquetado de release para Windows y Android
+scripts/    Empaquetado de release para Windows y Android, instalador y pruebas de distribución
+docs/       Documentación operativa de distribución
 ```
+
+## Documentación de lanzamiento
+
+- [docs/DISTRIBUCION.md](docs/DISTRIBUCION.md): empaquetado, instalación, recuperación y símbolos.
+- [SECURITY.md](SECURITY.md): reporte responsable de vulnerabilidades.
+- [CONTRIBUTING.md](CONTRIBUTING.md): flujo de contribución y validaciones.
+- [PRIVACY.md](PRIVACY.md): borrador de política de privacidad (revisar legalmente antes del lanzamiento).
+- [TERMS.md](TERMS.md): borrador de términos de servicio (revisar legalmente antes del lanzamiento).
+- [LICENSE](LICENSE): derechos de uso/distribución.
+
+> Nota: las afirmaciones de seguridad/RGPD describen controles técnicos implementados en el producto; no constituyen certificación legal ni auditoría externa.
 
 Las fotos de ejercicios proceden de [free-exercise-db](https://github.com/yuhonas/free-exercise-db) (dominio público, Unlicense).

@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-carvigym}
       POSTGRES_USER: ${POSTGRES_USER:-carvigym}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-carvigym_dev_2024}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -24,8 +24,8 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@carvigym.com}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?Set PGADMIN_PASSWORD in .env}
     ports:
       - "127.0.0.1:5050:80"
     depends_on:
@@ -48,10 +48,14 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-carvigym}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-carvigym}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-carvigym_dev_2024}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       # Required in prod profile: generate with `openssl rand -base64 48` and store in .env
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>= 32 bytes) in .env}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:*,http://127.0.0.1:*}
+      # Explicit origins only (wildcards are rejected outside local/h2/test profiles)
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost,http://localhost:8080,http://127.0.0.1,http://127.0.0.1:8080}
+      # prod default forward-headers-strategy is none (safe for LAN/direct). If behind trusted TLS proxy that sanitizes/rewrites X-Forwarded-*, configure framework/native accordingly.
+      # TRUSTED_PROXIES: used by ClientIpResolver for real client IP (rate-limit/audit) when remoteAddr is trusted proxy; does NOT control Spring forwarded-header processing.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       UPLOAD_DIR: /uploads
       GROQ_API_KEY: ${GROQ_API_KEY:-}
     volumes:
@@ -59,6 +63,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/health || wget -qO- http://127.0.0.1:8080/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 5
 
 volumes:
   pgdata:
