@@ -26,6 +26,7 @@ import 'package:carvigym/providers/user_provider.dart';
 import 'package:carvigym/providers/wellness_provider.dart';
 import 'package:carvigym/providers/workout_provider.dart';
 import 'package:carvigym/repositories/auth_repository.dart';
+import 'package:carvigym/repositories/api_client.dart';
 import 'package:carvigym/repositories/gamification_repository.dart';
 import 'package:carvigym/repositories/ranking_repository.dart';
 import 'package:carvigym/repositories/stats_repository.dart';
@@ -50,6 +51,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+
+import 'support/memory_secure_storage.dart';
 
 Future<void> _loadFonts() async {
   final families = {
@@ -1436,6 +1439,7 @@ void main() {
         overrides: [
           workoutRepositoryProvider.overrideWithValue(spyWorkout),
           activeWorkoutProvider.overrideWith((ref) => _FixedSessionNotifier(ref, session)),
+          secureStorageProvider.overrideWithValue(memorySafeStorage()),
           formScanLauncherProvider.overrideWithValue((context, args) async {
             capturedArgs.add(args);
             return queuedResults.removeAt(0);

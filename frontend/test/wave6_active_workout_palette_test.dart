@@ -14,6 +14,7 @@ import 'package:carvigym/providers/organization_provider.dart';
 import 'package:carvigym/providers/routine_provider.dart';
 import 'package:carvigym/providers/stats_provider.dart';
 import 'package:carvigym/providers/workout_provider.dart';
+import 'package:carvigym/repositories/api_client.dart';
 import 'package:carvigym/repositories/workout_repository.dart';
 import 'package:carvigym/screens/workout/active_workout_screen.dart';
 import 'package:carvigym/services/workout_sound_service.dart';
@@ -25,6 +26,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+
+import 'support/memory_secure_storage.dart';
 
 Future<void> _loadFonts() async {
   final families = {
@@ -555,6 +558,7 @@ void main() {
             workoutSoundServiceProvider.overrideWithValue(_SilentSoundService()),
             activeWorkoutProvider
                 .overrideWith((ref) => _FixedSessionNotifier(ref, session)),
+            secureStorageProvider.overrideWithValue(memorySafeStorage()),
           ],
         ),
       );
@@ -1001,6 +1005,7 @@ void main() {
             workoutSoundServiceProvider.overrideWithValue(_SilentSoundService()),
             activeWorkoutProvider
                 .overrideWith((ref) => _FixedSessionNotifier(ref, session)),
+            secureStorageProvider.overrideWithValue(memorySafeStorage()),
             formScanLauncherProvider.overrideWithValue(
               (_, __) async => const FormScanResult(
                 reps: 5,

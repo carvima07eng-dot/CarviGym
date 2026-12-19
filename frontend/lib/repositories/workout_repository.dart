@@ -103,13 +103,23 @@ class WorkoutRepository {
     );
   }
 
-  /// Batch-fetches the last [sessions] completed sessions for up to 30 exercises in 1 round-trip.
+  /// Fetches recent sessions in batches of up to 50 exercises (server limit).
   Future<Map<int, List<ExerciseSessionHistory>>> getBatchExerciseHistory(
     List<int> exerciseIds, {
     int sessions = 3,
   }) async {
-    final unique = exerciseIds.toSet().take(30).toList();
+    final unique = exerciseIds.toSet().toList();
     if (unique.isEmpty) return const {};
+    if (unique.length > 50) {
+      final batches = <int, List<ExerciseSessionHistory>>{};
+      for (var start = 0; start < unique.length; start += 50) {
+        batches.addAll(await getBatchExerciseHistory(
+          unique.skip(start).take(50).toList(),
+          sessions: sessions,
+        ));
+      }
+      return batches;
+    }
     final response = await _dio.get(
       '/workouts/exercises/history',
       queryParameters: {
@@ -123,12 +133,15 @@ class WorkoutRepository {
     for (final entry in rawMap.entries) {
       final exId = int.tryParse(entry.key);
       if (exId == null) continue;
-      final list = entry.value is List ? entry.value as List : const [];
+      final list = entry.value as List;
       result[exId] = list
-          .whereType<Map>()
+          .cast<Map>()
           .map((item) =>
               ExerciseSessionHistory.fromJson(Map<String, dynamic>.from(item)))
           .toList();
+    }
+    if (!unique.every(result.containsKey)) {
+      throw const FormatException('Historial de ejercicios incompleto');
     }
     return result;
   }

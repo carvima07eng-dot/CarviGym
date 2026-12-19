@@ -50,6 +50,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import 'support/memory_secure_storage.dart';
+
 Future<void> _loadFonts() async {
   final families = {
     'Poppins': ['Regular', 'Medium', 'SemiBold', 'Bold'],
@@ -1107,6 +1109,7 @@ void main() {
           workoutRepositoryProvider.overrideWithValue(spyWorkout),
           workoutSoundServiceProvider.overrideWithValue(spySound),
           activeWorkoutProvider.overrideWith((ref) => _FixedSessionNotifier(ref, session)),
+          secureStorageProvider.overrideWithValue(memorySafeStorage()),
         ],
       );
 
@@ -1695,6 +1698,7 @@ void main() {
           workoutRepositoryProvider.overrideWithValue(spyWorkout),
           workoutSoundServiceProvider.overrideWithValue(spySound),
           activeWorkoutProvider.overrideWith((ref) => _FixedSessionNotifier(ref, session)),
+          secureStorageProvider.overrideWithValue(memorySafeStorage()),
         ],
       );
 
@@ -1764,6 +1768,7 @@ void main() {
                 ),
               ),
             ),
+            secureStorageProvider.overrideWithValue(memorySafeStorage()),
           ],
           child: MaterialApp.router(
             theme: AppTheme.darkTheme,

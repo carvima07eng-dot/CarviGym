@@ -1147,6 +1147,7 @@ void main() {
     testWidgets(
       'SetTypes W/D/F, Tap-to-Edit Set, Supersets auto-advance, Swap 2.0 no weight overwrite & simulated Spotter rejection at 360x640 @ 1.25x',
       (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
         _setViewport(tester, const Size(360, 640));
         final spyRepo = _SpyWorkoutRepo(
           batchHistory: {
@@ -1241,6 +1242,9 @@ void main() {
               statsRepositoryProvider.overrideWithValue(_NoopStatsRepo()),
               workoutSoundServiceProvider.overrideWithValue(sound),
               allExercisesProvider.overrideWith((_) async => catalog),
+              secureStorageProvider
+                  .overrideWithValue(SafeStorage(const FlutterSecureStorage())),
+              currentUserIdProvider.overrideWithValue(1),
               activeWorkoutProvider
                   .overrideWith((ref) => _FixedSessionNotifier(ref, session)),
               formScanLauncherProvider.overrideWithValue((ctx, args) async {
@@ -1868,6 +1872,65 @@ void main() {
       },
     );
 
+    test('history retries a failed batch, keeping lifetime records without per-exercise requests', () async {
+      var attempts = 0;
+      final paths = <String>[];
+      final adapter = _FnAdapter((opts) async {
+        paths.add(opts.path);
+        if (opts.path == '/workouts/active') return _plainBody('', statusCode: 204);
+        if (opts.path == '/workouts' && opts.method == 'POST') {
+          return _jsonBody({'id': 778, 'userId': 1, 'sets': []}, statusCode: 201);
+        }
+        if (opts.path == '/workouts/exercises/history') {
+          attempts++;
+          expect(opts.queryParameters['exerciseIds'], '10,20');
+          if (attempts == 1) return _plainBody('Unavailable', statusCode: 503);
+          return _jsonBody({
+            '10': [
+              {
+                'workoutId': 12,
+                'date': '2026-12-01T10:00:00',
+                'bestWorking1RM': 110.0,
+                'workingVolume': 1600.0,
+                'records': {
+                  'ghostWorkoutId': 1,
+                  'ghostDate': '2026-11-10T12:15:00',
+                  'ghostVolume': 2400.0,
+                  'ghostBest1RM': 115.0,
+                  'best1RM': 125.0,
+                },
+              }
+            ],
+            '20': [],
+          });
+        }
+        return _jsonBody([]);
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'http://localhost/api'))
+        ..httpClientAdapter = adapter;
+      final container = ProviderContainer(overrides: [
+        currentUserIdProvider.overrideWithValue(1),
+        dioProvider.overrideWithValue(dio),
+      ]);
+      addTearDown(container.dispose);
+      final notifier = container.read(activeWorkoutProvider.notifier);
+      await notifier.start(plan: const [
+        PlannedExercise(exerciseId: 10, name: 'Press Banca', muscleGroup: 'CHEST'),
+        PlannedExercise(exerciseId: 20, name: 'Remo', muscleGroup: 'BACK'),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(notifier.session!.failedHistory, {10, 20});
+      await notifier.retryHistory();
+      final session = notifier.session!;
+      expect(session.failedHistory, isEmpty);
+      expect(session.ghostTarget(10)!.bestSessionVolume, 2400);
+      expect(session.ghostTarget(10)!.best1RM, 115);
+      expect(session.bestBefore(10), 125);
+      expect(session.sessionsFor(20), isEmpty);
+      expect(attempts, 2);
+      expect(paths.where((path) => path.contains('progression')), isEmpty);
+    });
+
     test(
       'ExerciseRepository isolates ETag/disk cache per userId & falls back cleanly if CORS blocks If-None-Match',
       () async {
@@ -2037,6 +2100,7 @@ void main() {
     testWidgets(
       'ActiveWorkoutScreen: warmup-only finish warning, Dismissible 500 error recovery, edit-set inline validation + WARMUP recalc & 3-ex superset round rest',
       (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
         _setViewport(tester, const Size(420, 860));
         final repo = _FailingDeleteWorkoutRepo();
         final sound = _SilentSoundService();
@@ -2117,6 +2181,9 @@ void main() {
             overrides: [
               workoutRepositoryProvider.overrideWithValue(repo),
               workoutSoundServiceProvider.overrideWithValue(sound),
+              secureStorageProvider
+                  .overrideWithValue(SafeStorage(const FlutterSecureStorage())),
+              currentUserIdProvider.overrideWithValue(1),
               activeWorkoutProvider
                   .overrideWith((ref) => _FixedSessionNotifier(ref, session)),
             ],

@@ -1259,10 +1259,27 @@ void main() {
             'sets': [],
           });
         }
-        if (opts.path == '/stats/progression/7') {
-          return _json([
-            {'date': '2026-12-01T10:00:00', 'weight': 100.0, 'reps': 8, 'estimated1RM': 126.7},
-          ]);
+        if (opts.path == '/workouts/exercises/history') {
+          return _json({
+            '7': [
+              {
+                'workoutId': 501,
+                'date': '2026-12-01T10:00:00',
+                'bestWorking1RM': 126.7,
+                'workingVolume': 800.0,
+                'sets': [
+                  {
+                    'id': 1,
+                    'setNumber': 1,
+                    'weight': 100.0,
+                    'reps': 8,
+                    'setType': 'NORMAL',
+                    'estimated1RM': 126.7,
+                  },
+                ],
+              },
+            ],
+          });
         }
         if (opts.path == '/rankings/me' || opts.path == '/gamification/badges') {
           return _json([]);

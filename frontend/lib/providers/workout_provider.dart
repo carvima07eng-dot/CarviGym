@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../config/api_config.dart';
+import '../services/pending_set_queue.dart';
 import 'auth_provider.dart';
 import 'boss_provider.dart';
 import 'coaching_provider.dart';
@@ -27,7 +29,6 @@ import '../repositories/api_client.dart';
 import '../repositories/gamification_repository.dart';
 import '../repositories/ranking_repository.dart';
 import '../repositories/routine_repository.dart';
-import '../repositories/stats_repository.dart';
 import '../repositories/workout_repository.dart';
 import '../services/workout_sound_service.dart';
 
@@ -198,6 +199,7 @@ class WorkoutSession {
 
   /// Rich last-N-sessions history per exercise from `GET /workouts/exercises/history`.
   final Map<int, List<ExerciseSessionHistory>> recentSessions;
+  final Set<int> failedHistory;
 
   /// Null if the baseline snapshot failed to load, so finish() won't report false PRs/badges.
   final List<UserRank>? ranksBefore;
@@ -220,6 +222,7 @@ class WorkoutSession {
     required this.plan,
     required this.history,
     this.recentSessions = const {},
+    this.failedHistory = const {},
     required this.ranksBefore,
     required this.badgesBefore,
     this.readinessScore,
@@ -233,6 +236,7 @@ class WorkoutSession {
     List<PlannedExercise>? plan,
     Map<int, List<ProgressionData>>? history,
     Map<int, List<ExerciseSessionHistory>>? recentSessions,
+    Set<int>? failedHistory,
     List<UserRank>? ranksBefore,
     Set<String>? badgesBefore,
     int? readinessScore,
@@ -245,6 +249,7 @@ class WorkoutSession {
         plan: plan ?? this.plan,
         history: history ?? this.history,
         recentSessions: recentSessions ?? this.recentSessions,
+        failedHistory: failedHistory ?? this.failedHistory,
         ranksBefore: ranksBefore ?? this.ranksBefore,
         badgesBefore: badgesBefore ?? this.badgesBefore,
         readinessScore: readinessScore ?? this.readinessScore,
@@ -292,7 +297,7 @@ class WorkoutSession {
     var best = (history[exerciseId] ?? const <ProgressionData>[])
         .fold(0.0, (m, p) => p.estimated1RM > m ? p.estimated1RM : m);
     for (final sess in recentSessions[exerciseId] ?? const <ExerciseSessionHistory>[]) {
-      final b = sess.bestWorking1RM ?? 0.0;
+      final b = sess.records?.best1RM ?? sess.bestWorking1RM ?? 0.0;
       if (b > best) best = b;
     }
     return best;
@@ -300,85 +305,80 @@ class WorkoutSession {
 
   /// Best historical session volume + 1RM for Ghost Mode racing.
   GhostTarget? ghostTarget(int exerciseId) {
-    final h = history[exerciseId];
-    if (h != null && h.isNotEmpty) {
-      final volumeByDay = <String, ({double vol, double best1rm, DateTime date})>{};
-      for (final p in h) {
-        final d = DateTime.tryParse(p.date);
-        if (d == null) continue;
-        final key = '${d.year}-${d.month}-${d.day}';
-        final prev = volumeByDay[key];
-        final setVol = p.weight * p.reps;
-        if (prev == null) {
-          volumeByDay[key] = (vol: setVol, best1rm: p.estimated1RM, date: d);
-        } else {
-          volumeByDay[key] = (
-            vol: prev.vol + setVol,
-            best1rm: p.estimated1RM > prev.best1rm ? p.estimated1RM : prev.best1rm,
-            date: prev.date,
-          );
-        }
-      }
-      if (volumeByDay.isNotEmpty) {
-        final best = volumeByDay.values.reduce((a, b) => a.vol >= b.vol ? a : b);
-        if (best.vol > 0) {
-          return GhostTarget(
-            bestSessionVolume: best.vol,
-            best1RM: best.best1rm,
-            date: best.date,
-          );
-        }
-      }
+    final records = latestSession(exerciseId)?.records;
+    if (records != null && records.ghostVolume > 0 && records.ghostDate != null) {
+      return GhostTarget(
+        bestSessionVolume: records.ghostVolume,
+        best1RM: records.ghostBest1RM,
+        date: records.ghostDate!,
+      );
     }
 
-    final sessions = recentSessions[exerciseId];
-    if (sessions != null && sessions.isNotEmpty) {
-      final valid = sessions.where((s) => s.workingVolume > 0).toList();
-      if (valid.isNotEmpty) {
-        final best = valid.reduce(
-          (a, b) => a.workingVolume >= b.workingVolume ? a : b,
-        );
-        return GhostTarget(
-          bestSessionVolume: best.workingVolume,
-          best1RM: best.bestWorking1RM ?? 0.0,
-          date: best.date ?? DateTime.now(),
-        );
-      }
+    // Older servers only supply per-session totals.
+    final sessions = sessionsFor(exerciseId).where((s) => s.workingVolume > 0);
+    if (sessions.isNotEmpty) {
+      final best = sessions.reduce(
+        (a, b) => a.workingVolume >= b.workingVolume ? a : b,
+      );
+      return GhostTarget(
+        bestSessionVolume: best.workingVolume,
+        best1RM: best.bestWorking1RM ?? 0.0,
+        date: best.date ?? DateTime.now(),
+      );
     }
-    return null;
+
+    // Progression snapshots may lack workout IDs. Never merge unrelated sets
+    // based on their calendar day, even when timestamps are close.
+    final byWorkout = <Object, GhostTarget>{};
+    for (final p in history[exerciseId] ?? const <ProgressionData>[]) {
+      final date = DateTime.tryParse(p.date);
+      if (date == null) continue;
+      final key = p.workoutId ?? p;
+      final previous = byWorkout[key];
+      final best = previous?.best1RM ?? 0;
+      final load = p.weight > 0 ? p.weight : 1.0;
+      byWorkout[key] = GhostTarget(
+        bestSessionVolume: (previous?.bestSessionVolume ?? 0) + load * p.reps,
+        best1RM: best > p.estimated1RM ? best : p.estimated1RM,
+        date: date,
+      );
+    }
+    final targets = byWorkout.values.where((g) => g.bestSessionVolume > 0);
+    if (targets.isEmpty) return null;
+    return targets.reduce(
+      (a, b) => a.bestSessionVolume >= b.bestSessionVolume ? a : b,
+    );
   }
 
   /// Working volume accumulated for [exerciseId] in the current session (warmups excluded).
   double currentExerciseVolume(int exerciseId) =>
-      workingSetsFor(exerciseId).fold(0.0, (sum, s) => sum + s.weight * s.reps);
+      workingSetsFor(exerciseId).fold(0.0, (sum, s) {
+        final load = s.weight > 0 ? s.weight : 1.0;
+        return sum + load * s.reps;
+      });
 
   LastPerformance? lastPerformance(int exerciseId) {
-    final latest = latestSession(exerciseId);
-    final topSessionSet = latest?.topWorkingSet;
-    if (topSessionSet != null) {
+    for (final session in sessionsFor(exerciseId)) {
+      final top = session.topWorkingSet;
+      if (top == null) continue;
       return LastPerformance(
-        topSessionSet.weight,
-        topSessionSet.reps,
-        latest!.date ?? DateTime.now(),
-        rpe: topSessionSet.rpe,
+        top.weight,
+        top.reps,
+        session.date ?? DateTime.now(),
+        rpe: top.rpe,
       );
     }
 
     final h = history[exerciseId];
     if (h == null || h.isEmpty) return null;
-    final lastDay = DateTime.tryParse(h.last.date);
-    if (lastDay == null) return null;
-    final sameDay = h.where((p) {
-      final d = DateTime.tryParse(p.date);
-      return d != null &&
-          d.year == lastDay.year &&
-          d.month == lastDay.month &&
-          d.day == lastDay.day;
-    }).toList();
-    if (sameDay.isEmpty) return null;
-    final top = sameDay.reduce((a, b) =>
-        a.weight > b.weight || (a.weight == b.weight && a.reps >= b.reps) ? a : b);
-    return LastPerformance(top.weight, top.reps, lastDay);
+    final date = DateTime.tryParse(h.last.date);
+    if (date == null) return null;
+    final id = h.last.workoutId;
+    final top = id == null
+        ? h.last
+        : h.where((p) => p.workoutId == id).reduce((a, b) =>
+            a.weight > b.weight || (a.weight == b.weight && a.reps >= b.reps) ? a : b);
+    return LastPerformance(top.weight, top.reps, date);
   }
 
   static double _roundLoad(double raw) {
@@ -447,7 +447,9 @@ class WorkoutSession {
         .where((s) => s.id < set.id)
         .fold(0.0, (m, s) => (s.estimated1RM ?? 0) > m ? s.estimated1RM! : m);
     final before = bestBefore(set.exerciseId);
-    return e1rm > before && e1rm > earlier && before > 0;
+    // First ever working set with a valid performance score is a PR.
+    if (before <= 0) return e1rm > earlier;
+    return e1rm > before && e1rm > earlier;
   }
 
   List<PlannedExercise> get orderedExercises {
@@ -542,6 +544,15 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
   final int? _userId;
   int _generation = 0;
   Future<void>? _startInFlight;
+  PendingSetQueue? _queue;
+  bool _closing = false;
+  int _setMutationsInFlight = 0;
+
+  void _assertSetMutationAllowed() {
+    if (_closing || session == null) {
+      throw StateError('No hay ningún entrenamiento activo');
+    }
+  }
 
   ActiveWorkoutNotifier(this._ref, {required bool loggedIn, int? userId})
       : _userId = userId,
@@ -667,6 +678,7 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
         badgesBefore: null,
       );
       state = AsyncValue.data(initial);
+      unawaited(_restorePendingSets());
       unawaited(_persistDraft(initial));
       unawaited(_hydrateSession(gen, initial));
     } catch (e, st) {
@@ -724,6 +736,7 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     }
 
     final ids = initial.orderedExercises.map((e) => e.exerciseId).toList();
+    unawaited(_loadRecentHistory(initial, ids));
     final results = await Future.wait<Object?>([
       ranking
           .getMyRanks()
@@ -738,8 +751,6 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
       loadWellness(),
       loadRecovery(),
       loadMesocycleContext(),
-      _loadBatchRecentSessions(ids),
-      _loadHistory(ids, initial.workout),
     ]);
     if (!mounted || gen != _generation) return;
 
@@ -751,8 +762,6 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     final wellness = results[2] as WellnessOverview?;
     final recovery = results[3] as Recovery?;
     final meso = results[4] as ({bool isDeload, double? targetRpe});
-    final recentSessions = results[5] as Map<int, List<ExerciseSessionHistory>>;
-    final history = results[6] as Map<int, List<ProgressionData>>;
 
     final readinessScore =
         wellness?.today.readinessScore ?? recovery?.suggestion?.readiness;
@@ -761,8 +770,6 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
 
     state = AsyncValue.data(
       current.copyWith(
-        history: {...current.history, ...history},
-        recentSessions: {...current.recentSessions, ...recentSessions},
         ranksBefore: ranksBefore ?? current.ranksBefore,
         badgesBefore: badgesList == null
             ? current.badgesBefore
@@ -775,47 +782,34 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     );
   }
 
-  Future<Map<int, List<ExerciseSessionHistory>>> _loadBatchRecentSessions(
-    List<int> ids,
-  ) async {
-    if (ids.isEmpty) return const {};
+  Future<void> _loadRecentHistory(WorkoutSession initial, List<int> ids) async {
+    if (ids.isEmpty) return;
+    final gen = _generation;
+    Map<int, List<ExerciseSessionHistory>>? loaded;
     try {
-      return await _workouts
+      loaded = await _workouts
           .getBatchExerciseHistory(ids, sessions: 3)
-          .timeout(const Duration(seconds: 3));
+          .timeout(const Duration(seconds: 8));
     } catch (_) {
-      return const {};
+      // Retain already loaded exercises and let the athlete retry this batch.
     }
+    if (!mounted || gen != _generation) return;
+    final current = session;
+    if (current == null || current.workout.id != initial.workout.id) return;
+    final failed = {...current.failedHistory}..removeAll(ids);
+    if (loaded == null) failed.addAll(ids);
+    state = AsyncValue.data(current.copyWith(
+      recentSessions: {...current.recentSessions, ...?loaded},
+      failedHistory: failed,
+    ));
   }
 
-  Future<Map<int, List<ProgressionData>>> _loadHistory(
-    Iterable<int> ids,
-    Workout workout,
-  ) async {
-    final idList = ids.toSet().toList();
-    if (idList.isEmpty) return const {};
-    final stats = _ref.read(statsRepositoryProvider);
-    final started = (workout.startedAt != null
-            ? DateTime.tryParse(workout.startedAt!)
-            : null) ??
-        DateTime.now();
-    final entries = await Future.wait(idList.map((id) async {
-      try {
-        final all = await stats
-            .getProgression(id)
-            .timeout(const Duration(seconds: 3));
-        return MapEntry(
-          id,
-          all.where((p) {
-            final dt = DateTime.tryParse(p.date);
-            return dt != null && dt.isBefore(started);
-          }).toList(),
-        );
-      } catch (_) {
-        return MapEntry(id, <ProgressionData>[]);
-      }
-    }));
-    return Map.fromEntries(entries);
+  Future<void> retryHistory() async {
+    final current = session;
+    if (current == null || current.failedHistory.isEmpty) return;
+    final ids = current.failedHistory.toList();
+    state = AsyncValue.data(current.copyWith(failedHistory: const {}));
+    await _loadRecentHistory(current, ids);
   }
 
   /// Starts a workout, optionally following a saved [routine], an ad-hoc [plan], or explicit [routineId].
@@ -898,26 +892,7 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     state = AsyncValue.data(nextSession);
     unawaited(_persistDraft(nextSession));
 
-    final results = await Future.wait<Object>([
-      _loadHistory([e.id], s.workout),
-      _loadBatchRecentSessions([e.id]),
-    ]);
-    if (!mounted) return;
-    final current = session;
-    if (current != null && current.workout.id == s.workout.id) {
-      state = AsyncValue.data(
-        current.copyWith(
-          history: {
-            ...current.history,
-            ...(results[0] as Map<int, List<ProgressionData>>),
-          },
-          recentSessions: {
-            ...current.recentSessions,
-            ...(results[1] as Map<int, List<ExerciseSessionHistory>>),
-          },
-        ),
-      );
-    }
+    await _loadRecentHistory(s, [e.id]);
   }
 
   void removeExercise(int exerciseId) {
@@ -1030,43 +1005,68 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     state = AsyncValue.data(nextSession);
     unawaited(_persistDraft(nextSession));
 
-    final results = await Future.wait<Object>([
-      _loadHistory([replacement.id], s.workout),
-      _loadBatchRecentSessions([replacement.id]),
-    ]);
-    if (!mounted) return;
-    final current = session;
-    if (current != null && current.workout.id == s.workout.id) {
-      state = AsyncValue.data(
-        current.copyWith(
-          history: {
-            ...current.history,
-            ...(results[0] as Map<int, List<ProgressionData>>),
-          },
-          recentSessions: {
-            ...current.recentSessions,
-            ...(results[1] as Map<int, List<ExerciseSessionHistory>>),
-          },
-        ),
-      );
+    await _loadRecentHistory(s, [replacement.id]);
+  }
+
+  PendingSetQueue get setQueue {
+    final workout = session!.workout;
+    if (_queue?.workout.id == workout.id &&
+        _queue?.workout.startedAt == workout.startedAt) {
+      return _queue!;
+    }
+    _queue?.dispose();
+    final server = ApiConfig.baseUrl;
+    return _queue = PendingSetQueue(
+      workout: workout,
+      storage: _ref.read(secureStorageProvider),
+      server: server,
+      isCurrent: () => mounted && !_closing && server == ApiConfig.baseUrl &&
+          (_userId == null || _userId == workout.userId) &&
+          session?.workout.id == workout.id &&
+          session?.workout.startedAt == workout.startedAt,
+      send: (id, request) => _workouts.addSet(id, request),
+      onSaved: (saved) {
+        final current = session!;
+        // A restart may already have loaded the set whose response was lost.
+        if (current.workout.sets.any((s) => s.id == saved.id)) return;
+        state = AsyncValue.data(current.copyWith(
+          workout: _withSets(current.workout, [...current.workout.sets, saved]),
+        ));
+      },
+    );
+  }
+
+  Future<void> _restorePendingSets() async {
+    final queue = setQueue;
+    await queue.restore();
+    await queue.retry();
+  }
+
+  Future<WorkoutSet?> addSet(WorkoutSetRequest request) async {
+    _assertSetMutationAllowed();
+    return setQueue.submit(request);
+  }
+
+  Future<T> _closeWorkout<T>(Future<T> Function() action) async {
+    if (_closing || _setMutationsInFlight > 0 || setQueue.busy || setQueue.hasPending) {
+      throw const SetSyncException('Sincroniza las series pendientes antes de terminar.');
+    }
+    _closing = true;
+    try {
+      final result = await action();
+      _queue?.dispose();
+      _queue = null;
+      return result;
+    } finally {
+      _closing = false;
     }
   }
 
-  /// Returns the stored set, or throws with the API error.
-  /// Never resurrects a discarded or already-finished workout if state changed in flight.
-  Future<WorkoutSet> addSet(WorkoutSetRequest request) async {
-    final s = session;
-    if (s == null) throw StateError('No hay ningún entrenamiento activo');
-    final newSet = await _workouts.addSet(s.workout.id, request);
-    if (!mounted) return newSet;
-    final current = session;
-    if (current == null || current.workout.id != s.workout.id) return newSet;
-    state = AsyncValue.data(
-      current.copyWith(
-        workout: _withSets(current.workout, [...current.workout.sets, newSet]),
-      ),
-    );
-    return newSet;
+  @override
+  void dispose() {
+    _queue?.dispose();
+    _queue = null;
+    super.dispose();
   }
 
   /// Edits an already-logged set via `PUT /workouts/{id}/sets/{setId}` and updates local state.
@@ -1075,47 +1075,118 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     WorkoutSetUpdateRequest request,
   ) async {
     final s = session;
-    if (s == null) throw StateError('No hay ningún entrenamiento activo');
-    final updated = await _workouts.updateSet(s.workout.id, setId, request);
-    if (!mounted) return updated;
-    final current = session;
-    if (current == null || current.workout.id != s.workout.id) return updated;
-    final nextSets = [
-      for (final existing in current.workout.sets)
-        if (existing.id == setId) updated else existing,
-    ];
-    state = AsyncValue.data(
-      current.copyWith(workout: _withSets(current.workout, nextSets)),
-    );
-    return updated;
+    if (s == null || _closing) {
+      throw StateError('No hay ningún entrenamiento activo');
+    }
+    _setMutationsInFlight++;
+    try {
+      final updated = await _workouts.updateSet(s.workout.id, setId, request);
+      if (!mounted) return updated;
+      final current = session;
+      if (current == null || current.workout.id != s.workout.id || _closing) return updated;
+      final nextSets = [
+        for (final existing in current.workout.sets)
+          if (existing.id == setId) updated else existing,
+      ];
+      state = AsyncValue.data(
+        current.copyWith(workout: _withSets(current.workout, nextSets)),
+      );
+      return updated;
+    } finally {
+      _setMutationsInFlight--;
+    }
   }
 
   /// Deletes a logged set and returns `true` iff it was actually removed from the active session.
   Future<bool> deleteSet(int setId) async {
     final s = session;
-    if (s == null) return false;
-    await _workouts.deleteSet(s.workout.id, setId);
-    if (!mounted) return false;
-    final current = session;
-    if (current == null || current.workout.id != s.workout.id) return false;
-    final filtered = current.workout.sets.where((x) => x.id != setId).toList();
-    final removed = filtered.length != current.workout.sets.length;
-    if (removed) {
-      state = AsyncValue.data(
-        current.copyWith(workout: _withSets(current.workout, filtered)),
-      );
+    if (s == null || _closing) return false;
+    _setMutationsInFlight++;
+    try {
+      await _workouts.deleteSet(s.workout.id, setId);
+      if (!mounted) return false;
+      final current = session;
+      if (current == null || current.workout.id != s.workout.id || _closing) return false;
+      final filtered = current.workout.sets.where((x) => x.id != setId).toList();
+      final removed = filtered.length != current.workout.sets.length;
+      if (removed) {
+        state = AsyncValue.data(
+          current.copyWith(workout: _withSets(current.workout, filtered)),
+        );
+      }
+      return removed;
+    } finally {
+      _setMutationsInFlight--;
     }
-    return removed;
   }
 
   Future<void> discard() async {
     final s = session;
     if (s == null) return;
+    if (_closing || _setMutationsInFlight > 0 || setQueue.hasPending || setQueue.busy) {
+      throw const SetSyncException('Sincroniza las series pendientes antes de descartar.');
+    }
     final gen = ++_generation;
-    await _workouts.discardWorkout(s.workout.id);
+    try {
+      await _closeWorkout(() => _workouts.discardWorkout(s.workout.id));
+    } catch (e) {
+      await _recoverClosedSessionIfServerNoLongerActive(s.workout.id, gen);
+      rethrow;
+    }
     _ref.read(restTimerProvider.notifier).stop();
     await _clearDraft();
     if (mounted && gen == _generation) {
+      state = const AsyncValue.data(null);
+    }
+  }
+
+  /// Local-only escape hatch for broken network / stuck outbox. The server session
+  /// may still exist and should be discarded later when connectivity returns.
+  /// Blocked while the outbox has unsynced/busy items; force path only when no pending.
+  Future<void> abandonLocally() async {
+    final s = session;
+    if (s == null) return;
+    if (_closing || _setMutationsInFlight > 0) {
+      throw const SetSyncException(
+        'Espera a que termine la operación en curso antes de cerrar localmente.',
+      );
+    }
+    final q = _queue;
+    if (q != null && q.workout.id == s.workout.id && (q.busy || q.hasPending)) {
+      throw const SetSyncException(
+        'Sincroniza o resuelve las series pendientes antes de cerrar localmente.',
+      );
+    }
+    final gen = ++_generation;
+    if (q != null && q.workout.id == s.workout.id) {
+      // No pending items at this point; force only clears inert local residue.
+      await q.clear(force: true);
+      q.dispose();
+      _queue = null;
+    }
+    _ref.read(restTimerProvider.notifier).stop();
+    await _clearDraft();
+    if (mounted && gen == _generation) {
+      state = const AsyncValue.data(null);
+    }
+  }
+
+  Future<void> _recoverClosedSessionIfServerNoLongerActive(int workoutId, int gen) async {
+    try {
+      final active = await _workouts.getActiveWorkout();
+      final stillActive = active != null && active.id == workoutId;
+      if (stillActive) return;
+    } catch (_) {
+      return;
+    }
+    final q = _queue;
+    if (q != null && q.workout.id == workoutId && !q.hasPending) {
+      q.dispose();
+      _queue = null;
+    }
+    _ref.read(restTimerProvider.notifier).stop();
+    await _clearDraft();
+    if (mounted && _generation == gen) {
       state = const AsyncValue.data(null);
     }
   }
@@ -1124,10 +1195,19 @@ class ActiveWorkoutNotifier extends StateNotifier<AsyncValue<WorkoutSession?>> {
     final s = session;
     if (s == null) throw StateError('No hay ningún entrenamiento activo');
     final gen = ++_generation;
-    final (finished, xp, bossHit) = await _workouts.finishWorkout(
-      s.workout.id,
-      notes: notes,
-    );
+    final (Workout, XpAward?, BossHit?) finishedPayload;
+    try {
+      finishedPayload = await _closeWorkout(() => _workouts.finishWorkout(
+        s.workout.id,
+        notes: notes,
+      ));
+    } catch (e) {
+      await _recoverClosedSessionIfServerNoLongerActive(s.workout.id, gen);
+      rethrow;
+    }
+    final finished = finishedPayload.$1;
+    final xp = finishedPayload.$2;
+    final bossHit = finishedPayload.$3;
     // Clear active session + rest timer + draft IMMEDIATELY once backend finish succeeds.
     _ref.read(restTimerProvider.notifier).stop();
     await _clearDraft();

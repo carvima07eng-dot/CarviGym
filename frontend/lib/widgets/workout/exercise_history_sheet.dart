@@ -177,7 +177,9 @@ class _SessionCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(7),
                   ),
                   child: Text(
-                    '1RM ${session.bestWorking1RM!.toStringAsFixed(1)} kg',
+                    session.sets.any((s) => s.isWorking && s.weight <= 0)
+                        ? '${session.bestWorking1RM!.toStringAsFixed(0)} reps'
+                        : '1RM ${session.bestWorking1RM!.toStringAsFixed(1)}',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
@@ -254,7 +256,9 @@ class _SessionCard extends StatelessWidget {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                '${_ExerciseHistorySheetContent._fmtWeight(set.weight)} kg × ${set.reps}',
+                                set.weight > 0
+                                    ? '${_ExerciseHistorySheetContent._fmtWeight(set.weight)} kg × ${set.reps}'
+                                    : '${set.reps} reps (peso corporal)',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w700,
                                   fontSize: 13.5,
@@ -275,9 +279,11 @@ class _SessionCard extends StatelessWidget {
                                     color: AppTheme.textSecondary,
                                   ),
                                 ),
-                              if (set.estimated1RM != null && set.isWorking)
+                              if (set.estimated1RM != null && set.isWorking && set.estimated1RM! > 0)
                                 Text(
-                                  '· 1RM ${set.estimated1RM!.toStringAsFixed(1)}',
+                                  set.weight > 0
+                                      ? '· 1RM ${set.estimated1RM!.toStringAsFixed(1)}'
+                                      : '· ${set.estimated1RM!.toStringAsFixed(0)} reps',
                                   style: const TextStyle(
                                     fontSize: 11,
                                     color: AppTheme.textMuted,

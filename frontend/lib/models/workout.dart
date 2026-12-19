@@ -153,11 +153,25 @@ class ExerciseSessionSet {
       );
 }
 
+/// Lifetime records for one exercise, attached to its most recent session.
+class ExerciseRecords {
+  final int ghostWorkoutId;
+  final DateTime? ghostDate;
+  final double ghostVolume;
+  final double ghostBest1RM;
+  final double best1RM;
+
+  ExerciseRecords.fromJson(Map<String, dynamic> json)
+      : ghostWorkoutId = (json['ghostWorkoutId'] as num).toInt(),
+        ghostDate = DateTime.tryParse(json['ghostDate'].toString()),
+        ghostVolume = (json['ghostVolume'] as num).toDouble(),
+        ghostBest1RM = (json['ghostBest1RM'] as num?)?.toDouble() ?? 0,
+        best1RM = (json['best1RM'] as num?)?.toDouble() ?? 0;
+}
+
 /// One historical workout session for a specific exercise (last N sessions).
-///
-/// Mirrors backend `ExerciseSessionHistoryDTO` returned by
-/// `GET /api/workouts/exercises/history` and `GET /api/workouts/exercises/{id}/history`.
 class ExerciseSessionHistory {
+  final ExerciseRecords? records;
   final int workoutId;
   final DateTime? date;
   final String? workoutNotes;
@@ -166,6 +180,7 @@ class ExerciseSessionHistory {
   final List<ExerciseSessionSet> sets;
 
   const ExerciseSessionHistory({
+    this.records,
     required this.workoutId,
     this.date,
     this.workoutNotes,
@@ -188,6 +203,9 @@ class ExerciseSessionHistory {
 
   factory ExerciseSessionHistory.fromJson(Map<String, dynamic> json) =>
       ExerciseSessionHistory(
+        records: json['records'] is Map
+            ? ExerciseRecords.fromJson(Map<String, dynamic>.from(json['records']))
+            : null,
         workoutId: (json['workoutId'] as num?)?.toInt() ?? 0,
         date: json['date'] != null
             ? DateTime.tryParse(json['date'].toString())

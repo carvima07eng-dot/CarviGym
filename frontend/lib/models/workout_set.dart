@@ -138,6 +138,7 @@ class WorkoutSet {
 }
 
 class WorkoutSetRequest {
+  final String? operationId;
   final int exerciseId;
   final double weight;
   final int reps;
@@ -150,6 +151,7 @@ class WorkoutSetRequest {
   final String? formFeedback;
 
   WorkoutSetRequest({
+    this.operationId,
     required this.exerciseId,
     required this.weight,
     required this.reps,
@@ -162,7 +164,23 @@ class WorkoutSetRequest {
     this.formFeedback,
   });
 
+  factory WorkoutSetRequest.fromJson(Map<String, dynamic> json) =>
+      WorkoutSetRequest(
+        operationId: json['operationId'] as String?,
+        exerciseId: json['exerciseId'] as int,
+        weight: (json['weight'] as num).toDouble(),
+        reps: json['reps'] as int,
+        rpe: (json['rpe'] as num?)?.toDouble(),
+        setType: SetType.parse(json['setType']),
+        supersetGroup: json['supersetGroup'] as String?,
+        notes: json['notes'] as String?,
+        formScore: json['formScore'] as int?,
+        avgVelocity: (json['avgVelocity'] as num?)?.toDouble(),
+        formFeedback: json['formFeedback'] as String?,
+      );
+
   Map<String, dynamic> toJson() => {
+        if (operationId != null) 'operationId': operationId,
         'exerciseId': exerciseId,
         'weight': weight,
         'reps': reps,

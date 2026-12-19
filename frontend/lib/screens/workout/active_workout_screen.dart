@@ -606,9 +606,13 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
     if (!MediaQuery.disableAnimationsOf(context)) {
       _confetti.play();
     }
-    final e1rmText = set.estimated1RM != null
-        ? '${set.estimated1RM!.toStringAsFixed(1)} kg'
-        : '${set.weight == set.weight.roundToDouble() ? set.weight.toStringAsFixed(0) : set.weight.toStringAsFixed(1)} kg × ${set.reps}';
+    final e1rmText = (set.estimated1RM != null && set.estimated1RM! > 0)
+        ? (set.weight > 0
+            ? '${set.estimated1RM!.toStringAsFixed(1)} kg'
+            : '${set.estimated1RM!.toStringAsFixed(0)} reps')
+        : (set.weight > 0
+            ? '${set.weight == set.weight.roundToDouble() ? set.weight.toStringAsFixed(0) : set.weight.toStringAsFixed(1)} kg × ${set.reps}'
+            : '${set.reps} reps');
     setState(() => _prBanner = '${set.exerciseName} · $e1rmText');
     _bannerTimer?.cancel();
     _bannerTimer = Timer(const Duration(milliseconds: 2600), () {
@@ -1072,36 +1076,53 @@ class _ActiveViewState extends ConsumerState<_ActiveView> {
   ) async {
     if (warmupSets.isEmpty || !mounted) return;
     var added = 0;
+    var queued = 0;
     try {
       final notifier = ref.read(activeWorkoutProvider.notifier);
       for (final ws in warmupSets) {
         if (!mounted) return;
-        await notifier.addSet(
+        final saved = await notifier.addSet(
           ws.toSetRequest(
             target.exerciseId,
             supersetGroup: target.supersetGroup,
           ),
         );
-        added++;
+        if (saved == null) {
+          queued++;
+        } else {
+          added++;
+        }
       }
       if (!mounted) return;
-      unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
+      if (added > 0) {
+        unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
+      }
+      final total = warmupSets.length;
+      final String message;
+      if (queued == 0) {
+        message = added == 1
+            ? '1 serie de calentamiento añadida'
+            : '$added series de calentamiento añadidas';
+      } else if (added == 0) {
+        message = queued == 1
+            ? '1 serie de calentamiento en cola. Se sincronizará al volver la conexión.'
+            : '$queued series de calentamiento en cola. Se sincronizarán al volver la conexión.';
+      } else {
+        message =
+            'Se añadieron $added/$total series. $queued ${queued == 1 ? 'quedó en cola' : 'quedaron en cola'} y se sincronizará${queued == 1 ? '' : 'n'} al volver la conexión.';
+      }
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              added == 1
-                  ? '1 serie de calentamiento añadida'
-                  : '$added series de calentamiento añadidas',
-            ),
-          ),
-        );
+        ..showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (mounted) {
+        final errMsg = apiErrorMessage(e);
+        final message = added > 0
+            ? 'Se añadieron $added/${warmupSets.length} series antes del error: $errMsg'
+            : errMsg;
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(apiErrorMessage(e))));
+          ..showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
@@ -1364,7 +1385,7 @@ class _FinishWorkoutDialogState extends State<_FinishWorkoutDialog> {
             Text(
               '${widget.workingSetsCount} ${widget.workingSetsCount == 1 ? 'serie efectiva' : 'series efectivas'}'
               '${widget.warmupSetsCount > 0 ? ' (+${widget.warmupSetsCount} cal.)' : ''}'
-              ' · ${widget.workingVolume.toStringAsFixed(0)} kg de volumen',
+              ' · ${widget.workingVolume.toStringAsFixed(0)} de volumen',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -1531,7 +1552,7 @@ class _SummaryStrip extends StatelessWidget {
       gradient: BrandTheme.of(context).heroGradient,
       child: Row(
         children: [
-          _item('VOLUMEN', session.workingVolume, ' kg'),
+          _item('VOLUMEN', session.workingVolume, ''),
           _divider(),
           _item(
             warmupSets > 0 ? 'EFECTIVAS (+$warmupSets W)' : 'SERIES',
@@ -1846,31 +1867,44 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
     if (_saving || warmupSets.isEmpty || !mounted) return;
     setState(() => _saving = true);
     var added = 0;
+    var queued = 0;
     try {
       final notifier = ref.read(activeWorkoutProvider.notifier);
       for (final ws in warmupSets) {
         if (!mounted) return;
-        await notifier.addSet(
+        final saved = await notifier.addSet(
           ws.toSetRequest(
             widget.exercise.exerciseId,
             supersetGroup: widget.exercise.supersetGroup,
           ),
         );
-        added++;
+        if (saved == null) {
+          queued++;
+        } else {
+          added++;
+        }
       }
       if (!mounted) return;
-      unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
+      if (added > 0) {
+        unawaited(ref.read(workoutSoundServiceProvider).playSetLogged());
+      }
+      final total = warmupSets.length;
+      final String message;
+      if (queued == 0) {
+        message = added == 1
+            ? '1 serie de calentamiento añadida'
+            : '$added series de calentamiento añadidas';
+      } else if (added == 0) {
+        message = queued == 1
+            ? '1 serie de calentamiento en cola. Se sincronizará al volver la conexión.'
+            : '$queued series de calentamiento en cola. Se sincronizarán al volver la conexión.';
+      } else {
+        message =
+            'Se añadieron $added/$total series. $queued ${queued == 1 ? 'quedó en cola' : 'quedaron en cola'} y se sincronizará${queued == 1 ? '' : 'n'} al volver la conexión.';
+      }
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              added == 1
-                  ? '1 serie de calentamiento añadida'
-                  : '$added series de calentamiento añadidas',
-            ),
-          ),
-        );
+        ..showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (mounted) {
         final errMsg = apiErrorMessage(e);
@@ -2024,6 +2058,28 @@ class _ExerciseBlockState extends ConsumerState<_ExerciseBlock> {
             ),
           );
       if (!mounted) return;
+      if (set == null) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Serie guardada en cola. Se sincronizará cuando vuelva la conexión.',
+              ),
+            ),
+          );
+        setState(() {
+          _saving = false;
+          _pendingScan = null;
+          _pendingRpe = null;
+          _noteCtrl.clear();
+          _showNoteInput = false;
+          if (_selectedSetType == SetType.warmup) {
+            _selectedSetType = SetType.normal;
+          }
+        });
+        return;
+      }
       final session = ref.read(activeWorkoutProvider).valueOrNull;
       final isPr = set.isWorking && session != null && session.isPR(set);
       if (isPr) {
