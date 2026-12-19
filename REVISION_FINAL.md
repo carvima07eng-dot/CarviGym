@@ -2,6 +2,8 @@
 
 13 de diciembre de 2026
 
+> **Estado de resolución (RC, 19 de diciembre de 2026):** los cuatro puntos de «Antes de entregar» y las filas de rendimiento/mantenimiento quedaron atendidos en el commit de RC: `.env.example` + Compose endurecido y documentado; `build-release.ps1` con staging atómico, verificación, hashes y rollback (`RestorePrevious`) más `scripts/test-release.ps1`; `ProgressionData.workoutId` y `ghostTarget` agrupados por sesión (con test de medianoche/día); exportación RGPD ampliada con todos los campos V12 y validación de borrado; historial por lotes con reintento y consulta acotada por sesiones; `pubspec.lock` versionado + Flutter fijado en CI; pantallas B2B/coach/3D divididas en `part` files; CI con builds nativos y job PostgreSQL 16 con Flyway/Hibernate/smoke. La evidencia vigente está en `docs/RELEASE_CHECKLIST.md` y en los workflows de GitHub Actions.
+
 ## Alcance y resultados
 
 Revisión de la estructura del repositorio, lectura dirigida de flujos de entrenamiento, estadísticas, exportación, configuración, migraciones, CI y empaquetado. Los resultados corresponden al entorno local con dependencias ya instaladas.

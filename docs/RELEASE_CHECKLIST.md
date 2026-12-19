@@ -2,7 +2,7 @@
 
 > Alcance: checklist accionable para promover un Release Candidate (RC) público de CarviGym.
 > Regla: **no marcar PASS sin evidencia** (comando, log, hash o captura). Si algo no se ejecutó, dejar `PENDIENTE` con responsable/fecha.
-> Evidencia ya confirmada en esta sesión (dirty main, 2026-12-19): backend `mvnw -o test` 138 tests PASS; Wave8 PASS; V12+OneRM 17 PASS; `flutter analyze` PASS; 30 frontend tests PASS. **No reutilizar esta evidencia si cambia el commit/tag.**
+> Evidencia local confirmada (commit `e1550d5`, 2026-12-19): backend `mvnw -o test` 145 tests PASS; `flutter analyze --no-pub --fatal-infos --fatal-warnings` PASS; `flutter test --no-pub -j 1` 701 tests PASS; `flutter build web --release --no-pub` PASS; `scripts/test-release.ps1` PASS; `scripts/build-release.ps1` ejecutado sobre el árbol validado (ver §7). **Reejecutar y adjuntar evidencia nueva si cambia el commit/tag.**
 
 ## 0) Metadatos de release (rellenar)
 
@@ -35,7 +35,7 @@ Verificaciones manuales:
 - [ ] Árbol limpio (sin cambios sin commit) antes de cortar tag RC.
 - [ ] Tag RC creado/anotado y apunta al commit validado.
 - [ ] No existe carpeta `.team/` en el artefacto de release ni en el commit/tag.
-- [ ] Política `pubspec.lock` confirmada: si el proyecto decide lockfile reproducible, `frontend/pubspec.lock` debe existir, estar versionado y el build usar `--enforce-lockfile`; si no, documentar explícitamente la decisión. **Estado confirmado en este worktree (2026-12-19): NO existe `frontend/pubspec.lock`.**
+- [ ] Política `pubspec.lock` confirmada: si el proyecto decide lockfile reproducible, `frontend/pubspec.lock` debe existir, estar versionado y el build usar `--enforce-lockfile`; si no, documentar explícitamente la decisión. **Confirmado (commit `e1550d5`, 2026-12-19): `frontend/pubspec.lock` versionado; CI, `build-release.ps1` y `docs` usan `flutter pub get --enforce-lockfile`.**
 
 **PASS:** `git status` limpio + tag correcto + sin `.team/` + política de lockfile confirmada/documentada.
 **FAIL:** árbol sucio, tag apunta a otro commit, aparece `.team/`, o la política de lockfile es ambigua.
@@ -71,7 +71,7 @@ cd backend
 
 **PASS:** exit code 0 en los comandos ejecutados; suite completa verde; JDK 21 en uso.
 **FAIL:** cualquier test fallido, error de compilación, o ejecución con JDK distinto a 21.
-**Evidencia sesión 2026-12-19 (dirty main, no equivale a este commit):** suite completa 138 PASS; Wave8 PASS; V12+OneRM 17 PASS.
+**Evidencia local (commit `e1550d5`, 2026-12-19):** suite completa 145 PASS, 0 failures/errors/skipped; Wave8 PASS (16 tests); V12+OneRM PASS. Job CI `backend-postgres` valida Flyway + Hibernate validate contra PostgreSQL 16 limpio.
 
 ---
 
@@ -98,7 +98,7 @@ flutter build web --release --no-pub
 
 **PASS:** exit code 0 en analyze, tests y build web; sin warnings tratados como error pendientes.
 **FAIL:** errores de analyze/test/build, o build sin lockfile cuando la política exige lockfile.
-**Evidencia sesión 2026-12-19 (dirty main, no equivale a este commit):** `flutter analyze` PASS; 30 frontend tests PASS.
+**Evidencia local (commit `e1550d5`, 2026-12-19):** `flutter analyze --no-pub --fatal-infos --fatal-warnings` PASS (No issues found); `flutter test --no-pub -j 1` 701 tests PASS; `flutter build web --release --no-pub` PASS (Built build/web).
 
 ---
 
@@ -167,9 +167,9 @@ Get-ChildItem backend/src/main/resources/db/migration/postgresql -Name
 ```
 
 Criterios:
-- [ ] H2 contiene: `V1__...` a `V5__...`, `V8__...` a `V15__...` (según estructura actual). **Confirmado en este árbol dirty main (2026-12-19): V1-V5, V8-V15 presentes (V13-V15 existen; validar ejecución Flyway en rama/tag RC).**
-- [ ] PostgreSQL contiene el mismo set esperado. **Confirmado en este árbol dirty main (2026-12-19): V1-V5, V8-V15 presentes (V13-V15 existen; validar ejecución Flyway en rama/tag RC).**
-- [ ] Validar que `V13-V15` se ejecutan en arranque/migración (H2 + PostgreSQL) en la rama/tag RC y que no hay drift de checksum Flyway. **Estado actual (dirty main 2026-12-19): V13-V15 presentes en ambos motores (untracked en este árbol sucio); incluirlas en el lote RC.**
+- [ ] H2 contiene: `V1__...` a `V5__...`, `V8__...` a `V15__...` (según estructura actual). **Confirmado (commit `e1550d5`, 2026-12-19): V1-V15 presentes y versionadas; validación Flyway H2 vía suite backend.**
+- [ ] PostgreSQL contiene el mismo set esperado. **Confirmado (commit `e1550d5`, 2026-12-19): V1-V15 versionadas en `postgresql/`; CI `backend-postgres` ejecuta Flyway + Hibernate validate + smoke sobre PostgreSQL 16 limpio.**
+- [ ] Validar que `V13-V15` se ejecutan en arranque/migración (H2 + PostgreSQL) en la rama/tag RC y que no hay drift de checksum Flyway. **Estado (2026-12-19): V13-V15 versionadas en ambos motores; V13-V14 workout receipts/single active session, V15 open-report guard único (parcial en PostgreSQL, equivalente funcional en H2).**
 Smoke de migración (entorno limpio de prueba):
 
 ```powershell
@@ -217,7 +217,7 @@ Criterios:
 - [ ] `build-release.ps1` ejecutado sin `-SkipTests` y sin `-SkipWindowsBuild` en release final. **PASS/FAIL.**
 - [ ] APK firmado con keystore de release (no debug). **PASS:** firma verificada.
 - [ ] Windows ZIP contiene bundle esperado (`CarviGym.exe`, `server/carvigym-server.jar`, runtime Java si aplica). **PASS.**
-- [ ] `scripts/test-release.ps1` existe y PASS, o se documenta su ausencia/bloqueo. **Estado en este worktree: script NO encontrado; FAIL/PENDIENTE según rama de release.**
+- [ ] `scripts/test-release.ps1` existe y PASS. **Confirmado (commit `e1550d5`, 2026-12-19): `scripts/test-release.ps1` PASS (distribución, rechazo de paquetes incompletos, instalación, actualización y recuperación).**
 - [ ] `SHA256SUMS` generado y coincide con artefactos. **PASS.**
 - [ ] Símbolos Android (`dist/debug-symbols/android`) archivados de forma segura. **PASS.**
 
