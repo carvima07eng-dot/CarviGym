@@ -120,6 +120,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _refresh() async {
+    var hadError = false;
     try {
       if (!mounted) return;
       final futures = <Future<dynamic>>[
@@ -137,10 +138,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ref.refresh(activeProgramProvider.future),
       ];
       await Future.wait(
-        futures.map((f) => f.then<void>((_) {}, onError: (_) {})),
+        futures.map(
+          (f) => f.then<void>((_) {}, onError: (_) {
+            hadError = true;
+          }),
+        ),
       );
     } catch (_) {
+      hadError = true;
       // Pull-to-refresh must never throw uncaught errors into Flutter.
+    } finally {
+      if (hadError && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo actualizar el dashboard.'),
+          ),
+        );
+      }
     }
   }
 

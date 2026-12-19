@@ -23,6 +23,15 @@ class SafeStorage extends FlutterSecureStorage {
   static const String serverInstanceIdKey = 'server_instance_id';
   static const String resetSentinel = 'Data has been reset';
 
+  static final Map<String, String> _memoryFallback = <String, String>{};
+  static final Set<String> _memoryOnlyKeys = <String>{};
+  static bool _storageUnavailable = false;
+
+  /// False when a secure-storage operation fell back to RAM only (missing
+  /// plugin / web crypto unavailable). Cached reads alone do not prove durable
+  /// persistence, so callers must not treat read-after-write as a persistence proof.
+  bool get isDurablyPersistent => !_storageUnavailable;
+
   static const AndroidOptions defaultAndroidOptions = AndroidOptions(
     keyCipherAlgorithm:
         KeyCipherAlgorithm.RSA_ECB_OAEPwithSHA_256andMGF1Padding,
@@ -130,6 +139,8 @@ class SafeStorage extends FlutterSecureStorage {
           _bumpKeyGen(key);
           _cache.remove(key);
         }
+        _memoryFallback.remove(key);
+        _memoryOnlyKeys.remove(key);
         await _tryDeleteKey(
           key: key,
           iOptions: iOptions,
@@ -141,30 +152,33 @@ class SafeStorage extends FlutterSecureStorage {
         );
         return null;
       }
-      if (isCached && value != null && value.isNotEmpty) {
-        _cache[key] = value;
+      if (value != null && value.isNotEmpty) {
+        if (isCached) _cache[key] = value;
+        _memoryFallback.remove(key);
+        _memoryOnlyKeys.remove(key);
+        return value;
       }
-      return value;
+      return _memoryFallback[key];
     } on MissingPluginException {
+      _storageUnavailable = true;
       if (isCached &&
           _globalGen == globalBefore &&
           (_keyGen[key] ?? 0) == keyGenBefore) {
         _cache.remove(key);
       }
-      return null;
+      return _memoryFallback[key];
     } on UnsupportedError {
+      _storageUnavailable = true;
       if (isCached &&
           _globalGen == globalBefore &&
           (_keyGen[key] ?? 0) == keyGenBefore) {
         _cache.remove(key);
       }
-      return null;
+      return _memoryFallback[key];
     } catch (e) {
       final unchanged =
           _globalGen == globalBefore && (_keyGen[key] ?? 0) == keyGenBefore;
       if (isKeystoreCorruptionError(e)) {
-        // Genuine Keystore crypto corruption: wipe corrupted store best-effort
-        // and clear cached keys only when the wipe succeeded.
         final wiped = await _tryDeleteAll(
           iOptions: iOptions,
           aOptions: effectiveAndroid,
@@ -178,9 +192,9 @@ class SafeStorage extends FlutterSecureStorage {
         } else if (isCached && unchanged) {
           _cache.remove(key);
         }
+        _storageUnavailable = true;
       } else if (_isWebCryptoUnavailableError(e)) {
-        // Web non-HTTPS crypto.subtle unavailable: best-effort store cleanup
-        // WITHOUT wiping sibling RAM-cached session tokens.
+        _storageUnavailable = true;
         await _tryDeleteAll(
           iOptions: iOptions,
           aOptions: effectiveAndroid,
@@ -193,8 +207,6 @@ class SafeStorage extends FlutterSecureStorage {
           _cache.remove(key);
         }
       } else {
-        // Surgical recovery: delete ONLY the single failing key so transient
-        // errors never nuke the entire user session.
         await _tryDeleteKey(
           key: key,
           iOptions: iOptions,
@@ -208,7 +220,7 @@ class SafeStorage extends FlutterSecureStorage {
           _cache.remove(key);
         }
       }
-      return null;
+      return _memoryFallback[key];
     }
   }
 
@@ -244,6 +256,7 @@ class SafeStorage extends FlutterSecureStorage {
       _cache.remove(key);
     }
 
+    var durable = true;
     try {
       await _delegate.write(
         key: key,
@@ -255,17 +268,25 @@ class SafeStorage extends FlutterSecureStorage {
         mOptions: mOptions,
         wOptions: wOptions,
       );
+      _memoryFallback.remove(key);
+      _memoryOnlyKeys.remove(key);
     } on MissingPluginException {
-      // No native plugin available (e.g. widget tests); keep in-memory cache only.
+      durable = false;
+      _storageUnavailable = true;
+      _memoryFallback[key] = value;
+      _memoryOnlyKeys.add(key);
     } on UnsupportedError {
-      // Unsupported host; keep in-memory cache only.
+      durable = false;
+      _storageUnavailable = true;
+      _memoryFallback[key] = value;
+      _memoryOnlyKeys.add(key);
     } catch (e) {
       if (_isWebCryptoUnavailableError(e)) {
-        // Web non-HTTPS crypto.subtle unavailable: keep all sibling RAM-cached
-        // session keys intact and retain this key in RAM only.
+        durable = false;
+        _storageUnavailable = true;
+        _memoryFallback[key] = value;
+        _memoryOnlyKeys.add(key);
       } else if (isKeystoreCorruptionError(e)) {
-        // Keystore crypto corruption: wipe store, invalidate other cached keys,
-        // and retry once.
         final wiped = await _tryDeleteAll(
           iOptions: iOptions,
           aOptions: effectiveAndroid,
@@ -293,21 +314,18 @@ class SafeStorage extends FlutterSecureStorage {
             mOptions: mOptions,
             wOptions: wOptions,
           );
+          durable = true;
+          _memoryFallback.remove(key);
+          _memoryOnlyKeys.remove(key);
         } catch (_) {
-          // Swallow: app stays usable with in-memory token cache.
+          durable = false;
+          _storageUnavailable = true;
+          _memoryFallback[key] = value;
+          _memoryOnlyKeys.add(key);
         }
       } else {
-        // Transient error: delete ONLY the single failing key first and retry once,
-        // preserving all sibling session keys.
-        await _tryDeleteKey(
-          key: key,
-          iOptions: iOptions,
-          aOptions: effectiveAndroid,
-          lOptions: lOptions,
-          webOptions: webOptions,
-          mOptions: mOptions,
-          wOptions: wOptions,
-        );
+        // Transient per-key failure: retry write without destroying an existing
+        // durable value. If the retry also fails, keep the value in RAM only.
         try {
           await _delegate.write(
             key: key,
@@ -319,16 +337,27 @@ class SafeStorage extends FlutterSecureStorage {
             mOptions: mOptions,
             wOptions: wOptions,
           );
+          durable = true;
+          _memoryFallback.remove(key);
+          _memoryOnlyKeys.remove(key);
         } catch (_) {
-          // Swallow: RAM cache retains rotated access_token / refresh_token fallback.
+          durable = false;
+          _storageUnavailable = true;
+          _memoryFallback[key] = value;
+          _memoryOnlyKeys.add(key);
         }
       }
     }
 
-    if (isCached &&
-        _globalGen == globalAtStart &&
-        (_keyGen[key] ?? 0) == writeGen &&
-        value.isNotEmpty) {
+    if (durable) {
+      _memoryFallback.remove(key);
+      _memoryOnlyKeys.remove(key);
+    }
+
+    if (!isCached) return;
+    final stillCurrent =
+        _globalGen == globalAtStart && (_keyGen[key] ?? 0) == writeGen;
+    if (stillCurrent) {
       _cache[key] = value;
     }
   }
@@ -347,6 +376,8 @@ class SafeStorage extends FlutterSecureStorage {
       _bumpKeyGen(key);
       _cache.remove(key);
     }
+    _memoryFallback.remove(key);
+    _memoryOnlyKeys.remove(key);
     await _tryDeleteKey(
       key: key,
       iOptions: iOptions,
@@ -368,6 +399,8 @@ class SafeStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async {
     clearCache();
+    _memoryFallback.clear();
+    _memoryOnlyKeys.clear();
     await _tryDeleteAll(
       iOptions: iOptions,
       aOptions: aOptions ?? defaultAndroidOptions,

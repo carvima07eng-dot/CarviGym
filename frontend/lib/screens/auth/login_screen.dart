@@ -30,6 +30,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   void initState() {
     super.initState();
     _acquireScreenSecurity();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (ref.read(authStateProvider.notifier).consumeSessionExpiredNotice()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          errorSnackBar('Tu sesión ha caducado'),
+        );
+      }
+    });
   }
 
   Future<void> _acquireScreenSecurity() async {

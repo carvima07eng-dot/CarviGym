@@ -91,12 +91,16 @@ class AuthRepository {
   }
 
   /// Revokes both refresh family and active access JWT `jti` on `/auth/logout`.
+  /// Refresh token is optional: when missing/not provided, send no JSON body and
+  /// still revoke the presented access token when available.
   Future<void> revokeSessionTokens({
     String? refreshToken,
     String? accessToken,
     String? baseUrl,
   }) async {
-    final hasRefresh = refreshToken != null && refreshToken.isNotEmpty;
+    final normalizedRefreshToken = refreshToken?.trim();
+    final hasRefresh =
+        normalizedRefreshToken != null && normalizedRefreshToken.isNotEmpty;
     final hasAccess = accessToken != null && accessToken.isNotEmpty;
     if (!hasRefresh && !hasAccess) return;
     final targetBaseUrl = baseUrl ?? ApiConfig.baseUrl;
@@ -106,7 +110,7 @@ class AuthRepository {
       receiveTimeout: _logoutTimeout,
       sendTimeout: _logoutTimeout,
       headers: {
-        'Content-Type': 'application/json',
+        if (hasRefresh) 'Content-Type': 'application/json',
         if (hasAccess) 'Authorization': 'Bearer $accessToken',
       },
     ));
@@ -114,7 +118,7 @@ class AuthRepository {
       await dio
           .post(
             '/auth/logout',
-            data: hasRefresh ? {'refreshToken': refreshToken} : null,
+            data: hasRefresh ? {'refreshToken': normalizedRefreshToken} : null,
           )
           .timeout(_logoutTimeout);
     } catch (_) {

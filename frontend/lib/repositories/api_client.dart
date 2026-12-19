@@ -495,8 +495,18 @@ class AuthInterceptor extends Interceptor {
     }
 
     if (refresh.status != RefreshStatus.ok || refresh.accessToken == null) {
-      // Transient Wi-Fi / timeout / 5xx error: preserve session and surface error.
-      return handler.next(err);
+      // Transient refresh failure (timeout/network/5xx or missing access token in
+      // the refresh response): preserve the session and do NOT surface the
+      // original 401 to the UI.
+      return handler.reject(
+        DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
+          error: err,
+          message:
+              'Sesión no refrescada por un fallo transitorio; inténtalo de nuevo',
+        ),
+      );
     }
 
     // Re-check account identity after async refresh before retrying.

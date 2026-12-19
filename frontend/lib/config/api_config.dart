@@ -19,8 +19,33 @@ class ApiConfig {
 
   static String get defaultHost {
     if (_buildHost.isNotEmpty) return normalizeHost(_buildHost);
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) return '10.0.2.2:8080';
+    if (kIsWeb) {
+      if (kReleaseMode) return normalizeHost(_webSameOriginHost());
+      return 'localhost:8080';
+    }
+    if (defaultTargetPlatform == TargetPlatform.android) return '10.0.2.2:8080';
     return 'localhost:8080';
+  }
+
+  /// Web release: same-origin host so the deployed frontend talks to the backend
+  /// that served it. Debug keeps localhost:8080 for local Flutter web runs.
+  static String _webSameOriginHost() {
+    final uri = Uri.base;
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host;
+    if (host.isEmpty || (scheme != 'http' && scheme != 'https')) {
+      return 'localhost:8080';
+    }
+    final formattedHost = host.contains(':') ? '[$host]' : host;
+    final isHttps = scheme == 'https';
+    final effectivePort = uri.hasPort ? uri.port : (isHttps ? 443 : 80);
+    if (isHttps) {
+      return effectivePort == 443
+          ? 'https://$formattedHost'
+          : 'https://$formattedHost:$effectivePort';
+    }
+    // Always include the concrete port: normalizeHost defaults bare http to :8080.
+    return 'http://$formattedHost:$effectivePort';
   }
 
   static String get host => _savedHost ?? defaultHost;

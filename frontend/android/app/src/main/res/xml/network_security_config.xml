@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Cleartext HTTP is enforced at the Dart transport layer for RFC1918 LAN / loopback
-         servers only; system-only trust anchors block user-installed MITM CAs in release. -->
+    <!-- Android NSC cannot match RFC1918 CIDR ranges, so numeric LAN pairing
+         (192.168.x.x / 10.x.x.x / 172.16-31.x.x) requires base cleartext.
+         Public cleartext is denied by Dart (ApiConfig.isPrivateLanHost/isCleartextRemoteHost). -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />

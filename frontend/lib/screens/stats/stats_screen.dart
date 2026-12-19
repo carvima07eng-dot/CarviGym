@@ -906,7 +906,13 @@ class _PrTrophyCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${muscleName(pr.muscleGroup)} · máx. ${pr.maxWeight.toStringAsFixed(1)} kg · ${pr.maxReps} reps',
+                      () {
+                        final mg = muscleName(pr.muscleGroup);
+                        final max = pr.maxWeight > 0
+                            ? 'máx. ${pr.maxWeight.toStringAsFixed(1)} kg × ${pr.maxReps} reps'
+                            : 'máx. ${pr.maxReps} reps (peso corporal)';
+                        return '$mg · $max';
+                      }(),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -922,10 +928,13 @@ class _PrTrophyCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    pr.best1RM.toStringAsFixed(1),
+                    pr.maxWeight > 0
+                        ? pr.best1RM.toStringAsFixed(1)
+                        : pr.best1RM.toStringAsFixed(0),
                     style: AppTheme.display(24, color: brand.secondary),
                   ),
-                  Text('1RM KG', style: AppTheme.label.copyWith(fontSize: 9)),
+                  Text(pr.maxWeight > 0 ? '1RM KG' : 'REPS',
+                      style: AppTheme.label.copyWith(fontSize: 9)),
                 ],
               ),
             ],
@@ -980,7 +989,9 @@ class _PrTrophyCard extends StatelessWidget {
                           ),
                         ),
                         child: Text(
-                          '${deltaPositive ? '+' : ''}${deltaVal.toStringAsFixed(1)} kg',
+                          pr.maxWeight > 0
+                              ? '${deltaPositive ? '+' : ''}${deltaVal.toStringAsFixed(1)} kg'
+                              : '${deltaPositive ? '+' : ''}${deltaVal.toStringAsFixed(0)} reps',
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w800,
@@ -1379,14 +1390,16 @@ class _PrShareSheetBodyState extends State<_PrShareSheetBody> {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        '${pr.best1RM.toStringAsFixed(1)} kg',
+                        pr.maxWeight > 0
+                            ? '${pr.best1RM.toStringAsFixed(1)} kg'
+                            : '${pr.best1RM.toStringAsFixed(0)} reps',
                         style: AppTheme.display(36, color: accent),
                       ),
                     ),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
                       child: Text(
-                        '1RM ESTIMADO',
+                        pr.maxWeight > 0 ? '1RM ESTIMADO' : 'MEJOR MARCA',
                         style: AppTheme.label.copyWith(
                           fontSize: 10,
                           color: Colors.white70,
@@ -1401,7 +1414,9 @@ class _PrShareSheetBodyState extends State<_PrShareSheetBody> {
                   runSpacing: 6,
                   children: [
                     Text(
-                      'Máx. ${pr.maxWeight.toStringAsFixed(1)} kg × ${pr.maxReps} reps',
+                      pr.maxWeight > 0
+                          ? 'Máx. ${pr.maxWeight.toStringAsFixed(1)} kg × ${pr.maxReps} reps'
+                          : 'Máx. ${pr.maxReps} reps (peso corporal)',
                       style: const TextStyle(
                         fontSize: 12.5,
                         color: AppTheme.textSecondary,
@@ -1409,8 +1424,9 @@ class _PrShareSheetBodyState extends State<_PrShareSheetBody> {
                     ),
                     if (hasDelta)
                       Text(
-                        '${deltaVal > 0 ? '+' : ''}${deltaVal.toStringAsFixed(1)} kg'
-                        '${deltaPct != null && deltaPct.isFinite ? ' (${deltaPct > 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%)' : ''}',
+                        pr.maxWeight > 0
+                            ? '${deltaVal > 0 ? '+' : ''}${deltaVal.toStringAsFixed(1)} kg${deltaPct != null && deltaPct.isFinite ? ' (${deltaPct > 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%)' : ''}'
+                            : '${deltaVal > 0 ? '+' : ''}${deltaVal.toStringAsFixed(0)} reps${deltaPct != null && deltaPct.isFinite ? ' (${deltaPct > 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%)' : ''}',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w800,

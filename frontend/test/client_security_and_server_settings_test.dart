@@ -1554,4 +1554,7 @@ class _AlwaysLoadingAuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>
 
   @override
   void sessionExpired() {}
+
+  @override
+  bool consumeSessionExpiredNotice() => false;
 }

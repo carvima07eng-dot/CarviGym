@@ -143,11 +143,12 @@ void main() {
         plan: const [],
         history: {
           1: [
-            ProgressionData(date: '2026-10-01T10:00:00', weight: 70, reps: 10, estimated1RM: 93.3),
-            ProgressionData(date: '2026-10-01T10:05:00', weight: 70, reps: 10, estimated1RM: 93.3),
-            ProgressionData(date: '2026-10-10T18:00:00', weight: 80, reps: 8, estimated1RM: 101.3),
-            ProgressionData(date: '2026-10-10T18:04:00', weight: 80, reps: 8, estimated1RM: 101.3),
-            ProgressionData(date: '2026-10-10T18:08:00', weight: 80, reps: 8, estimated1RM: 101.3),
+            // Same day, separate workouts. The second session crosses midnight.
+            ProgressionData(workoutId: 7, date: '2026-10-10T10:00:00', weight: 70, reps: 10, estimated1RM: 93.3),
+            ProgressionData(workoutId: 7, date: '2026-10-10T10:05:00', weight: 70, reps: 10, estimated1RM: 93.3),
+            ProgressionData(workoutId: 8, date: '2026-10-10T23:55:00', weight: 80, reps: 8, estimated1RM: 101.3),
+            ProgressionData(workoutId: 8, date: '2026-10-10T23:59:00', weight: 80, reps: 8, estimated1RM: 101.3),
+            ProgressionData(workoutId: 8, date: '2026-10-11T00:02:00', weight: 80, reps: 8, estimated1RM: 101.3),
           ],
         },
         ranksBefore: null,

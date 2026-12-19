@@ -810,13 +810,22 @@ void main() {
       // 3. UDP responder on ephemeral port that replies with BOTH bogus + healthy back-to-back
       final udp = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       addTearDown(udp.close);
-      udp.listen((event) {
+      Future<void> sendReply(String text, InternetAddress address, int port) async {
+        final bytes = utf8.encode(text);
+        // On Windows a non-blocking UDP send can return 0 when issued immediately
+        // after another send; retry until the datagram is actually accepted.
+        for (var attempt = 0; attempt < 50; attempt++) {
+          if (udp.send(bytes, address, port) == bytes.length) return;
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+      }
+      udp.listen((event) async {
         if (event != RawSocketEvent.read) return;
         final dg = udp.receive();
         if (dg == null) return;
         if (utf8.decode(dg.data).trim() == 'CARVIGYM?') {
-          udp.send(utf8.encode('CARVIGYM:${badHttp.port}'), dg.address, dg.port);
-          udp.send(utf8.encode('CARVIGYM:${goodHttp.port}'), dg.address, dg.port);
+          await sendReply('CARVIGYM:${badHttp.port}', dg.address, dg.port);
+          await sendReply('CARVIGYM:${goodHttp.port}', dg.address, dg.port);
         }
       });
 

@@ -27,8 +27,16 @@ final currentUserIdProvider = Provider<int?>(
 class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
   final Ref _ref;
   final AuthRepository _repo;
+  bool _pendingSessionExpiredNotice = false;
   AuthNotifier(this._ref, this._repo) : super(const AsyncValue.loading()) {
     _checkAuth();
+  }
+
+  /// One-shot flag consumed by LoginScreen. Set only by forced [sessionExpired].
+  bool consumeSessionExpiredNotice() {
+    final pending = _pendingSessionExpiredNotice;
+    _pendingSessionExpiredNotice = false;
+    return pending;
   }
 
   void _disconnectRealtimeIfActive() {
@@ -98,6 +106,7 @@ class AuthNotifier extends StateNotifier<AsyncValue<AuthResponse?>> {
     _ref.read(restTimerProvider.notifier).stop();
     _disconnectRealtimeIfActive();
     if (mounted && state.valueOrNull != null) {
+      _pendingSessionExpiredNotice = true;
       state = const AsyncValue.data(null);
     }
   }

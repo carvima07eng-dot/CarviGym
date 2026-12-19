@@ -525,10 +525,12 @@ class ClubLogoAvatar extends StatelessWidget {
 
     if (logoUrl == null || logoUrl!.trim().isEmpty) return fallback;
 
+    final safeLogoUrl = ApiConfig.resolveImageUrl(logoUrl!.trim());
+    if (safeLogoUrl.isEmpty) return fallback;
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: CachedNetworkImage(
-        imageUrl: ApiConfig.resolveImageUrl(logoUrl!.trim()),
+        imageUrl: safeLogoUrl,
         width: size,
         height: size,
         fit: BoxFit.cover,

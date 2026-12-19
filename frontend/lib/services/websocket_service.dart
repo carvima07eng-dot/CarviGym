@@ -532,10 +532,15 @@ class WebSocketService with WidgetsBindingObserver {
           } catch (_) {}
         }
       }
-      if (msg.contains('token') || msg.contains('401')) {
+      final isAuthFailure = msg.contains('token') || msg.contains('401');
+      if (isAuthFailure) {
         _forceRefreshOnNextConnect = true;
+        _handleDrop(generation);
       }
-      _handleDrop(generation);
+      // Forbidden subscription on an otherwise healthy connection: keep the
+      // socket alive. If the broker closes the socket anyway, the existing
+      // onDisconnect/onWebSocketDone -> _handleDrop path still reconnects,
+      // but the quarantined destination will not be re-subscribed.
       return;
     }
 

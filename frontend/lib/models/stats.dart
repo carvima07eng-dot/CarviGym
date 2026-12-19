@@ -2,12 +2,14 @@ import '../widgets/charts/strength_standards_card.dart';
 import '../widgets/charts/workout_heatmap.dart';
 
 class ProgressionData {
+  final int? workoutId;
   final String date;
   final double weight;
   final int reps;
   final double estimated1RM;
 
   ProgressionData({
+    this.workoutId,
     required this.date,
     required this.weight,
     required this.reps,
@@ -15,6 +17,7 @@ class ProgressionData {
   });
 
   factory ProgressionData.fromJson(Map<String, dynamic> json) => ProgressionData(
+        workoutId: (json['workoutId'] as num?)?.toInt(),
         date: json['date']?.toString() ?? '',
         weight: (json['weight'] as num?)?.toDouble() ?? 0.0,
         reps: (json['reps'] as num?)?.toInt() ?? 0,

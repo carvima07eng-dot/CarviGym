@@ -820,12 +820,16 @@ class _PostCardState extends ConsumerState<PostCard> {
               constraints: const BoxConstraints(maxHeight: 520),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
-                child: CachedNetworkImage(
-                  imageUrl: ApiConfig.resolveImageUrl(p.imageUrl!),
-                  fit: BoxFit.cover,
-                  width: double.infinity,
-                  errorWidget: (_, __, ___) => const SizedBox.shrink(),
-                ),
+                child: () {
+                  final imageUrl = ApiConfig.resolveImageUrl(p.imageUrl!);
+                  if (imageUrl.isEmpty) return const SizedBox.shrink();
+                  return CachedNetworkImage(
+                    imageUrl: imageUrl,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    errorWidget: (_, __, ___) => const SizedBox.shrink(),
+                  );
+                }(),
               ),
             ),
           ],

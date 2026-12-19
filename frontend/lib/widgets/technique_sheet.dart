@@ -831,7 +831,9 @@ class _TechniqueSheetState extends ConsumerState<_TechniqueSheet> {
                                   if (s.bestWorking1RM != null &&
                                       s.bestWorking1RM! > 0)
                                     Text(
-                                      '1RM ${s.bestWorking1RM!.toStringAsFixed(1)} kg',
+                                      s.sets.any((set) => set.isWorking && set.weight <= 0)
+                                          ? '${s.bestWorking1RM!.toStringAsFixed(0)} reps'
+                                          : '1RM ${s.bestWorking1RM!.toStringAsFixed(1)} kg',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
