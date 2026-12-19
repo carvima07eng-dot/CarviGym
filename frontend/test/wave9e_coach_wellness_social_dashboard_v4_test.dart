@@ -55,6 +55,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
+import 'support/async_wait.dart';
+
 // ---------------------------------------------------------------------------
 // Custom Dio HTTP Adapters for deterministic captive-portal & SSE tests
 // ---------------------------------------------------------------------------
@@ -1745,7 +1747,7 @@ void main() {
       await tester.ensureVisible(exportBtn);
       await tester.runAsync(() async {
         await tester.tap(exportBtn);
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await waitUntil(() => exportedFilename != null);
       });
       await tester.pumpAndSettle();
 
@@ -2566,7 +2568,11 @@ void main() {
     testWidgets(
       'StatsScreen surfaces honest error when IO PNG export returns null & PrSparkline repaints on same-length value changes',
       (tester) async {
-        ReportExporter.pngExporterOverride = (_, __) async => null;
+        var exportAttempted = false;
+        ReportExporter.pngExporterOverride = (_, __) async {
+          exportAttempted = true;
+          return null;
+        };
         addTearDown(() => ReportExporter.pngExporterOverride = null);
 
         final prs = [
@@ -2641,7 +2647,7 @@ void main() {
         await tester.ensureVisible(exportBtn);
         await tester.runAsync(() async {
           await tester.tap(exportBtn);
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+          await waitUntil(() => exportAttempted);
         });
         await tester.pumpAndSettle();
 

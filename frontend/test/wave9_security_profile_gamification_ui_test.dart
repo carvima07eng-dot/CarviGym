@@ -59,6 +59,8 @@ import 'package:carvigym/services/websocket_service.dart';
 import 'package:carvigym/widgets/symmetry_radar.dart';
 import 'package:carvigym/widgets/ui/ui.dart';
 
+import 'support/async_wait.dart';
+
 // ---------------------------------------------------------------------------
 // Test Helpers & Fakes
 
@@ -1086,7 +1088,7 @@ void main() {
       await tester.runAsync(() async {
         await tester.tap(exportBtn);
         await tester.pump();
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await waitUntil(() => exportedFilename != null);
       });
       await tester.pumpAndSettle();
 
@@ -1150,7 +1152,7 @@ void main() {
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('wrapped_export_png_button')));
         await tester.pump();
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await waitUntil(() => exportedFilename != null);
       });
       await tester.pumpAndSettle();
       expect(exportedFilename, 'carvigym_wrapped_2026_11.png');
@@ -1904,7 +1906,11 @@ void main() {
 
     testWidgets('AthleteCardScreen surfaces error snackbar when IO PNG export fails (returns null)',
         (tester) async {
-      ReportExporter.pngExporterOverride = (bytes, filename) async => null;
+      var exportAttempted = false;
+      ReportExporter.pngExporterOverride = (bytes, filename) async {
+        exportAttempted = true;
+        return null;
+      };
 
       await _pumpViewport(
         tester,
@@ -1934,7 +1940,7 @@ void main() {
       await tester.runAsync(() async {
         await tester.tap(exportBtn);
         await tester.pump();
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await waitUntil(() => exportAttempted);
       });
       await tester.pumpAndSettle();
 
