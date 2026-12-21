@@ -6,7 +6,9 @@
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue)](LICENSE)
 ![Windows | Android | Web](https://img.shields.io/badge/plataforma-Windows%20%7C%20Android%20%7C%20Web-0A7AFF)
 
-Plataforma integral de entrenamiento de fuerza, anatomía 3D interactiva, coaching inteligente y sistema operativo B2B para gimnasios, entrenadores personales y bienestar corporativo. Convierte cada sesión en una experiencia de élite con rangos por músculo en un motor anatómico 3D esculpido, planificación de mesociclos con IA, raids semanales, Spotter IA con cámara y voz manos libres, seguridad endurecida de nivel producción y cumplimiento RGPD completo.
+CarviGym es una aplicación de entrenamiento de fuerza para deportistas y entrenadores. Combina planificación de rutinas, un mapa muscular en 3D y seguimiento del progreso con herramientas de gestión para gimnasios.
+
+[Pruebas automatizadas](https://github.com/carvima07eng-dot/CarviGym/actions/workflows/tests.yml) · [Compilaciones para Windows y Android](https://github.com/carvima07eng-dot/CarviGym/actions/workflows/native-builds.yml)
 
 Funciona en **Windows** (app de escritorio nativa con servidor Spring Boot y Java 21 integrados), **Android** y **Web**. Basta con abrir CarviGym en el PC para que los móviles de la misma red Wi-Fi lo descubran automáticamente con verificación criptográfica de instancia (`instanceId`).
 
@@ -21,9 +23,9 @@ Funciona en **Windows** (app de escritorio nativa con servidor Spring Boot y Jav
 - **Daily Wellness v4.0, TDEE & Smart Recovery**: **Meal Presets** de 1 toque + favoritos, **calculadora TDEE y macros Mifflin-St Jeor**, cuenta atrás inteligente de recuperación muscular (24h/48h/72h) y escudo automático de descarga (*deload*).
 - **PR Trophy Room, Heatmap & 3× HD PNG Share**: sala de trofeos de récords personales con **sparklines de progresión 1RM**, mapa de consistencia de 16 semanas con puntuación de *readiness*, estándares Big-6 y exportación de tarjetas **PNG HD 3×** (*Athlete Card*, *Wrapped*, *PR Card*).
 
-### Gamificación, Social y Seguridad (RGPD)
+### Gamificación, funciones sociales y controles de cuenta
 
-- **Seguridad Endurecida de Producción**: rotación de *Refresh Tokens* con detección de reutilización y revocación de familia, JWT de acceso de 15 min con `jti` + `tokenVersion` + `/logout-all` + `/change-password`, limitación de tasa (`RateLimitFilter`), cabeceras CSP/HSTS/COOP/CORP, STOMP 1.2 con cierre `4401` ante revocación, sanitización de imágenes (`ImageIO`/WebP sin EXIF ni políglotas), cifrado local AES-GCM, protección Android `FLAG_SECURE`, pin anti-secuestro en LAN y portal RGPD completo (`GET /api/users/me/export` y borrado verificado `DELETE /api/users/me`).
+- **Controles de seguridad**: rotación de *Refresh Tokens* con detección de reutilización y revocación de familia, JWT de acceso de 15 min con `jti` + `tokenVersion` + `/logout-all` + `/change-password`, limitación de tasa (`RateLimitFilter`), cabeceras CSP/HSTS/COOP/CORP, STOMP 1.2 con cierre `4401` ante revocación, sanitización de imágenes (`ImageIO`/WebP sin EXIF ni políglotas), cifrado local AES-GCM, protección Android `FLAG_SECURE`, pin anti-secuestro en LAN y opciones de exportación y borrado de datos (`GET /api/users/me/export` y borrado verificado `DELETE /api/users/me`).
 - **Social Safety & Rich Reactions**: sistema de bloqueos bidireccionales y reportes de contenido (`BlockService`), visibilidad de publicaciones (`PUBLIC` / `FRIENDS_ONLY`), reacciones emoji enriquecidas (`🔥 💪 👏 ⚡ ❤️`), comparativa 3D, chat paginado en tiempo real con estado online y recibos de lectura.
 - **Weekly Boss Fight, Rangos, Ligas y Wrapped**: raid cooperativo semanal en tiempo real (excluyendo series de calentamiento), rangos de Bronce a Élite, ligas semanales, retos comunitarios e insignias.
 
