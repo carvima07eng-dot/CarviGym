@@ -6,7 +6,9 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Windows | Android | Web](https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Web-0A7AFF)
 
-An all-in-one strength-training platform: interactive 3D anatomy, intelligent coaching and a B2B operating system for gyms, personal trainers and corporate wellness. It turns every session into an elite experience with per-muscle ranks on a sculpted 3D anatomical engine, AI mesocycle planning, weekly raids, an AI Spotter with camera and hands-free voice, production-grade security and full GDPR compliance.
+CarviGym is a strength-training app for athletes and coaches. It combines workout planning, a 3D muscle map and progress tracking with tools for managing a gym.
+
+[Automated tests](https://github.com/carvima07eng-dot/CarviGym/actions/workflows/tests.yml) · [Windows and Android builds](https://github.com/carvima07eng-dot/CarviGym/actions/workflows/native-builds.yml)
 
 It runs on **Windows** (a native desktop app with an embedded Spring Boot server and Java 21), **Android** and **Web**. Just open CarviGym on the PC and phones on the same Wi-Fi network discover it automatically with cryptographic instance verification (`instanceId`).
 
@@ -21,9 +23,9 @@ It runs on **Windows** (a native desktop app with an embedded Spring Boot server
 - **Daily Wellness v4.0, TDEE & Smart Recovery**: one-tap **Meal Presets** + favourites, **TDEE and macro calculator (Mifflin-St Jeor)**, smart muscle recovery countdown (24h/48h/72h) and an automatic deload shield.
 - **PR Trophy Room, Heatmap & 3× HD PNG sharing**: personal-record trophy room with **1RM progression sparklines**, 16-week consistency heatmap with a *readiness* score, Big-6 standards and **3× HD PNG** card export (*Athlete Card*, *Wrapped*, *PR Card*).
 
-### Gamification, social and security (GDPR)
+### Gamification, social features and account controls
 
-- **Production-hardened security**: *refresh token* rotation with reuse detection and family revocation, 15-minute JWT access tokens with `jti` + `tokenVersion` + `/logout-all` + `/change-password`, rate limiting (`RateLimitFilter`), CSP/HSTS/COOP/CORP headers, STOMP 1.2 with close code `4401` on revocation, image sanitisation (`ImageIO`/WebP without EXIF or polyglots), local AES-GCM encryption, Android `FLAG_SECURE`, LAN anti-hijack pin and a complete GDPR portal (`GET /api/users/me/export` and verified deletion `DELETE /api/users/me`).
+- **Security controls**: *refresh token* rotation with reuse detection and family revocation, 15-minute JWT access tokens with `jti` + `tokenVersion` + `/logout-all` + `/change-password`, rate limiting (`RateLimitFilter`), CSP/HSTS/COOP/CORP headers, STOMP 1.2 with close code `4401` on revocation, image sanitisation (`ImageIO`/WebP without EXIF or polyglots), local AES-GCM encryption, Android `FLAG_SECURE`, LAN anti-hijack pin and account data export and deletion (`GET /api/users/me/export` and verified deletion `DELETE /api/users/me`).
 - **Social Safety & Rich Reactions**: two-way blocking and content reports (`BlockService`), post visibility (`PUBLIC` / `FRIENDS_ONLY`), rich emoji reactions (`🔥 💪 👏 ⚡ ❤️`), 3D comparison, paginated real-time chat with online status and read receipts.
 - **Weekly Boss Fight, ranks, leagues and Wrapped**: real-time cooperative weekly raid (warm-up sets excluded), Bronze-to-Elite ranks, weekly leagues, community challenges and badges.
 
